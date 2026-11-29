@@ -4,9 +4,10 @@ import type {
   ExpressionModel,
 } from '../AigenActionDrawer/helper';
 
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
 import { AigenIcon, AigenTooltip } from '@aigen-designer/base-ui';
+import { pluginManager } from '@aigen-designer/manager';
 import { FormulaEngine } from '@aigen-designer/utils';
 
 import {
@@ -14,16 +15,13 @@ import {
   formatPreviewValue,
 } from '../AigenActionDrawer/helper';
 
+type ExprSourceTab = 'context' | 'examples' | 'fields' | 'functions';
+
 /**
  * 表达式插入器：为动作参数 / 联动规则提供「变量 + 内置函数」的公式编辑能力。
- * 产出 { __isExpression__: true, content }，与运行时 doActions 的表达式分支完全对齐，
- * 设计态仅做求值展示（预览基于模拟上下文），不触发任何运行时事件。
- *
- * 三栏编号引导式布局：① 选择变量与函数 → ② 编写公式（示例 / 运算符 / 空态引导）
- * → ③ 预览结果；所有「怎么用」的信息内联在界面中，不依赖 hover title。
+ * 产出 { __isExpression__: true, content }，与运行时 doActions / 联动求值完全对齐；
+ * 视觉与交互对齐 VariableBindModal（左栏分类检索卡片 + 右栏 MonacoEditor + 实时求值预览条）。
  */
-
-/** 表单字段列表（页面输入组件：label + field + type） */
 const props = withDefaults(
   defineProps<{
     fields: ExpressionField[];
@@ -41,7 +39,6 @@ const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void;
 }>();
 
-/** 内置函数库（与 FormulaEngine 内置函数一致），各带一句中文说明 */
 const BUILTIN_FUNCTIONS: Array<{ description: string; name: string }> = [
   { description: '取绝对值，如 ABS(-5) = 5', name: 'ABS' },
   { description: '求平均值，如 AVERAGE(1, 2, 3) = 2', name: 'AVERAGE' },
@@ -52,14 +49,10 @@ const BUILTIN_FUNCTIONS: Array<{ description: string; name: string }> = [
   { description: '求和，如 SUM(数量, 单价)', name: 'SUM' },
 ];
 
-/** 标题旁问号提示：完整用法说明 */
 const headerHelpTip =
-  '此处编写的是公式表达式：保存后参数以公式对象形式存储，动作 / 联动执行时才实时求值。' +
-  '用法：① 在左栏点击变量与函数插入到光标处；② 在中栏用运算符组合成公式；' +
-  '③ 右栏基于模拟数据实时预览结果；确认后点「插入表达式」写回参数。' +
-  '预览为模拟数据（$event[0] = true、$prev = 10），运行时以真实数据计算。';
+  '此处编写的公式将在动作或联动触发时实时求值：' +
+  '在左侧挑选上下文变量、表单字段或内置函数点击插入，右侧下方支持使用模拟数据实时预览结果（$event[0] = true、$prev = 10）。';
 
-/** 运算符快捷条：label 为展示文本，text 为实际插入内容 */
 const OPERATORS: Array<{ label: string; text: string }> = [
   { label: '+', text: ' + ' },
   { label: '-', text: ' - ' },
@@ -72,81 +65,138 @@ const OPERATORS: Array<{ label: string; text: string }> = [
   { label: ')', text: ')' },
 ];
 
+const MonacoEditor = pluginManager.component.get('monacoEditor');
+const MONACO_CONFIG = {
+  fontSize: 13,
+  minimap: { enabled: false },
+  selectOnLineNumbers: true,
+};
+
 const formulaEngine = new FormulaEngine();
 const content = ref('');
+const activeTab = ref<ExprSourceTab>('context');
+const searchKeyword = ref('');
+const monacoEditorRef = ref<any>(null);
 const editorRef = ref<HTMLTextAreaElement | null>(null);
 const parseError = ref('');
 
-// 打开时重置为初始内容
-watch(
-  () => props.visible,
-  (val) => {
-    if (val) {
-      content.value = props.initialContent ?? '';
-      parseError.value = '';
-    }
-  },
-);
-
-/** 字段列表：转换为 label + field + type */
-const fieldItems = computed(() => {
-  return props.fields
+const fieldItems = computed(() =>
+  props.fields
     .filter((item) => Boolean(item.field))
     .map((item) => ({
       field: item.field,
       label: item.label || item.field,
       type: item.type,
-    }));
-});
+    })),
+);
 
-/** 事件与上下文变量（$ 前缀，动作场景由系统注入；联动场景无此分组） */
 const contextItems = computed(() =>
   fieldItems.value.filter((item) => item.field.startsWith('$')),
 );
 
-/** 页面表单字段（点击插入 $formData.字段名） */
 const formItems = computed(() =>
   fieldItems.value.filter((item) => !item.field.startsWith('$')),
 );
 
-/**
- * 示例库：按当前场景动态生成，保证预览必出结果。
- * - 动作入口（含 $ 上下文）：事件值引用 / 管道运算 / 条件判断；
- * - 联动入口（仅表单字段）：字段条件判断 / 两字段比较。
- */
 const examples = computed(() => {
   const list: Array<{ expr: string; label: string }> = [];
   if (contextItems.value.length) {
     list.push(
-      { expr: '$event[0]', label: '引用事件值' },
-      { expr: '$prev + 10', label: '上一步结果 + 10' },
-      { expr: 'IF($event[0], "开启", "关闭")', label: '条件判断' },
+      { expr: '$event[0]', label: '引用触发事件新值' },
+      { expr: '$prev + 10', label: '基于上一步动作返回值运算' },
+      {
+        expr: 'IF($event[0], "开启", "关闭")',
+        label: '按事件真假条件返回文本',
+      },
     );
   }
   const [first, second] = formItems.value;
   if (first) {
     list.push({
       expr: `IF($formData.${first.field}, "条件成立", "条件不成立")`,
-      label: `字段判断：${first.label}`,
+      label: `判断「${first.label}」是否成立`,
     });
   }
   if (first && second) {
     list.push({
       expr: `$formData.${first.field} == $formData.${second.field}`,
-      label: `两字段比较`,
+      label: `比较「${first.label}」与「${second.label}」是否相等`,
     });
   }
   return list;
 });
 
-/** 实时预览：用模拟上下文求值（设计态安全，仅展示） */
+const sourceTabs = computed<
+  Array<{ count: number; key: ExprSourceTab; label: string }>
+>(() => {
+  const tabs: Array<{ count: number; key: ExprSourceTab; label: string }> = [];
+  if (contextItems.value.length > 0) {
+    tabs.push({
+      count: contextItems.value.length,
+      key: 'context',
+      label: '上下文',
+    });
+  }
+  tabs.push(
+    { count: formItems.value.length, key: 'fields', label: '字段' },
+    { count: BUILTIN_FUNCTIONS.length, key: 'functions', label: '函数' },
+    { count: examples.value.length, key: 'examples', label: '示例' },
+  );
+  return tabs;
+});
+
+const normalizedKeyword = computed(() =>
+  searchKeyword.value.trim().toLowerCase(),
+);
+
+const filteredContextItems = computed(() => {
+  const kw = normalizedKeyword.value;
+  if (!kw) return contextItems.value;
+  return contextItems.value.filter(
+    (item) =>
+      item.label.toLowerCase().includes(kw) ||
+      item.field.toLowerCase().includes(kw),
+  );
+});
+
+const filteredFormItems = computed(() => {
+  const kw = normalizedKeyword.value;
+  if (!kw) return formItems.value;
+  return formItems.value.filter(
+    (item) =>
+      item.label.toLowerCase().includes(kw) ||
+      item.field.toLowerCase().includes(kw),
+  );
+});
+
+const filteredFunctions = computed(() => {
+  const kw = normalizedKeyword.value;
+  if (!kw) return BUILTIN_FUNCTIONS;
+  return BUILTIN_FUNCTIONS.filter(
+    (fn) =>
+      fn.name.toLowerCase().includes(kw) ||
+      fn.description.toLowerCase().includes(kw),
+  );
+});
+
+const filteredExamples = computed(() => {
+  const kw = normalizedKeyword.value;
+  if (!kw) return examples.value;
+  return examples.value.filter(
+    (eg) =>
+      eg.label.toLowerCase().includes(kw) || eg.expr.toLowerCase().includes(kw),
+  );
+});
+
 const preview = computed(() => {
   const expression = content.value.trim();
   if (!expression) {
-    return { state: 'empty' as const, text: '输入表达式后自动预览' };
+    return {
+      state: 'empty' as const,
+      text: '输入或点击左侧插入变量/函数即可实时预览；模拟数据：$event[0]=true、$prev=10',
+    };
   }
   const formData = buildMockFormData(fieldItems.value);
-  // 模拟上下文与运行时结构一致：$event[0]=true、$prev=10，仅供预览展示
   const result = formulaEngine.calculate(expression, {
     event: [true, { type: 'change' }],
     formData,
@@ -156,7 +206,7 @@ const preview = computed(() => {
   if (result === null || result === undefined) {
     return {
       state: 'error' as const,
-      text: '表达式无法解析或计算为空，请检查语法（支持 $formData.字段、$event[0]、$prev 与 SUM / IF 等函数）',
+      text: '公式暂无法解析或结果为空（支持 $formData.字段、$event[0]、$prev 与内置函数）',
     };
   }
   return { state: 'ok' as const, text: formatPreviewValue(result) };
@@ -164,8 +214,32 @@ const preview = computed(() => {
 
 const canConfirm = computed(() => Boolean(content.value.trim()));
 
-/** 在光标处插入文本（字段 / 函数名 / 运算符） */
+function syncEditorValue(nextText: string) {
+  content.value = nextText;
+  parseError.value = '';
+  nextTick(() => {
+    monacoEditorRef.value?.setValue?.(nextText);
+  });
+}
+
+function handleAfterEnter() {
+  nextTick(() => {
+    monacoEditorRef.value?.getEditor?.()?.layout?.();
+  });
+}
+
 function insertText(text: string) {
+  if (MonacoEditor && monacoEditorRef.value) {
+    const editor = monacoEditorRef.value.getEditor?.();
+    if (editor?.getPosition?.() && monacoEditorRef.value.insertText) {
+      monacoEditorRef.value.insertText(text);
+      parseError.value = '';
+      return;
+    }
+    syncEditorValue(`${content.value}${text}`);
+    return;
+  }
+
   const ta = editorRef.value;
   if (ta) {
     const start = ta.selectionStart ?? content.value.length;
@@ -183,33 +257,37 @@ function insertText(text: string) {
   parseError.value = '';
 }
 
-/** 点击字段：插入引用（$ 前缀的事件参数原样插入，其余补 $formData. 前缀） */
 function insertField(field: string) {
   insertText(field.startsWith('$') ? field : `$formData.${field}`);
 }
 
-/** 点击内置函数：插入函数名并等待输入参数 */
 function insertFunction(name: string) {
   insertText(`${name}(`);
 }
 
-/** 点击运算符：二元运算符前后带空格，括号原样插入 */
 function insertOperator(operator: { label: string; text: string }) {
   insertText(operator.text);
 }
 
-/** 点击示例：整条填入编辑器，立即看到预览效果 */
 function applyExample(expr: string) {
-  content.value = expr;
-  parseError.value = '';
+  syncEditorValue(expr);
   nextTick(() => {
+    monacoEditorRef.value?.getEditor?.()?.focus?.();
+    editorRef.value?.focus();
+  });
+}
+
+function handleClear() {
+  syncEditorValue('');
+  nextTick(() => {
+    monacoEditorRef.value?.getEditor?.()?.focus?.();
     editorRef.value?.focus();
   });
 }
 
 function handleConfirm() {
   if (!content.value.trim()) {
-    parseError.value = '请输入表达式内容';
+    parseError.value = '请输入公式内容';
     return;
   }
   emit('confirm', { __isExpression__: true, content: content.value.trim() });
@@ -220,10 +298,14 @@ function handleCancel() {
   emit('update:visible', false);
 }
 
-// Esc 关闭（不再 stopPropagation，允许抽屉同时响应 Escape 关闭）
+// Esc 关闭与 Ctrl+Enter 快捷插入（Esc 不调用 stopPropagation，保留原有穿透约定）
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && props.visible) {
+  if (!props.visible) return;
+  if (event.key === 'Escape') {
     emit('update:visible', false);
+  } else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault();
+    handleConfirm();
   }
 }
 
@@ -231,6 +313,13 @@ watch(
   () => props.visible,
   (val) => {
     if (val) {
+      content.value = props.initialContent ?? '';
+      parseError.value = '';
+      searchKeyword.value = '';
+      activeTab.value = contextItems.value.length > 0 ? 'context' : 'fields';
+      nextTick(() => {
+        monacoEditorRef.value?.setValue?.(content.value);
+      });
       window.addEventListener('keydown', handleKeydown, true);
     } else {
       window.removeEventListener('keydown', handleKeydown, true);
@@ -238,258 +327,352 @@ watch(
   },
   { immediate: true },
 );
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown, true);
+});
 </script>
 
 <template>
   <Teleport to="body">
-    <div v-if="visible" class="aigen-expression-insert-root">
-      <div class="aigen-expression-insert-mask" @click="handleCancel"></div>
-      <div class="aigen-expression-insert" role="dialog" aria-modal="true">
-        <!-- 头部：标题 + 一句话定位 + 问号详解 -->
-        <div class="aigen-expression-insert-header">
-          <div class="aigen-expression-insert-header-main">
-            <span class="aigen-expression-insert-title">表达式插入器</span>
-            <span class="aigen-expression-insert-subtitle">
-              把参数写成公式：点击左侧变量与函数组合，运行时实时计算
-            </span>
-            <AigenTooltip
-              trigger="hover"
-              placement="bottom"
-              :mouse-enter-delay="200"
-              :content="headerHelpTip"
-            >
-              <span
-                class="aigen-expression-insert-help"
-                aria-label="表达式插入器使用说明"
-              >
-                <AigenIcon name="icon--aigen--help-outline-rounded" />
+    <Transition
+      name="aigen-expr-modal-fade"
+      appear
+      @after-enter="handleAfterEnter"
+    >
+      <div v-if="visible" class="aigen-expression-insert-root">
+        <div class="aigen-expression-insert-mask" @click="handleCancel"></div>
+        <div
+          class="aigen-expression-insert"
+          role="dialog"
+          aria-modal="true"
+          aria-label="表达式插入器"
+        >
+          <!-- 头部：统一图标徽标 + 标题 + 帮助说明 -->
+          <div class="aigen-expression-insert-header">
+            <div class="aigen-expression-insert-header-main">
+              <span class="aigen-expression-insert-header-icon">ƒx</span>
+              <span class="aigen-expression-insert-title">表达式插入器</span>
+              <span class="aigen-expression-insert-chip">
+                点击左侧变量与函数组合公式
               </span>
-            </AigenTooltip>
-          </div>
-          <button
-            type="button"
-            class="aigen-expression-insert-close"
-            title="关闭"
-            @click="handleCancel"
-          >
-            ×
-          </button>
-        </div>
-
-        <div class="aigen-expression-insert-body">
-          <!-- ① 选择变量与函数 -->
-          <div
-            class="aigen-expression-insert-col aigen-expression-insert-col--left"
-          >
-            <div class="aigen-expression-insert-col-title">
-              <span class="aigen-expression-insert-col-index">1</span>
-              选择变量与函数
+              <AigenTooltip
+                trigger="hover"
+                placement="bottom"
+                :mouse-enter-delay="180"
+                :content="headerHelpTip"
+              >
+                <span
+                  class="aigen-expression-insert-help"
+                  aria-label="表达式插入器使用说明"
+                >
+                  <AigenIcon name="icon--aigen--help-outline-rounded" />
+                </span>
+              </AigenTooltip>
             </div>
-            <div class="aigen-expression-insert-col-scroll">
-              <template v-if="contextItems.length">
-                <div class="aigen-expression-insert-group-title">
-                  事件与上下文
-                </div>
-                <p class="aigen-expression-insert-group-hint">
-                  动作执行时由系统注入：$event[0] 为触发事件的新值，$prev
-                  为上一步动作的返回值，$formData 为当前表单数据
-                </p>
-                <div class="aigen-expression-insert-list">
+            <button
+              type="button"
+              class="aigen-expression-insert-close"
+              title="关闭 (Esc)"
+              aria-label="关闭"
+              @click="handleCancel"
+            >
+              <AigenIcon name="icon--aigen--close" />
+            </button>
+          </div>
+
+          <!-- 双栏工作台主体：对齐 VariableBindModal -->
+          <div class="aigen-expression-insert-body">
+            <!-- 左栏：分Tab变量/字段/函数/示例卡片列表 -->
+            <aside class="aigen-expression-insert-sidebar">
+              <div
+                class="aigen-expression-insert-tabs"
+                :style="{
+                  gridTemplateColumns: `repeat(${sourceTabs.length}, 1fr)`,
+                }"
+                role="tablist"
+              >
+                <button
+                  v-for="tab in sourceTabs"
+                  :key="tab.key"
+                  type="button"
+                  role="tab"
+                  class="aigen-expression-insert-tab"
+                  :class="{ 'is-active': activeTab === tab.key }"
+                  :aria-selected="activeTab === tab.key"
+                  @click="activeTab = tab.key"
+                >
+                  <span>{{ tab.label }}</span>
+                  <span
+                    v-if="tab.count > 0"
+                    class="aigen-expression-insert-tab-count"
+                  >
+                    {{ tab.count }}
+                  </span>
+                </button>
+              </div>
+
+              <div class="aigen-expression-insert-search-wrap">
+                <AigenIcon
+                  name="icon--aigen--search-rounded"
+                  class="aigen-expression-insert-search-icon"
+                />
+                <input
+                  v-model="searchKeyword"
+                  type="text"
+                  class="aigen-expression-insert-search"
+                  placeholder="搜索变量、字段、函数..."
+                />
+                <button
+                  v-if="searchKeyword"
+                  type="button"
+                  class="aigen-expression-insert-search-clear"
+                  title="清空筛选"
+                  @click="searchKeyword = ''"
+                >
+                  <AigenIcon name="icon--aigen--close" />
+                </button>
+              </div>
+
+              <div class="aigen-expression-insert-list">
+                <!-- 上下文变量 -->
+                <template v-if="activeTab === 'context'">
                   <button
-                    v-for="item in contextItems"
+                    v-for="item in filteredContextItems"
                     :key="item.field"
                     type="button"
                     class="aigen-expression-insert-item"
-                    :title="`插入 ${item.field}`"
+                    :title="`点击插入 ${item.field}`"
                     @click="insertField(item.field)"
                   >
-                    <span class="aigen-expression-insert-item-label">{{
-                      item.label
-                    }}</span>
-                    <span class="aigen-expression-insert-item-field">{{
-                      item.field
-                    }}</span>
+                    <div class="aigen-expression-insert-item-head">
+                      <span class="aigen-expression-insert-item-label">
+                        {{ item.label }}
+                      </span>
+                      <span class="aigen-expression-insert-item-badge">
+                        ctx
+                      </span>
+                    </div>
+                    <code class="aigen-expression-insert-item-code">
+                      {{ item.field }}
+                    </code>
                   </button>
+                  <div
+                    v-if="!filteredContextItems.length"
+                    class="aigen-expression-insert-empty"
+                  >
+                    暂无匹配的上下文变量
+                  </div>
+                </template>
+
+                <!-- 表单字段 -->
+                <template v-else-if="activeTab === 'fields'">
+                  <button
+                    v-for="item in filteredFormItems"
+                    :key="item.field"
+                    type="button"
+                    class="aigen-expression-insert-item"
+                    :title="`点击插入 $formData.${item.field}`"
+                    @click="insertField(item.field)"
+                  >
+                    <div class="aigen-expression-insert-item-head">
+                      <span class="aigen-expression-insert-item-label">
+                        {{ item.label }}
+                      </span>
+                      <span class="aigen-expression-insert-item-badge">
+                        {{ item.type || 'field' }}
+                      </span>
+                    </div>
+                    <code class="aigen-expression-insert-item-code">
+                      $formData.{{ item.field }}
+                    </code>
+                  </button>
+                  <div
+                    v-if="!filteredFormItems.length"
+                    class="aigen-expression-insert-empty"
+                  >
+                    页面暂无匹配的表单字段
+                  </div>
+                </template>
+
+                <!-- 内置函数 -->
+                <template v-else-if="activeTab === 'functions'">
+                  <button
+                    v-for="fn in filteredFunctions"
+                    :key="fn.name"
+                    type="button"
+                    class="aigen-expression-insert-item"
+                    :title="fn.description"
+                    @click="insertFunction(fn.name)"
+                  >
+                    <div class="aigen-expression-insert-item-head">
+                      <code class="aigen-expression-insert-item-code">
+                        {{ fn.name }}(...)
+                      </code>
+                      <span class="aigen-expression-insert-item-badge">fn</span>
+                    </div>
+                    <span class="aigen-expression-insert-item-desc">
+                      {{ fn.description }}
+                    </span>
+                  </button>
+                  <div
+                    v-if="!filteredFunctions.length"
+                    class="aigen-expression-insert-empty"
+                  >
+                    暂无匹配的内置函数
+                  </div>
+                </template>
+
+                <!-- 常用示例 -->
+                <template v-else>
+                  <button
+                    v-for="eg in filteredExamples"
+                    :key="eg.expr"
+                    type="button"
+                    class="aigen-expression-insert-item"
+                    :title="`点击填入 ${eg.expr}`"
+                    @click="applyExample(eg.expr)"
+                  >
+                    <div class="aigen-expression-insert-item-head">
+                      <span class="aigen-expression-insert-item-label">
+                        {{ eg.label }}
+                      </span>
+                    </div>
+                    <code class="aigen-expression-insert-item-code">
+                      {{ eg.expr }}
+                    </code>
+                  </button>
+                  <div
+                    v-if="!filteredExamples.length"
+                    class="aigen-expression-insert-empty"
+                  >
+                    暂无可用示例
+                  </div>
+                </template>
+              </div>
+            </aside>
+
+            <!-- 右栏：公式编辑区 + 运算符工具条 + 实时求值预览 -->
+            <section class="aigen-expression-insert-main">
+              <div class="aigen-expression-insert-editor-bar">
+                <div class="aigen-expression-insert-editor-bar-left">
+                  <span class="aigen-expression-insert-editor-title">
+                    公式表达式
+                  </span>
+                  <div class="aigen-expression-insert-ops">
+                    <button
+                      v-for="op in OPERATORS"
+                      :key="op.label"
+                      type="button"
+                      class="aigen-expression-insert-ops-btn"
+                      :title="`插入 ${op.label}`"
+                      @click="insertOperator(op)"
+                    >
+                      {{ op.label }}
+                    </button>
+                  </div>
                 </div>
-              </template>
-
-              <div
-                class="aigen-expression-insert-group-title aigen-expression-insert-group-title--mt"
-              >
-                表单字段
-              </div>
-              <p class="aigen-expression-insert-group-hint">
-                点击插入
-                <code>$formData.字段名</code>
-                ，运行时取该字段的实际值
-              </p>
-              <div v-if="formItems.length" class="aigen-expression-insert-list">
                 <button
-                  v-for="item in formItems"
-                  :key="item.field"
+                  v-if="content"
                   type="button"
-                  class="aigen-expression-insert-item"
-                  :title="`插入 $formData.${item.field}`"
-                  @click="insertField(item.field)"
+                  class="aigen-expression-insert-bar-action"
+                  @click="handleClear"
                 >
-                  <span class="aigen-expression-insert-item-label">{{
-                    item.label
-                  }}</span>
-                  <span class="aigen-expression-insert-item-field">{{
-                    item.field
-                  }}</span>
+                  清空
                 </button>
               </div>
-              <div v-else class="aigen-expression-insert-empty">
-                页面暂无输入组件字段
+
+              <div class="aigen-expression-insert-editor-wrap">
+                <MonacoEditor
+                  v-if="MonacoEditor"
+                  ref="monacoEditorRef"
+                  v-model="content"
+                  auto-toggle-theme
+                  bordered
+                  language="javascript"
+                  line-numbers="on"
+                  :allow-fullscreen="false"
+                  :config="MONACO_CONFIG"
+                  class="aigen-expression-insert-monaco"
+                  @update:model-value="parseError = ''"
+                />
+                <textarea
+                  v-else
+                  ref="editorRef"
+                  v-model="content"
+                  class="aigen-expression-insert-editor"
+                  placeholder="如：$formData.qty * $formData.price"
+                  spellcheck="false"
+                  @input="parseError = ''"
+                ></textarea>
               </div>
 
+              <!-- 实时求值预览状态条 -->
               <div
-                class="aigen-expression-insert-group-title aigen-expression-insert-group-title--mt"
+                class="aigen-expression-insert-preview-bar"
+                :class="{
+                  'is-ok': preview.state === 'ok',
+                  'is-error': preview.state === 'error',
+                }"
               >
-                内置函数
-              </div>
-              <p class="aigen-expression-insert-group-hint">
-                点击插入函数名，在括号内填入参数
-              </p>
-              <div class="aigen-expression-insert-list">
-                <button
-                  v-for="fn in BUILTIN_FUNCTIONS"
-                  :key="fn.name"
-                  type="button"
-                  class="aigen-expression-insert-item aigen-expression-insert-item--fn"
-                  :title="fn.description"
-                  @click="insertFunction(fn.name)"
+                <span
+                  v-if="preview.state !== 'empty'"
+                  class="aigen-expression-insert-preview-dot"
+                ></span>
+                <span
+                  v-if="preview.state !== 'empty'"
+                  class="aigen-expression-insert-preview-label"
                 >
-                  <span class="aigen-expression-insert-item-name">{{
-                    fn.name
-                  }}</span>
-                  <span class="aigen-expression-insert-item-desc">{{
-                    fn.description
-                  }}</span>
-                </button>
+                  {{ preview.state === 'ok' ? '模拟求值' : '解析提示' }}
+                </span>
+                <code
+                  v-if="preview.state !== 'empty'"
+                  class="aigen-expression-insert-preview-value"
+                  :title="preview.text"
+                >
+                  {{ preview.text }}
+                </code>
+                <span v-else class="aigen-expression-insert-preview-tip">
+                  {{ preview.text }}
+                </span>
               </div>
-            </div>
+            </section>
           </div>
 
-          <!-- ② 编写公式 -->
-          <div
-            class="aigen-expression-insert-col aigen-expression-insert-col--center"
-          >
-            <div class="aigen-expression-insert-col-title">
-              <span class="aigen-expression-insert-col-index">2</span>
-              编写公式
-            </div>
-            <div
-              v-if="examples.length"
-              class="aigen-expression-insert-examples"
-            >
-              <span class="aigen-expression-insert-examples-label">
-                试试示例
+          <!-- 页脚：左错右操作 -->
+          <div class="aigen-expression-insert-footer">
+            <span v-if="parseError" class="aigen-expression-insert-error">
+              {{ parseError }}
+            </span>
+            <div class="aigen-expression-insert-footer-actions">
+              <span class="aigen-expression-insert-shortcut">
+                Ctrl + Enter 确认
               </span>
               <button
-                v-for="eg in examples"
-                :key="eg.expr"
                 type="button"
-                class="aigen-expression-insert-examples-chip"
-                :title="eg.expr"
-                @click="applyExample(eg.expr)"
+                class="aigen-expr-btn"
+                @click="handleCancel"
               >
-                {{ eg.label }}
+                取消
               </button>
-            </div>
-            <textarea
-              ref="editorRef"
-              v-model="content"
-              class="aigen-expression-insert-editor"
-              placeholder="如：$formData.qty * $formData.price"
-              spellcheck="false"
-            ></textarea>
-            <div class="aigen-expression-insert-ops">
-              <span class="aigen-expression-insert-ops-label">插入运算符</span>
               <button
-                v-for="op in OPERATORS"
-                :key="op.label"
                 type="button"
-                class="aigen-expression-insert-ops-btn"
-                :title="`插入 ${op.label}`"
-                @click="insertOperator(op)"
+                class="aigen-expr-btn is-primary"
+                :disabled="!canConfirm"
+                :title="canConfirm ? '把公式写回参数' : '请先输入表达式内容'"
+                @click="handleConfirm"
               >
-                {{ op.label }}
+                插入表达式
               </button>
             </div>
-            <!-- 空态三步引导：输入内容后自动隐藏 -->
-            <div v-if="!content" class="aigen-expression-insert-guide">
-              <div class="aigen-expression-insert-guide-title">如何使用</div>
-              <ol class="aigen-expression-insert-guide-list">
-                <li>点击左侧变量 / 函数，自动插入到光标处</li>
-                <li>用运算符组合成公式，支持 + - * / 与比较、逻辑运算</li>
-                <li>看右侧实时预览，确认后点「插入表达式」写回参数</li>
-              </ol>
-            </div>
-          </div>
-
-          <!-- ③ 预览结果 -->
-          <div
-            class="aigen-expression-insert-col aigen-expression-insert-col--right"
-          >
-            <div class="aigen-expression-insert-col-title">
-              <span class="aigen-expression-insert-col-index">3</span>
-              预览结果
-            </div>
-            <div class="aigen-expression-insert-preview">
-              <template v-if="preview.state === 'empty'">
-                <span class="aigen-expression-insert-preview-hint">{{
-                  preview.text
-                }}</span>
-              </template>
-              <template v-else-if="preview.state === 'error'">
-                <span class="aigen-expression-insert-preview-error">{{
-                  preview.text
-                }}</span>
-              </template>
-              <template v-else>
-                <div class="aigen-expression-insert-preview-value">
-                  {{ preview.text }}
-                </div>
-              </template>
-            </div>
-            <p class="aigen-expression-insert-preview-note">
-              预览使用模拟数据：$event[0] = true、$prev =
-              10，表单字段按组件类型取示例值；运行时以真实数据计算。
-            </p>
-          </div>
-        </div>
-
-        <div class="aigen-expression-insert-footer">
-          <span v-if="parseError" class="aigen-expression-insert-error">{{
-            parseError
-          }}</span>
-          <div class="aigen-expression-insert-footer-actions">
-            <button
-              type="button"
-              class="aigen-btn aigen-btn--secondary"
-              @click="handleCancel"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              class="aigen-btn aigen-btn--primary"
-              :disabled="!canConfirm"
-              :title="canConfirm ? '把公式写回参数' : '请先输入表达式内容'"
-              @click="handleConfirm"
-            >
-              插入表达式
-            </button>
           </div>
         </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>
 
-<style scoped>
+<style lang="less" scoped>
 .aigen-expression-insert-root {
   position: fixed;
   inset: 0;
@@ -497,25 +680,60 @@ watch(
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 24px;
+}
+
+.aigen-expr-modal-fade-enter-active,
+.aigen-expr-modal-fade-leave-active {
+  transition: opacity 0.2s ease;
+
+  .aigen-expression-insert-mask {
+    transition: opacity 0.2s ease;
+  }
+
+  .aigen-expression-insert {
+    transition:
+      transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 0.2s ease;
+  }
+}
+
+.aigen-expr-modal-fade-enter-from,
+.aigen-expr-modal-fade-leave-to {
+  opacity: 0;
+
+  .aigen-expression-insert-mask {
+    opacity: 0;
+  }
+
+  .aigen-expression-insert {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
 }
 
 .aigen-expression-insert-mask {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.35);
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(2px);
 }
 
 .aigen-expression-insert {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: 880px;
-  max-width: calc(100vw - 48px);
-  max-height: calc(100vh - 96px);
-  background: var(--aigen-background, #fff);
+  width: 100%;
+  max-width: 820px;
+  height: 540px;
+  max-height: calc(100vh - 48px);
+  background: var(--aigen-designer-background, var(--aigen-background, #fff));
+  color: var(--aigen-text-main);
   border: 1px solid var(--aigen-border);
-  border-radius: 8px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
+  border-radius: 6px;
+  box-shadow:
+    0 20px 48px rgba(15, 23, 42, 0.2),
+    0 4px 12px rgba(15, 23, 42, 0.08);
   overflow: hidden;
 }
 
@@ -524,8 +742,10 @@ watch(
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
+  height: 52px;
+  padding: 0 18px;
   border-bottom: 1px solid var(--aigen-border);
+  flex-shrink: 0;
 }
 
 .aigen-expression-insert-header-main {
@@ -536,22 +756,44 @@ watch(
   min-width: 0;
 }
 
-.aigen-expression-insert-title {
-  flex-shrink: 0;
-  font-size: 15px;
+.aigen-expression-insert-header-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.1));
+  color: var(--aigen-primary, #1677ff);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--aigen-text-main);
+  flex-shrink: 0;
 }
 
-.aigen-expression-insert-subtitle {
+.aigen-expression-insert-title {
+  flex-shrink: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--aigen-text-main);
+  white-space: nowrap;
+}
+
+.aigen-expression-insert-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--aigen-border);
+  background: var(--aigen-secondary, rgba(0, 0, 0, 0.03));
+  font-size: 11px;
+  color: var(--aigen-text-secondary);
   overflow: hidden;
-  font-size: 12px;
-  color: var(--aigen-text-helper);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* 问号提示图标（与 StepArgs 的自由参数提示同款交互） */
 .aigen-expression-insert-help {
   display: inline-flex;
   flex-shrink: 0;
@@ -560,363 +802,486 @@ watch(
   font-size: 14px;
   color: var(--aigen-text-helper);
   cursor: help;
-  transition: color 0.2s ease-out-quart;
-}
+  transition: color 0.15s ease;
 
-.aigen-expression-insert-help:hover {
-  color: var(--aigen-primary);
+  &:hover {
+    color: var(--aigen-primary, #1677ff);
+  }
 }
 
 .aigen-expression-insert-close {
-  padding: 2px 6px;
-  font-size: 20px;
-  line-height: 1;
-  color: var(--aigen-text-secondary);
-  cursor: pointer;
-  border: none;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
-}
-
-.aigen-expression-insert-close:hover {
-  color: var(--aigen-destructive);
-}
-
-.aigen-expression-insert-body {
-  display: grid;
-  grid-template-columns: 300px 1fr 240px;
-  gap: 12px;
-  padding: 12px 16px;
-  min-height: 360px;
-  overflow: hidden;
-}
-
-.aigen-expression-insert-col {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.aigen-expression-insert-col--left {
-  padding-right: 12px;
-  border-right: 1px solid var(--aigen-border);
-}
-
-.aigen-expression-insert-col--right {
-  padding-left: 12px;
-  border-left: 1px solid var(--aigen-border);
-}
-
-/* 编号分区标题：与动作抽屉的 section-index 风格一致 */
-.aigen-expression-insert-col-title {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--aigen-text-main);
-}
-
-.aigen-expression-insert-col-index {
+  color: var(--aigen-text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--aigen-primary-foreground, #fff);
-  background: var(--aigen-primary);
-  border-radius: 50%;
+  font-size: 14px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+
+  &:hover {
+    background: var(--aigen-muted, rgba(0, 0, 0, 0.05));
+    color: var(--aigen-text-main);
+  }
 }
 
-/* 左栏内容整体滚动 */
-.aigen-expression-insert-col-scroll {
+.aigen-expression-insert-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  display: grid;
+  grid-template-columns: 292px 1fr;
+  overflow: hidden;
 }
 
-.aigen-expression-insert-group-title {
-  margin-bottom: 4px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--aigen-text-main);
+.aigen-expression-insert-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-right: 1px solid var(--aigen-border);
+  background: var(--aigen-secondary, rgba(0, 0, 0, 0.015));
+  min-height: 0;
+  overflow: hidden;
 }
 
-.aigen-expression-insert-group-title--mt {
-  margin-top: 14px;
+.aigen-expression-insert-tabs {
+  display: grid;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 4px;
+  border: 1px solid var(--aigen-border);
+  background: var(--aigen-designer-background, var(--aigen-background, #fff));
 }
 
-.aigen-expression-insert-group-hint {
-  margin: 0 0 6px;
+.aigen-expression-insert-tab {
+  height: 26px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--aigen-text-secondary);
   font-size: 11px;
-  line-height: 1.6;
-  color: var(--aigen-text-helper);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+
+  &:hover {
+    color: var(--aigen-text-main);
+    background: var(--aigen-secondary, rgba(0, 0, 0, 0.03));
+  }
+
+  &.is-active {
+    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.1));
+    color: var(--aigen-primary, #1677ff);
+    font-weight: 600;
+  }
 }
 
-.aigen-expression-insert-group-hint code {
-  font-family: monospace;
+.aigen-expression-insert-tab-count {
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.2);
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+}
+
+.aigen-expression-insert-tab.is-active .aigen-expression-insert-tab-count {
+  background: rgba(22, 119, 255, 0.16);
+}
+
+.aigen-expression-insert-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--aigen-border);
+  border-radius: 4px;
+  background: var(--aigen-designer-background, var(--aigen-background, #fff));
+  transition: border-color 0.15s ease;
+
+  &:focus-within {
+    border-color: var(--aigen-primary, #1677ff);
+  }
+}
+
+.aigen-expression-insert-search-icon {
+  font-size: 13px;
+  color: var(--aigen-text-helper, #94a3b8);
+  flex-shrink: 0;
+}
+
+.aigen-expression-insert-search {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--aigen-text-main);
+  font-size: 12px;
+}
+
+.aigen-expression-insert-search-clear {
+  border: 0;
+  padding: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--aigen-text-helper, #94a3b8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--aigen-text-main);
+    background: var(--aigen-muted, rgba(0, 0, 0, 0.06));
+  }
 }
 
 .aigen-expression-insert-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  padding-right: 2px;
 }
 
 .aigen-expression-insert-item {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
-  font-size: 12px;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--aigen-border);
+  border-radius: 4px;
+  background: var(--aigen-designer-background, var(--aigen-background, #fff));
   color: var(--aigen-text-main);
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    background-color 0.15s ease;
+
+  &:hover {
+    border-color: var(--aigen-primary, #1677ff);
+    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.04));
+    box-shadow: 0 1px 4px rgba(22, 119, 255, 0.1);
+  }
 }
 
-.aigen-expression-insert-item:hover {
-  background: var(--aigen-primary-faded);
-  border-color: var(--aigen-primary);
+.aigen-expression-insert-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
 }
 
 .aigen-expression-insert-item-label {
-  flex-shrink: 0;
   font-weight: 500;
-}
-
-.aigen-expression-insert-item-field {
+  color: var(--aigen-text-main);
   overflow: hidden;
-  color: var(--aigen-text-helper);
-  font-family: monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* 内置函数两行布局：函数名 + 完整说明，不再截断 */
-.aigen-expression-insert-item--fn {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
+.aigen-expression-insert-item-badge {
+  flex-shrink: 0;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--aigen-secondary, rgba(0, 0, 0, 0.04));
+  color: var(--aigen-text-secondary);
+  font-size: 10px;
+  line-height: 18px;
+  font-family: 'SFMono-Regular', Consolas, monospace;
 }
 
-.aigen-expression-insert-item-name {
-  font-family: monospace;
-  font-weight: 600;
-}
-
-.aigen-expression-insert-item--fn .aigen-expression-insert-item-desc {
+.aigen-expression-insert-item-code {
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 11px;
+  color: var(--aigen-primary, #1677ff);
   overflow: hidden;
-  color: var(--aigen-text-helper);
-  line-height: 1.5;
-  white-space: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aigen-expression-insert-item-desc {
+  font-size: 11px;
+  color: var(--aigen-text-helper, #94a3b8);
+  line-height: 1.4;
 }
 
 .aigen-expression-insert-empty {
-  padding: 8px 0;
+  padding: 28px 12px;
+  text-align: center;
   font-size: 12px;
-  color: var(--aigen-text-helper);
+  color: var(--aigen-text-helper, #94a3b8);
+}
+
+.aigen-expression-insert-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.aigen-expression-insert-editor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  flex-shrink: 0;
+}
+
+.aigen-expression-insert-editor-bar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aigen-expression-insert-editor-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--aigen-text-main);
+  flex-shrink: 0;
+}
+
+.aigen-expression-insert-ops {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.aigen-expression-insert-ops-btn {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 11px;
+  color: var(--aigen-text-secondary);
+  cursor: pointer;
+  background: var(--aigen-designer-background, var(--aigen-background, #fff));
+  border: 1px solid var(--aigen-border);
+  border-radius: 4px;
+  transition: all 0.15s ease;
+
+  &:hover {
+    color: var(--aigen-primary, #1677ff);
+    border-color: var(--aigen-primary, #1677ff);
+    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.06));
+  }
+}
+
+.aigen-expression-insert-bar-action {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--aigen-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+
+  &:hover {
+    color: var(--aigen-primary, #1677ff);
+    background: var(--aigen-secondary, rgba(0, 0, 0, 0.04));
+  }
+}
+
+.aigen-expression-insert-editor-wrap {
+  flex: 1;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.aigen-expression-insert-monaco {
+  flex: 1;
+  min-height: 200px;
+  height: 100%;
 }
 
 .aigen-expression-insert-editor {
   flex: 1;
-  min-height: 160px;
-  padding: 8px 10px;
+  width: 100%;
+  min-height: 200px;
+  padding: 10px 12px;
+  border: 1px solid var(--aigen-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--aigen-text-main);
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   font-size: 13px;
-  line-height: 1.6;
-  color: var(--aigen-text-main);
+  line-height: 1.5;
   resize: none;
   outline: none;
-  background: var(--aigen-secondary, #f5f6f8);
-  border: 1px solid var(--aigen-border);
-  border-radius: 4px;
+  box-sizing: border-box;
+
+  &:focus {
+    border-color: var(--aigen-primary, #1677ff);
+  }
 }
 
-.aigen-expression-insert-editor:focus {
-  border-color: var(--aigen-primary);
-}
-
-/* 示例 chips */
-.aigen-expression-insert-examples {
+.aigen-expression-insert-preview-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-bottom: 8px;
-}
-
-.aigen-expression-insert-examples-label {
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--aigen-border);
+  background: var(--aigen-secondary, rgba(0, 0, 0, 0.02));
+  font-size: 11px;
   flex-shrink: 0;
-  font-size: 12px;
-  color: var(--aigen-text-helper);
-}
-
-.aigen-expression-insert-examples-chip {
   overflow: hidden;
-  max-width: 180px;
-  padding: 2px 10px;
-  font-size: 12px;
-  color: var(--aigen-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-  background: var(--aigen-primary-faded);
-  border: 1px solid var(--aigen-primary);
-  border-radius: 999px;
-  transition: opacity 0.2s ease-out-quart;
+
+  &.is-ok {
+    border-color: rgba(34, 197, 94, 0.35);
+    background: rgba(34, 197, 94, 0.06);
+
+    .aigen-expression-insert-preview-dot {
+      background: #22c55e;
+    }
+  }
+
+  &.is-error {
+    border-color: rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.06);
+
+    .aigen-expression-insert-preview-dot {
+      background: #ef4444;
+    }
+
+    .aigen-expression-insert-preview-value {
+      color: #ef4444;
+    }
+  }
 }
 
-.aigen-expression-insert-examples-chip:hover {
-  opacity: 0.85;
+.aigen-expression-insert-preview-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
-/* 运算符快捷条 */
-.aigen-expression-insert-ops {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin-top: 8px;
-}
-
-.aigen-expression-insert-ops-label {
-  margin-right: 2px;
-  font-size: 12px;
-  color: var(--aigen-text-helper);
-}
-
-.aigen-expression-insert-ops-btn {
-  min-width: 26px;
-  height: 24px;
-  padding: 0 6px;
-  font-family: monospace;
-  font-size: 12px;
+.aigen-expression-insert-preview-label {
+  font-weight: 500;
   color: var(--aigen-text-secondary);
-  cursor: pointer;
-  background: var(--aigen-background, #fff);
-  border: 1px solid var(--aigen-border);
-  border-radius: 4px;
-  transition: all 0.2s ease-out-quart;
-}
-
-.aigen-expression-insert-ops-btn:hover {
-  color: var(--aigen-primary);
-  border-color: var(--aigen-primary);
-}
-
-/* 空态三步引导卡 */
-.aigen-expression-insert-guide {
-  margin-top: 8px;
-  padding: 10px;
-  background: var(--aigen-primary-faded);
-  border: 1px dashed var(--aigen-primary);
-  border-radius: 4px;
-}
-
-.aigen-expression-insert-guide-title {
-  margin-bottom: 4px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--aigen-primary);
-}
-
-.aigen-expression-insert-guide-list {
-  margin: 0;
-  padding-left: 16px;
-  font-size: 12px;
-  line-height: 1.8;
-  color: var(--aigen-text-secondary);
-}
-
-.aigen-expression-insert-preview {
-  flex: 1;
-  min-height: 160px;
-  padding: 8px 10px;
-  font-size: 13px;
-  overflow: auto;
-  background: var(--aigen-secondary, #f5f6f8);
-  border: 1px solid var(--aigen-border);
-  border-radius: 4px;
+  flex-shrink: 0;
 }
 
 .aigen-expression-insert-preview-value {
-  color: var(--aigen-primary);
-  font-family: monospace;
-  word-break: break-all;
+  flex: 1;
+  min-width: 0;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  color: var(--aigen-text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.aigen-expression-insert-preview-error {
-  color: var(--aigen-destructive);
-  word-break: break-all;
-}
-
-.aigen-expression-insert-preview-hint {
-  color: var(--aigen-text-helper);
-}
-
-.aigen-expression-insert-preview-note {
-  margin: 8px 0 0;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--aigen-text-helper);
+.aigen-expression-insert-preview-tip {
+  color: var(--aigen-text-helper, #94a3b8);
+  line-height: 1.4;
 }
 
 .aigen-expression-insert-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 16px;
+  gap: 12px;
+  height: 52px;
+  padding: 0 18px;
   border-top: 1px solid var(--aigen-border);
+  background: var(--aigen-secondary, rgba(0, 0, 0, 0.015));
+  flex-shrink: 0;
 }
 
 .aigen-expression-insert-error {
   font-size: 12px;
-  color: var(--aigen-destructive);
+  color: var(--aigen-destructive, #ef4444);
 }
 
 .aigen-expression-insert-footer-actions {
+  margin-left: auto;
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
-/* 按钮样式（aigen-btn 为组件内约定类名，此处本地定义，避免依赖全局样式） */
-.aigen-btn {
-  padding: 6px 16px;
-  font-size: 13px;
-  color: var(--aigen-text-main);
-  cursor: pointer;
-  background: var(--aigen-background, #fff);
+.aigen-expression-insert-shortcut {
+  margin-right: 4px;
+  font-size: 11px;
+  color: var(--aigen-text-helper, #94a3b8);
+}
+
+.aigen-expr-btn {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 4px;
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
-}
+  background: var(--aigen-designer-background, var(--aigen-background, #fff));
+  color: var(--aigen-text-main);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
 
-.aigen-btn:disabled {
-  cursor: not-allowed;
-}
+  &:hover:not(:disabled) {
+    border-color: var(--aigen-primary, #1677ff);
+    color: var(--aigen-primary, #1677ff);
+  }
 
-.aigen-btn--primary {
-  color: var(--aigen-primary-foreground);
-  background: var(--aigen-primary);
-  border-color: var(--aigen-primary);
-}
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 
-.aigen-btn--primary:hover {
-  opacity: 0.9;
-}
+  &.is-primary {
+    border-color: var(--aigen-primary, #1677ff);
+    background: var(--aigen-primary, #1677ff);
+    color: var(--aigen-primary-foreground, #fff);
 
-.aigen-btn--primary:disabled:hover {
-  opacity: 1;
-}
-
-.aigen-btn--secondary:hover {
-  color: var(--aigen-primary);
-  border-color: var(--aigen-primary);
+    &:hover:not(:disabled) {
+      opacity: 0.9;
+      color: var(--aigen-primary-foreground, #fff);
+    }
+  }
 }
 </style>

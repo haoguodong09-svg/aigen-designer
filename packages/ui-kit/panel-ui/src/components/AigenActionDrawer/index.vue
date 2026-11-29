@@ -21,12 +21,12 @@ import StepTarget from './steps/StepTarget.vue';
 import StepType from './steps/StepType.vue';
 
 /**
- * 动作配置抽屉（720px 右侧滑出）。
+ * 动作配置抽屉（560px 右侧滑出）。
  *
  * 交互重构：从「4 步向导」改为「单屏渐进式编辑」——
- * 类型、目标、方法、参数、高级设置同屏可见；
- * 选择即生效，无需下一步 / 上一步，配置一个动作从 8~10 次点击降到 2~4 次。
- * API/事件广播/页面跳转/自由参数全部开放，不再受预置参数表单限制。
+ * 1. 动作类型（3×2 紧凑标签）
+ * 2. 目标组件与方法（并排可搜索下拉选择器）
+ * 3. 参数配置与高级设置（统一样式与 32px 控件高度）
  * API 与旧版一致：expose { handleOpen, handleOpenEdit }；emit add/edit。
  */
 const emit = defineEmits<{
@@ -60,10 +60,10 @@ const argsSectionTitle = computed<{ label: string; step: string }>(() => {
       return { label: '请求配置', step: '2' };
     }
     case 'component': {
-      return { label: '参数与高级设置', step: '4' };
+      return { label: '参数与高级设置', step: '3' };
     }
     case 'custom': {
-      return { label: '函数参数与页面脚本', step: '2' };
+      return { label: '参数与高级设置', step: '3' };
     }
     case 'event': {
       return { label: '事件配置', step: '2' };
@@ -354,7 +354,7 @@ defineExpose({
           <div class="aigen-drawer-title-wrap">
             <span class="aigen-drawer-title">{{ drawerTitle }}</span>
             <span class="aigen-drawer-subtitle">
-              选择一个类型并填写配置，保存后立即出现在事件动作列表中
+              选择类型并完成参数配置，保存后立即添加到动作列表
             </span>
           </div>
           <button
@@ -368,11 +368,11 @@ defineExpose({
         </div>
 
         <div class="aigen-drawer-body">
-          <!-- ① 类型 -->
+          <!-- ① 动作类型 -->
           <section class="aigen-drawer-section">
             <div class="aigen-drawer-section-title">
               <span class="aigen-drawer-section-index">1</span>
-              <span class="aigen-drawer-section-label">做什么</span>
+              <span class="aigen-drawer-section-label">动作类型</span>
             </div>
             <StepType
               :type="state.actionItem.type"
@@ -380,45 +380,46 @@ defineExpose({
             />
           </section>
 
-          <!-- ② 目标组件 + 方法 -->
+          <!-- ② 目标组件 + 方法（操作组件时并排呈现） -->
           <section
             v-if="state.actionItem.type === 'component'"
             class="aigen-drawer-section"
           >
             <div class="aigen-drawer-section-title">
               <span class="aigen-drawer-section-index">2</span>
-              <span class="aigen-drawer-section-label">对哪个组件</span>
+              <span class="aigen-drawer-section-label">目标与方法</span>
             </div>
-            <StepTarget
-              :component-id="state.actionItem.componentId"
-              :component-schema="componentSchema"
-              @select="handleSelectTarget"
-            />
+            <div class="aigen-drawer-row-2">
+              <StepTarget
+                :component-id="state.actionItem.componentId"
+                :component-schema="componentSchema"
+                @select="handleSelectTarget"
+              />
+              <StepMethod
+                :component-schema="componentSchema"
+                :method-name="state.actionItem.methodName"
+                :type="state.actionItem.type"
+                @update:method-name="handleMethodChange"
+              />
+            </div>
           </section>
 
           <section
-            v-if="state.actionItem.type === 'component'"
-            class="aigen-drawer-section"
-          >
-            <div class="aigen-drawer-section-title">
-              <span class="aigen-drawer-section-index">3</span>
-              <span class="aigen-drawer-section-label">执行什么方法</span>
-            </div>
-            <StepMethod
-              :component-schema="componentSchema"
-              :method-name="state.actionItem.methodName"
-              :type="state.actionItem.type"
-              @update:method-name="handleMethodChange"
-            />
-          </section>
-
-          <section
-            v-else-if="state.actionItem.type === 'public'"
+            v-else-if="
+              state.actionItem.type === 'public' ||
+              state.actionItem.type === 'custom'
+            "
             class="aigen-drawer-section"
           >
             <div class="aigen-drawer-section-title">
               <span class="aigen-drawer-section-index">2</span>
-              <span class="aigen-drawer-section-label">选择公共函数</span>
+              <span class="aigen-drawer-section-label">
+                {{
+                  state.actionItem.type === 'custom'
+                    ? '选择函数'
+                    : '选择公共函数'
+                }}
+              </span>
             </div>
             <StepMethod
               :component-schema="componentSchema"
@@ -452,16 +453,16 @@ defineExpose({
               {{ saveError }}
             </span>
             <span v-else class="aigen-drawer-footer-hint">
-              配置完成后点击保存；参数支持 ƒx 公式与自由 JSON
+              支持 ƒx 动态公式与自由 JSON 参数
             </span>
           </div>
           <div class="aigen-drawer-footer-actions">
-            <button type="button" class="aigen-button" @click="handleClose">
+            <button type="button" class="aigen-drawer-btn" @click="handleClose">
               取消
             </button>
             <button
               type="button"
-              class="aigen-button primary"
+              class="aigen-drawer-btn is-primary"
               @click="handleSave"
             >
               保存动作
@@ -477,28 +478,57 @@ defineExpose({
 .aigen-drawer-mask {
   position: fixed;
   inset: 0;
-  z-index: 1000;
-  background: rgba(0, 0, 0, 0.35);
+  z-index: 1290;
+  background: rgba(15, 23, 42, 0.28);
 }
 
 .aigen-drawer-panel {
   position: fixed;
   top: 0;
   right: 0;
-  z-index: 1001;
+  z-index: 1300;
   display: flex;
   flex-direction: column;
-  width: 720px;
-  max-width: 100vw;
+  width: min(560px, 100vw);
   height: 100vh;
-  background: var(--aigen-background, #fff);
+  background: var(--aigen-designer-background, var(--aigen-background, #fff));
+  color: var(--aigen-text-main);
   border-left: 1px solid var(--aigen-border);
-  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.12);
+  box-shadow: -8px 0 28px rgba(15, 23, 42, 0.14);
+}
+
+.aigen-drawer-panel :deep(.ant-select),
+.aigen-drawer-panel :deep(.ant-input-affix-wrapper),
+.aigen-drawer-panel :deep(.ant-input),
+.aigen-drawer-panel :deep(.el-select),
+.aigen-drawer-panel :deep(.el-input),
+.aigen-drawer-panel :deep(.n-select),
+.aigen-drawer-panel :deep(.n-input) {
+  font-size: 12px;
+}
+
+.aigen-drawer-panel :deep(.ant-select-selector),
+.aigen-drawer-panel :deep(.ant-input:not(textarea)),
+.aigen-drawer-panel :deep(.ant-input-affix-wrapper),
+.aigen-drawer-panel :deep(.el-input__wrapper),
+.aigen-drawer-panel :deep(.el-select__wrapper),
+.aigen-drawer-panel :deep(.n-base-selection),
+.aigen-drawer-panel :deep(.n-input:not(.n-input--textarea)) {
+  height: 32px !important;
+  min-height: 32px !important;
+  border-radius: 6px !important;
+  font-size: 12px !important;
+}
+
+.aigen-drawer-panel :deep(.ant-select-selection-item),
+.aigen-drawer-panel :deep(.ant-select-selection-placeholder) {
+  line-height: 30px !important;
+  font-size: 12px !important;
 }
 
 .aigen-drawer-mask-enter-active,
 .aigen-drawer-mask-leave-active {
-  transition: opacity 0.24s ease;
+  transition: opacity 0.2s ease;
 }
 
 .aigen-drawer-mask-enter-from,
@@ -508,20 +538,24 @@ defineExpose({
 
 .aigen-drawer-slide-enter-active,
 .aigen-drawer-slide-leave-active {
-  transition: transform 0.24s ease;
+  transition:
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.18s ease;
 }
 
 .aigen-drawer-slide-enter-from,
 .aigen-drawer-slide-leave-to {
-  transform: translateX(100%);
+  opacity: 0;
+  transform: translateX(24px);
 }
 
 .aigen-drawer-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  padding: 14px 16px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--aigen-border);
+  flex-shrink: 0;
 }
 
 .aigen-drawer-title-wrap {
@@ -532,7 +566,7 @@ defineExpose({
 }
 
 .aigen-drawer-title {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--aigen-text-main);
 }
@@ -547,10 +581,10 @@ defineExpose({
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1;
   color: var(--aigen-text-secondary);
   cursor: pointer;
@@ -560,24 +594,28 @@ defineExpose({
 }
 
 .aigen-drawer-close:hover {
-  color: var(--aigen-destructive);
-  background: var(--aigen-muted);
+  color: var(--aigen-text-main);
+  background: var(--aigen-muted, rgba(0, 0, 0, 0.05));
 }
 
 .aigen-drawer-body {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
   min-height: 0;
   padding: 16px;
-  overflow: auto;
+  overflow-y: auto;
 }
 
 .aigen-drawer-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--aigen-border);
+  border-radius: 6px;
+  background: var(--aigen-background, #fff);
 }
 
 .aigen-drawer-section-title {
@@ -594,8 +632,8 @@ defineExpose({
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -608,11 +646,11 @@ defineExpose({
   flex-shrink: 0;
 }
 
-.aigen-drawer-section-title::after {
-  flex: 1;
-  height: 1px;
-  background: var(--aigen-border);
-  content: '';
+.aigen-drawer-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
 }
 
 .aigen-drawer-footer {
@@ -622,6 +660,7 @@ defineExpose({
   gap: 12px;
   padding: 12px 16px;
   border-top: 1px solid var(--aigen-border);
+  flex-shrink: 0;
 }
 
 .aigen-drawer-footer-error {
@@ -631,7 +670,7 @@ defineExpose({
 
 .aigen-drawer-error {
   font-size: 12px;
-  color: var(--aigen-destructive);
+  color: var(--aigen-destructive, #ef4444);
 }
 
 .aigen-drawer-footer-hint {
@@ -642,11 +681,35 @@ defineExpose({
 .aigen-drawer-footer-actions {
   display: flex;
   flex-shrink: 0;
+  align-items: center;
   gap: 8px;
 }
 
-.aigen-drawer-footer-actions .aigen-button {
+.aigen-drawer-btn {
+  height: 28px;
+  padding: 0 14px;
+  border: 1px solid var(--aigen-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--aigen-text-main);
   font-family: inherit;
-  font-size: var(--aigen-text-sm);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.aigen-drawer-btn:hover {
+  border-color: var(--aigen-primary);
+  color: var(--aigen-primary);
+}
+
+.aigen-drawer-btn.is-primary {
+  border-color: var(--aigen-primary, #1677ff);
+  background: var(--aigen-primary, #1677ff);
+  color: var(--aigen-primary-foreground, #fff);
+}
+
+.aigen-drawer-btn.is-primary:hover {
+  opacity: 0.9;
 }
 </style>

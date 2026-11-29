@@ -233,3 +233,193 @@ export function formatPreviewValue(value: unknown): string {
   }
   return String(value);
 }
+
+const JS_RESERVED_WORDS = new Set([
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'debugger',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'implements',
+  'import',
+  'in',
+  'instanceof',
+  'interface',
+  'let',
+  'new',
+  'null',
+  'package',
+  'private',
+  'protected',
+  'public',
+  'return',
+  'static',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+]);
+
+/** 校验自定义函数名称是否为合法 JS 标识符 */
+export function isValidFunctionName(name: string): {
+  reason?: string;
+  valid: boolean;
+} {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return { reason: '请输入函数名称', valid: false };
+  }
+  if (!/^[A-Z_$][\w$]*$/i.test(trimmed)) {
+    return {
+      reason: '函数名称需以字母、_ 或 $ 开头，仅含字母数字与下划线',
+      valid: false,
+    };
+  }
+  if (JS_RESERVED_WORDS.has(trimmed)) {
+    return {
+      reason: `「${trimmed}」是 JavaScript 保留字，请更换名称`,
+      valid: false,
+    };
+  }
+  return { valid: true };
+}
+
+/** 生成标准 JS 自定义函数代码模板 */
+export function buildCustomFunctionTemplate(
+  fnName: string,
+  params = '',
+): string {
+  const cleanName = fnName.trim() || 'customHandler';
+  const cleanParams = params.trim();
+  return `function ${cleanName}(${cleanParams}) {\n  \n}`;
+}
+
+/** 同步更新代码模板头部签名（保留已编写的函数体与注释） */
+export function syncFunctionHeaderInCode(
+  code: string,
+  fnName: string,
+  params = '',
+): string {
+  const cleanName = fnName.trim() || 'customHandler';
+  const cleanParams = params.trim();
+  if (!code.trim()) {
+    return buildCustomFunctionTemplate(cleanName, cleanParams);
+  }
+  const replaced = code.replace(
+    /^(\s*(?:(?:\/\/[^\r\n]*\r?\n)+\s*)?(?:async\s+)?function\s+)[A-Za-z_$][\w$]*\s*\([^)]*\)/,
+    `$1${cleanName}(${cleanParams})`,
+  );
+  return replaced;
+}
+
+/**
+ * 将新建函数追加写入页面脚本，并自动暴露到 defineExpose({...})。
+ * 同时兼容完整 function 声明与纯函数体语句。
+ */
+export function insertCustomFunctionToScript(
+  script: string | undefined,
+  fnName: string,
+  options: { body?: string; params?: string } = {},
+): string {
+  const cleanName = fnName.trim();
+  const paramsStr = (options.params ?? '').trim();
+  const rawBody = (options.body ?? '').trim();
+
+  let fnBlock: string;
+  const fullFnMatch =
+    /^(async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(([^)]*)\)\s*\{([\s\S]*)\}\s*;?$/.exec(
+      rawBody,
+    );
+
+  if (fullFnMatch) {
+    const asyncPrefix = fullFnMatch[1] ? 'async ' : '';
+    const effectiveParams = paramsStr || fullFnMatch[2].trim();
+    const inner = fullFnMatch[3];
+    const bodyText = inner.trim()
+      ? inner.replace(/^\r?\n/, '').replace(/\s+$/, '')
+      : `  // TODO: 实现 ${cleanName} 业务逻辑`;
+    fnBlock = `${asyncPrefix}function ${cleanName}(${effectiveParams}) {\n${bodyText}\n}`;
+  } else {
+    const bodyLines = rawBody
+      ? rawBody
+          .split(/\r?\n/)
+          .map((line) => `  ${line}`)
+          .join('\n')
+      : `  // TODO: 实现 ${cleanName} 业务逻辑`;
+    fnBlock = `function ${cleanName}(${paramsStr}) {\n${bodyLines}\n}`;
+  }
+
+  const source = script ?? '';
+
+  if (!source.trim()) {
+    return [
+      'const { defineExpose, find } = aigen;',
+      '',
+      fnBlock,
+      '',
+      '// 通过defineExpose暴露的函数或者属性',
+      'defineExpose({',
+      `  ${cleanName},`,
+      '});',
+      '',
+    ].join('\n');
+  }
+
+  const exposeMatch = /defineExpose\s*\(\s*\{([\s\S]*?)\}\s*\)/.exec(source);
+  if (exposeMatch) {
+    const inner = exposeMatch[1];
+    const trimmedInner = inner.trim();
+    const nextInner = trimmedInner
+      ? trimmedInner.endsWith(',')
+        ? `\n  ${trimmedInner}\n  ${cleanName},\n`
+        : `\n  ${trimmedInner},\n  ${cleanName},\n`
+      : `\n  ${cleanName},\n`;
+
+    const exposeStatementStart = exposeMatch.index;
+    const prefix = source.slice(0, exposeStatementStart).trimEnd();
+    const suffix = source.slice(exposeStatementStart + exposeMatch[0].length);
+
+    // 若 defineExpose 前紧贴注释行，优先保留注释并把函数插在注释之前
+    const commentMatch = /(\r?\n\/\/[^\r\n]*)$/.exec(prefix);
+    const beforeFn = commentMatch
+      ? prefix.slice(0, commentMatch.index).trimEnd()
+      : prefix;
+    const exposeComment = commentMatch ? commentMatch[1].trimStart() : '';
+
+    const parts = [beforeFn, '', fnBlock, ''];
+    if (exposeComment) {
+      parts.push(exposeComment);
+    }
+    parts.push(`defineExpose({${nextInner}})${suffix}`);
+    return parts.join('\n');
+  }
+
+  const needsAigenHeader = !/\bdefineExpose\b/.test(source);
+  const header = needsAigenHeader
+    ? 'const { defineExpose, find } = aigen;\n\n'
+    : '';
+  return `${header}${source.trimEnd()}\n\n${fnBlock}\n\ndefineExpose({\n  ${cleanName},\n});\n`;
+}

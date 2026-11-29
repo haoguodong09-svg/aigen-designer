@@ -242,8 +242,11 @@ export interface ComponentSchema {
   props?: any;
   // 表单验证规则，可选
   rules?: FormItemRule[];
-  // 是否显示（属性编辑组件可以添加函数动态显示隐藏），可选
-  show?: ((renderCallbackParams: RenderCallbackParams) => boolean) | boolean;
+  // 是否显示（支持布尔、回调或 JSExpressionBinding 变量/表达式绑定），可选
+  show?:
+    | ((renderCallbackParams: RenderCallbackParams) => boolean)
+    | boolean
+    | JSExpressionBinding;
   // 插槽名称（组件为插槽类型时，需要设置插槽name），可选
   slotName?: string;
   // 作用域插槽参数名列表（组件为插槽类型时可选）

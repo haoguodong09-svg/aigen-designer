@@ -1,12 +1,8 @@
-<script lang="ts" setup>
+<script setup lang="ts">
 import type { ActionType } from '../helper';
 
-import { AigenIcon } from '@aigen-designer/base-ui';
+import { computed } from 'vue';
 
-/**
- * Step1 · 动作类型：操作组件 / 执行函数 / 事件广播 / 调用接口 / 页面跳转。
- * 所有类型均为一等公民，不再用「即将支持」占位。
- */
 const props = defineProps<{
   type: '' | ActionType;
 }>();
@@ -15,274 +11,272 @@ const emit = defineEmits<{
   (e: 'update:type', value: '' | ActionType): void;
 }>();
 
-const TYPE_CARDS: Array<{
-  description: string;
-  icon: string;
-  name: string;
+interface TypeOption {
+  desc: string;
+  icon: 'api' | 'component' | 'custom' | 'event' | 'navigate' | 'public';
+  label: string;
   value: ActionType;
-}> = [
+}
+
+const TYPE_OPTIONS: TypeOption[] = [
   {
-    description: '调用组件方法，或设置值 / 属性 / 显隐',
-    icon: 'icon--behavior--container',
-    name: '操作组件',
+    desc: '调用目标组件方法，或设置值、属性与显隐状态',
+    icon: 'component',
+    label: '操作组件',
     value: 'component',
   },
   {
-    description: '广播页面事件，供其他动作或脚本订阅',
-    icon: 'icon--behavior--thunderbolt',
-    name: '事件广播',
-    value: 'event',
+    desc: '执行当前页面脚本 defineExpose 暴露的函数',
+    icon: 'custom',
+    label: '自定义函数',
+    value: 'custom',
   },
   {
-    description: '发起 HTTP 请求，返回值可传给下一步',
-    icon: 'icon--behavior--database',
-    name: '调用接口',
+    desc: '调用全局或插件注册的公共工具方法',
+    icon: 'public',
+    label: '公共函数',
+    value: 'public',
+  },
+  {
+    desc: '发起 HTTP 请求，返回值可作为后续动作入参',
+    icon: 'api',
+    label: '调用接口',
     value: 'api',
   },
   {
-    description: '打开链接或跳转页面',
-    icon: 'icon--behavior--arrowright',
-    name: '页面跳转',
+    desc: '向页面广播自定义事件，供其他动作或脚本订阅',
+    icon: 'event',
+    label: '事件广播',
+    value: 'event',
+  },
+  {
+    desc: '打开外部链接或跳转至应用内指定路由页面',
+    icon: 'navigate',
+    label: '页面跳转',
     value: 'navigate',
   },
 ];
+
+const activeOption = computed(() =>
+  TYPE_OPTIONS.find((item) => item.value === props.type),
+);
+
+function selectType(value: ActionType) {
+  emit('update:type', value);
+}
 </script>
 
 <template>
   <div class="aigen-step-type">
-    <div class="aigen-step-type-cards">
+    <div class="aigen-step-type-grid" role="radiogroup" aria-label="动作类型">
       <button
-        v-for="card in TYPE_CARDS"
-        :key="card.value"
+        v-for="item in TYPE_OPTIONS"
+        :key="item.value"
         type="button"
-        class="aigen-step-type-card"
-        :class="{ 'aigen-step-type-card--checked': props.type === card.value }"
-        @click="emit('update:type', card.value)"
+        role="radio"
+        :aria-checked="props.type === item.value"
+        class="aigen-step-type-pill"
+        :class="{ 'is-active': props.type === item.value }"
+        @click="selectType(item.value)"
       >
-        <span
-          class="aigen-step-type-radio"
-          :class="{
-            'aigen-step-type-radio--checked': props.type === card.value,
-          }"
-        ></span>
-        <span class="aigen-step-type-card-main">
-          <span class="aigen-step-type-card-name">
-            <AigenIcon class="aigen-step-type-icon" :name="card.icon" />
-            {{ card.name }}
-          </span>
-          <span class="aigen-step-type-card-desc">
-            {{ card.description }}
-          </span>
-        </span>
-      </button>
+        <svg
+          v-if="item.icon === 'component'"
+          class="aigen-step-type-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M8 1.75L13.5 4.85V11.15L8 14.25L2.5 11.15V4.85L8 1.75Z"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linejoin="round"
+          />
+          <path
+            d="M2.5 4.85L8 7.95L13.5 4.85M8 7.95V14.25"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linejoin="round"
+          />
+        </svg>
 
-      <div
-        class="aigen-step-type-card aigen-step-type-card--expand"
-        :class="{
-          'aigen-step-type-card--checked':
-            props.type === 'custom' || props.type === 'public',
-        }"
-      >
-        <div class="aigen-step-type-card-head">
-          <span
-            class="aigen-step-type-radio"
-            :class="{
-              'aigen-step-type-radio--checked':
-                props.type === 'custom' || props.type === 'public',
-            }"
-          ></span>
-          <span class="aigen-step-type-card-main">
-            <span class="aigen-step-type-card-name">
-              <AigenIcon
-                class="aigen-step-type-icon"
-                name="icon--behavior--experiment"
-              />
-              执行函数
-            </span>
-            <span class="aigen-step-type-card-desc">
-              调用页面脚本或插件注册的函数，支持自由传参
-            </span>
-          </span>
-        </div>
-        <div class="aigen-step-type-sub">
-          <button
-            type="button"
-            class="aigen-step-type-sub-item"
-            :class="{
-              'aigen-step-type-sub-item--checked': props.type === 'custom',
-            }"
-            @click="emit('update:type', 'custom')"
-          >
-            <span class="aigen-step-type-sub-name">
-              <AigenIcon name="icon--behavior--edit" />
-              自定义函数
-            </span>
-            <span class="aigen-step-type-sub-desc">
-              页面脚本 defineExpose 暴露的函数
-            </span>
-          </button>
-          <button
-            type="button"
-            class="aigen-step-type-sub-item"
-            :class="{
-              'aigen-step-type-sub-item--checked': props.type === 'public',
-            }"
-            @click="emit('update:type', 'public')"
-          >
-            <span class="aigen-step-type-sub-name">
-              <AigenIcon name="icon--behavior--database" />
-              公共函数
-            </span>
-            <span class="aigen-step-type-sub-desc">插件注册的公共方法</span>
-          </button>
-        </div>
-      </div>
+        <svg
+          v-else-if="item.icon === 'custom'"
+          class="aigen-step-type-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M5.5 4.5L2 8L5.5 11.5M10.5 4.5L14 8L10.5 11.5M9 3L7 13"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+
+        <svg
+          v-else-if="item.icon === 'public'"
+          class="aigen-step-type-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect
+            x="2.25"
+            y="2.25"
+            width="11.5"
+            height="11.5"
+            rx="2.5"
+            stroke="currentColor"
+            stroke-width="1.35"
+          />
+          <path
+            d="M6.25 11.5V6.75C6.25 5.65 7 5 8 5C8.55 5 9 5.2 9.35 5.55M5 8.25H8.5"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linecap="round"
+          />
+        </svg>
+
+        <svg
+          v-else-if="item.icon === 'api'"
+          class="aigen-step-type-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle
+            cx="8"
+            cy="8"
+            r="5.75"
+            stroke="currentColor"
+            stroke-width="1.35"
+          />
+          <path
+            d="M2.5 8H13.5M8 2.25C9.55 3.9 10.35 5.85 10.35 8C10.35 10.15 9.55 12.1 8 13.75C6.45 12.1 5.65 10.15 5.65 8C5.65 5.85 6.45 3.9 8 2.25Z"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linejoin="round"
+          />
+        </svg>
+
+        <svg
+          v-else-if="item.icon === 'event'"
+          class="aigen-step-type-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M9 1.75L3.5 8.75H8L7 14.25L12.5 7.25H8L9 1.75Z"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linejoin="round"
+          />
+        </svg>
+
+        <svg
+          v-else
+          class="aigen-step-type-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M9.5 2.5H13.5V6.5M13.25 2.75L7.5 8.5"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <path
+            d="M12.5 9.25V12.25C12.5 12.94 11.94 13.5 11.25 13.5H3.75C3.06 13.5 2.5 12.94 2.5 12.25V4.75C2.5 4.06 3.06 3.5 3.75 3.5H6.75"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linecap="round"
+          />
+        </svg>
+
+        <span class="aigen-step-type-label">{{ item.label }}</span>
+      </button>
+    </div>
+
+    <div class="aigen-step-type-summary">
+      {{ activeOption ? activeOption.desc : '请选择需要执行的动作类型' }}
     </div>
   </div>
 </template>
 
 <style scoped>
-.aigen-step-type-cards {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.aigen-step-type-card {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 10px;
-  font-size: 13px;
-  color: var(--aigen-text-main);
-  text-align: left;
-  cursor: pointer;
-  background: var(--aigen-background, #fff);
-  border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
-}
-
-.aigen-step-type-card:hover {
-  border-color: var(--aigen-primary);
-}
-
-.aigen-step-type-card--checked {
-  background: var(--aigen-primary-faded);
-  border-color: var(--aigen-primary);
-}
-
-.aigen-step-type-card--expand {
-  display: block;
-  grid-column: 1 / -1;
-  padding: 0;
-}
-
-.aigen-step-type-card-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 10px;
-  font-size: 13px;
-  color: var(--aigen-text-main);
-  text-align: left;
-  background: transparent;
-  border: none;
-}
-
-.aigen-step-type-radio {
-  flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--aigen-text-helper);
-  border-radius: 50%;
-}
-
-.aigen-step-type-radio--checked {
-  border: 4px solid var(--aigen-primary);
-}
-
-.aigen-step-type-card-main {
+.aigen-step-type {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  min-width: 0;
+  gap: 6px;
 }
 
-.aigen-step-type-card-name {
-  display: flex;
+.aigen-step-type-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.aigen-step-type-pill {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--aigen-border, #e2e8f0);
+  background: var(--aigen-background, #ffffff);
+  color: var(--aigen-text-secondary, #475569);
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: var(--aigen-text-sm);
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
   font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+  user-select: none;
+}
+
+.aigen-step-type-pill:hover {
+  border-color: var(--aigen-primary, #1677ff);
+  color: var(--aigen-primary, #1677ff);
+}
+
+.aigen-step-type-pill:focus-visible {
+  outline: none;
+  border-color: var(--aigen-primary, #1677ff);
+  box-shadow: 0 0 0 2px var(--aigen-primary-faded, rgba(22, 119, 255, 0.14));
+}
+
+.aigen-step-type-pill.is-active {
+  border-color: var(--aigen-primary, #1677ff);
+  background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.08));
+  color: var(--aigen-primary, #1677ff);
 }
 
 .aigen-step-type-icon {
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
-  color: var(--aigen-text-secondary);
-  font-size: 14px;
 }
 
-.aigen-step-type-card--checked .aigen-step-type-icon {
-  color: var(--aigen-primary);
+.aigen-step-type-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.aigen-step-type-card-desc {
+.aigen-step-type-summary {
   font-size: 11px;
-  line-height: 1.3;
-  color: var(--aigen-text-helper);
-}
-
-.aigen-step-type-sub {
-  display: flex;
-  gap: 6px;
-  padding: 0 10px 10px 32px;
-}
-
-.aigen-step-type-sub-item {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-  padding: 6px 8px;
-  font-size: var(--aigen-text-sm);
-  color: var(--aigen-text-main);
-  text-align: left;
-  cursor: pointer;
-  background: transparent;
-  border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius);
-}
-
-.aigen-step-type-sub-item:hover {
-  border-color: var(--aigen-primary);
-}
-
-.aigen-step-type-sub-item--checked {
-  color: var(--aigen-primary);
-  background: var(--aigen-primary-faded);
-  border-color: var(--aigen-primary);
-}
-
-.aigen-step-type-sub-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-weight: 500;
-}
-
-.aigen-step-type-sub-name .iconfont {
-  color: var(--aigen-text-secondary);
-  font-size: 12px;
-}
-
-.aigen-step-type-sub-item--checked .aigen-step-type-sub-name .iconfont {
-  color: var(--aigen-primary);
-}
-
-.aigen-step-type-sub-desc {
-  font-size: 11px;
-  color: var(--aigen-text-helper);
+  line-height: 16px;
+  color: var(--aigen-text-helper, #64748b);
+  padding-left: 2px;
 }
 </style>

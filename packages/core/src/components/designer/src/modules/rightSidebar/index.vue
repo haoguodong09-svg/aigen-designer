@@ -10,8 +10,10 @@ const hideRightMain = ref(false);
 const isPinned = ref(true);
 const styleAllExpanded = ref(true);
 const attrAllExpanded = ref(true);
+const eventAllExpanded = ref(true);
 provide('aigen-style-all-expanded', styleAllExpanded);
 provide('aigen-attr-all-expanded', attrAllExpanded);
+provide('aigen-event-all-expanded', eventAllExpanded);
 
 const rightSidebars = computed(() => {
   return pluginManager.panel.rightSidebars.value
@@ -35,18 +37,27 @@ const activeSidebar = computed(() => {
 const hasGroupCollapseToggle = computed(
   () =>
     activeSidebar.value?.id === 'style_view' ||
-    activeSidebar.value?.id === 'attribute_view',
+    activeSidebar.value?.id === 'attribute_view' ||
+    activeSidebar.value?.id === 'event_view',
 );
 
-const isCurrentAllExpanded = computed(() =>
-  activeSidebar.value?.id === 'attribute_view'
-    ? attrAllExpanded.value
-    : styleAllExpanded.value,
-);
+const isCurrentAllExpanded = computed(() => {
+  if (activeSidebar.value?.id === 'attribute_view') {
+    return attrAllExpanded.value;
+  }
+  if (activeSidebar.value?.id === 'event_view') {
+    return eventAllExpanded.value;
+  }
+  return styleAllExpanded.value;
+});
 
 function handleToggleAllExpanded() {
   if (activeSidebar.value?.id === 'attribute_view') {
     attrAllExpanded.value = !attrAllExpanded.value;
+    return;
+  }
+  if (activeSidebar.value?.id === 'event_view') {
+    eventAllExpanded.value = !eventAllExpanded.value;
     return;
   }
   styleAllExpanded.value = !styleAllExpanded.value;

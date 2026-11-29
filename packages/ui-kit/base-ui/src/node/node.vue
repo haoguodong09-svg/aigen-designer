@@ -298,14 +298,23 @@ const show = computed(() => {
     return !derivedState.value.hidden;
   }
 
+  // 解析 props.hidden（支持布尔值与 JSExpressionBinding）
+  const rawHidden = innerSchema.props?.hidden;
+  const resolvedHidden = isJSExpressionBinding(rawHidden)
+    ? Boolean(resolvePropBinding(rawHidden))
+    : Boolean(rawHidden);
+
   // fieldStateType 属性优先级
   if (fieldStateType.value === 'WRITE') {
     return true;
-  } else if (innerSchema.props?.hidden || fieldStateType.value === 'HIDE') {
+  } else if (resolvedHidden || fieldStateType.value === 'HIDE') {
     return false;
   }
 
-  // show属性为boolean类型则直接返回
+  // show 属性支持 JSExpressionBinding、boolean 或回调函数
+  if (isJSExpressionBinding(innerSchema.show)) {
+    return Boolean(resolvePropBinding(innerSchema.show));
+  }
   if (typeof innerSchema.show === 'boolean') {
     return innerSchema.show;
   }
@@ -381,6 +390,11 @@ const getFormItemProps = computed<ComponentSchema>(() => {
     formItemClasses.push(resolvedClassName.trim());
   }
 
+  const rawHidden = innerSchema.props?.hidden;
+  const resolvedHidden = isJSExpressionBinding(rawHidden)
+    ? Boolean(resolvePropBinding(rawHidden))
+    : Boolean(rawHidden);
+
   const style = innerSchema.props?.style ?? {};
   const resolvedLabel = isJSExpressionBinding(innerSchema.label)
     ? resolvePropBinding(innerSchema.label)
@@ -391,6 +405,9 @@ const getFormItemProps = computed<ComponentSchema>(() => {
     ...(formItemClasses.length > 0 ? { class: formItemClasses } : {}),
     field: model,
     label: resolvedLabel,
+    ...(innerSchema.props
+      ? { props: { ...innerSchema.props, hidden: resolvedHidden } }
+      : {}),
     rule: rules,
     rules,
     style: {
@@ -505,7 +522,7 @@ const getProps = computed(() => {
   if (!useFormItemWrapper && attrs.class) extraClasses.push(attrs.class);
   if (!useFormItemWrapper && customClassName)
     extraClasses.push(customClassName);
-  if (innerSchema.props?.hidden) extraClasses.push('aigen-hidden');
+  if (resolvedProps.hidden) extraClasses.push('aigen-hidden');
   if (resolvedReadonly) extraClasses.push('aigen-readonly');
 
   return {

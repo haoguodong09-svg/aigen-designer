@@ -3,7 +3,7 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { ActionDraft, ExpressionField, ExpressionModel } from '../helper';
 
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import {
   AigenCollapse,
@@ -13,11 +13,10 @@ import {
   AigenTooltip,
   useBindModel,
 } from '@aigen-designer/base-ui';
-import { useDesignerContext, usePageManager } from '@aigen-designer/hooks';
+import { useDesignerContext } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import { findSchemas, getUUID } from '@aigen-designer/utils';
 
-import aigenScriptEdit from '../../aigenActionModal/aigenScriptEdit.vue';
 import ExpressionInsert from '../../ExpressionInsert/index.vue';
 import { getArgsArray, isExpressionValue, stringifyArgs } from '../helper';
 
@@ -44,7 +43,6 @@ const SelectComponent = pluginManager.component.get('select');
 const { bindModel } = useBindModel('select');
 
 const { pageSchema } = useDesignerContext();
-const pageManager = usePageManager();
 
 /** args 数组（JSON 字符串 ↔ 数组双向同步） */
 const argsArray = ref<unknown[]>(getArgsArray(props.actionItem.args));
@@ -209,33 +207,6 @@ watch(
   { immediate: true },
 );
 
-/** 目标组件展示名 */
-const targetLabel = computed(() => {
-  if (!props.componentSchema) return '';
-  return (
-    props.componentSchema.label ??
-    pluginManager.component.getConfigByType(props.componentSchema.type)
-      ?.defaultSchema.label ??
-    '未命名组件'
-  );
-});
-
-/** 当前方法展示名 */
-const methodLabel = computed(() => {
-  if (props.actionItem.type !== 'component' || !props.componentSchema) {
-    return props.actionItem.methodName;
-  }
-  const action =
-    pluginManager.component.getConfigByType(props.componentSchema.type)?.config
-      .action ?? [];
-  const matched = action.find(
-    (item) => item.type === props.actionItem.methodName,
-  );
-  return matched
-    ? (matched.describe ?? matched.description ?? matched.type)
-    : props.actionItem.methodName;
-});
-
 /* ---------------- 自由参数模式（JSON） ---------------- */
 
 const argsMode = ref<'form' | 'json'>('form');
@@ -281,7 +252,7 @@ function applyJsonArgs() {
   }
 }
 
-/* ---------------- 自定义函数参数 ---------------- */
+/* ---------------- 类型与公共函数语义参数 ---------------- */
 
 const isCustom = computed(() => props.actionItem.type === 'custom');
 const isPublic = computed(() => props.actionItem.type === 'public');
@@ -289,61 +260,64 @@ const isEvent = computed(() => props.actionItem.type === 'event');
 const isApi = computed(() => props.actionItem.type === 'api');
 const isNavigate = computed(() => props.actionItem.type === 'navigate');
 
-const customFuncs = computed(() =>
-  Object.keys(pageManager.funcs.value).filter(
-    (name) => typeof pageManager.funcs.value[name] === 'function',
-  ),
-);
-
-const customFuncOptions = computed(() =>
-  customFuncs.value.map((name) => ({ label: name, value: name })),
-);
-
-const customMethodName = computed({
-  get: () => props.actionItem.methodName,
-  set: (value: string) => emit('change', { methodName: value }),
-});
-
-const scriptOpen = ref(false);
-const scriptPanelRef = ref<HTMLElement | null>(null);
-
-/** 展开页面脚本时滚动到编辑器，避免在抽屉底部“看不见全屏/缩放工具栏” */
-function toggleScriptEditor() {
-  scriptOpen.value = !scriptOpen.value;
-  if (scriptOpen.value) {
-    nextTick(() => {
-      scriptPanelRef.value?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'nearest',
-      });
-    });
-  }
+interface PublicArgDef {
+  label: string;
+  placeholder: string;
+  tip: string;
 }
 
-/** 重新解析页面脚本，刷新可选函数列表（脚本修改后无需重开抽屉） */
-function refreshCustomFuncs() {
-  pageManager.setMethods(pageSchema.script ?? '', true);
-}
-
-/* ---------------- 公共函数语义参数 ---------------- */
-
-/** 公共方法的语义化参数标签；空数组表示使用通用「参数 1/2…」 */
-const publicArgLabels = computed<string[]>(() => {
+/** 公共方法的语义化参数与悬浮说明；空数组表示使用通用「参数 1/2…」 */
+const publicArgDefs = computed<PublicArgDef[]>(() => {
   switch (props.actionItem.methodName) {
     case 'emitEvent': {
-      return ['事件名', '事件数据（可选）'];
+      return [
+        {
+          label: '事件名',
+          placeholder: '如：order:created',
+          tip: '广播的自定义事件名称，需与页面脚本 onEvent 或动作监听的事件名一致',
+        },
+        {
+          label: '事件数据（可选）',
+          placeholder: '事件载荷（常量、JSON 或 ƒx 公式）',
+          tip: '可选参数：广播事件时附带传递给订阅方的数据载荷，支持常量、JSON 或 ƒx 动态公式',
+        },
+      ];
     }
     case 'getVar': {
-      return ['变量名'];
+      return [
+        {
+          label: '变量名',
+          placeholder: '全局变量 Key，如 totalCount',
+          tip: '要读取的页面全局变量名称，可在「变量」面板中查看或管理',
+        },
+      ];
     }
     case 'setVar': {
-      return ['变量名', '变量值'];
+      return [
+        {
+          label: '变量名',
+          placeholder: '全局变量 Key，如 totalCount',
+          tip: '要修改的页面全局变量名称',
+        },
+        {
+          label: '变量值',
+          placeholder: '变量新值（支持常量或 ƒx 公式）',
+          tip: '写入变量的新值，支持常量或 ƒx 公式（如 $event[0]）',
+        },
+      ];
     }
     default: {
       return [];
     }
   }
 });
+
+function getConfigArgTip(item: ComponentSchema): string {
+  const baseLabel = String(item.label ?? '');
+  const desc =
+    typeof item.description === 'string' ? item.description.trim() : '';
+  return desc && desc !== baseLabel ? `${baseLabel}：${desc}` : baseLabel;
+}
 
 /** 进入公共函数时按语义初始化参数结构 */
 watch(
@@ -755,10 +729,6 @@ watch(
       v-else-if="isComponent && componentSchema"
       class="aigen-step-args-body"
     >
-      <div v-if="actionItem.methodName" class="aigen-step-args-head">
-        「{{ targetLabel }}」→ {{ methodLabel }}
-      </div>
-
       <!-- setAttr：属性下拉 + 值输入框 -->
       <div v-if="isSetAttr" class="aigen-step-args-setattr">
         <div class="aigen-step-args-row">
@@ -829,9 +799,25 @@ watch(
           v-show="isShow(item)"
           class="aigen-step-args-row"
         >
-          <span class="aigen-step-args-row-label" :title="item.label">
-            {{ item.label }}
-          </span>
+          <AigenTooltip
+            trigger="hover"
+            placement="top"
+            :mouse-enter-delay="150"
+            :content="getConfigArgTip(item)"
+          >
+            <span class="aigen-step-args-row-label">
+              <span class="aigen-step-args-row-label__text">
+                {{ item.label }}
+              </span>
+              <span
+                v-if="item.description"
+                class="aigen-step-args-row-label__help"
+                aria-label="参数说明"
+              >
+                <AigenIcon name="icon--aigen--help-outline-rounded" />
+              </span>
+            </span>
+          </AigenTooltip>
           <div class="aigen-step-args-row-input">
             <div
               v-if="isExprValue(Number(item.field))"
@@ -876,15 +862,11 @@ watch(
           </button>
         </div>
       </div>
-      <div
-        v-else-if="!argsMode || argsArray.length === 0"
-        class="aigen-step-args-empty"
-      >
-        该方法没有预置参数；如需传参，切换到「自由参数」或添加参数。
-      </div>
-
       <!-- 自由追加参数 -->
-      <div v-if="!isSetAttr" class="aigen-step-args-list">
+      <div
+        v-if="!isSetAttr && argsArray.length > actionArgsConfigs.length"
+        class="aigen-step-args-list"
+      >
         <div
           v-for="(_, index) in argsArray.slice(actionArgsConfigs.length)"
           :key="`free-${index}`"
@@ -951,161 +933,33 @@ watch(
           </button>
         </div>
       </div>
-      <button
-        type="button"
-        class="aigen-button ghost primary aigen-step-args-add"
-        @click="addArg"
-      >
-        <AigenIcon name="icon--aigen--add-rounded" />
-        添加参数
-      </button>
-    </div>
 
-    <!-- 自定义函数 -->
-    <div v-else-if="isCustom" class="aigen-step-args-body">
-      <div class="aigen-step-args-card">
-        <div class="aigen-step-args-card__head">
-          <span class="aigen-step-args-card__title">
-            <AigenIcon name="icon--behavior--edit" />
-            函数配置
-          </span>
-          <span class="aigen-step-args-card__hint">
-            从页面脚本 defineExpose 的函数中选择
-          </span>
-        </div>
-
-        <div class="aigen-step-args-row">
-          <span class="aigen-step-args-row-label">自定义函数</span>
-          <div class="aigen-step-args-row-input aigen-step-args-select-action">
-            <component
-              :is="SelectComponent"
-              v-model:[bindModel]="customMethodName"
-              :options="customFuncOptions"
-              placeholder="请选择函数"
-              style="width: 100%"
-            />
-            <button
-              type="button"
-              class="aigen-button aigen-step-args-icon-btn"
-              title="重新解析页面脚本，刷新函数列表"
-              aria-label="刷新函数列表"
-              @click="refreshCustomFuncs"
-            >
-              <AigenIcon name="icon--behavior--reload" />
-            </button>
-          </div>
-        </div>
-        <p v-if="!customFuncs.length" class="aigen-step-args-tip">
-          页面脚本中暂无可调用函数，请展开下方「页面脚本」并通过 defineExpose
-          暴露函数。
-        </p>
-
-        <!-- 自由参数行 -->
-        <div
-          v-for="(_, index) in argsArray"
-          :key="`custom-${index}`"
-          class="aigen-step-args-row"
-        >
-          <span class="aigen-step-args-row-label">参数 {{ index + 1 }}</span>
-          <div class="aigen-step-args-row-input">
-            <div v-if="isExprValue(index)" class="aigen-step-args-expr-chip">
-              <span
-                class="aigen-step-args-expr-chip-code"
-                :title="getExpressionContent(index)"
-              >
-                {{ getExpressionContent(index) }}
-              </span>
-              <button
-                type="button"
-                class="aigen-step-args-expr-chip-btn"
-                @click="openExpression(index)"
-              >
-                编辑
-              </button>
-              <button
-                type="button"
-                class="aigen-step-args-expr-chip-btn"
-                @click="clearExpression(index)"
-              >
-                改为直接值
-              </button>
-            </div>
-            <input
-              v-else
-              type="text"
-              class="aigen-step-args-input"
-              :value="argsArray[index]"
-              placeholder="参数值（可选公式）"
-              @input="setArg(index, ($event.target as HTMLInputElement).value)"
-            />
-          </div>
-          <button
-            type="button"
-            class="aigen-step-args-fx"
-            title="使用表达式"
-            @click="openExpression(index)"
-          >
-            ƒx
-          </button>
-          <button
-            type="button"
-            class="aigen-step-args-remove"
-            title="删除参数"
-            @click="removeArg(index)"
-          >
-            ×
-          </button>
-        </div>
-        <button
-          type="button"
-          class="aigen-button ghost primary aigen-step-args-add"
-          @click="addArg"
-        >
+      <div v-if="!isSetAttr" class="aigen-step-args-toolbar">
+        <button type="button" class="aigen-step-args-add-btn" @click="addArg">
           <AigenIcon name="icon--aigen--add-rounded" />
-          添加调用参数
+          添加参数
         </button>
-        <p class="aigen-step-args-tip">
-          参数按顺序传入，可使用 ƒx 引用事件参数、表单字段或上一步返回值。
-        </p>
-      </div>
-
-      <!-- 页面脚本：独立卡片，编辑器自带全屏 / 字号缩放工具栏 -->
-      <div ref="scriptPanelRef" class="aigen-step-args-script-panel">
-        <div class="aigen-step-args-script-head">
-          <span class="aigen-step-args-script-head__title">
-            <AigenIcon name="icon--behavior--file-text" />
-            页面脚本
-          </span>
-          <span class="aigen-step-args-script-head__hint">改动影响全页</span>
-          <button
-            type="button"
-            class="aigen-button aigen-step-args-script-toggle-btn"
-            @click="toggleScriptEditor"
-          >
-            <AigenIcon
-              :name="
-                scriptOpen ? 'icon--behavior--arrowup' : 'icon--behavior--edit'
-              "
-            />
-            {{ scriptOpen ? '收起脚本' : '编辑页面脚本' }}
-          </button>
-        </div>
-        <div v-if="scriptOpen" class="aigen-step-args-script">
-          <aigenScriptEdit :show-header="false" />
-        </div>
+        <span
+          v-if="!actionArgsConfigs.length && argsArray.length === 0"
+          class="aigen-step-args-inline-hint"
+        >
+          {{
+            actionItem.methodName
+              ? '该方法无预置参数，可按需追加或使用自由 JSON'
+              : '选择方法后显示对应参数，也可直接追加自定义参数'
+          }}
+        </span>
       </div>
     </div>
 
-    <!-- 公共函数 -->
-    <div v-else-if="isPublic" class="aigen-step-args-body">
+    <!-- 自定义函数调用参数（选择与新增函数已前移至 Step 2） -->
+    <div v-else-if="isCustom" class="aigen-step-args-body">
       <div
-        v-for="(label, index) in publicArgLabels.length
-          ? publicArgLabels
-          : argsArray.map((_, i) => `参数 ${i + 1}`)"
-        :key="`public-${index}`"
+        v-for="(_, index) in argsArray"
+        :key="`custom-${index}`"
         class="aigen-step-args-row"
       >
-        <span class="aigen-step-args-row-label">{{ label }}</span>
+        <span class="aigen-step-args-row-label">参数 {{ index + 1 }}</span>
         <div class="aigen-step-args-row-input">
           <div v-if="isExprValue(index)" class="aigen-step-args-expr-chip">
             <span
@@ -1147,7 +1001,6 @@ watch(
           ƒx
         </button>
         <button
-          v-if="!publicArgLabels.length || index >= publicArgLabels.length"
           type="button"
           class="aigen-step-args-remove"
           title="删除参数"
@@ -1156,17 +1009,107 @@ watch(
           ×
         </button>
       </div>
-      <button
-        type="button"
-        class="aigen-button ghost primary aigen-step-args-add"
-        @click="addArg"
+
+      <div class="aigen-step-args-toolbar">
+        <button type="button" class="aigen-step-args-add-btn" @click="addArg">
+          <AigenIcon name="icon--aigen--add-rounded" />
+          添加调用参数
+        </button>
+        <span class="aigen-step-args-inline-hint">
+          {{
+            actionItem.methodName
+              ? `按顺序传参给「${actionItem.methodName}」，支持 ƒx 引用上下文`
+              : '请先在上方「2 选择函数」中选定或新增函数，再按需传参'
+          }}
+        </span>
+      </div>
+    </div>
+
+    <!-- 公共函数 -->
+    <div v-else-if="isPublic" class="aigen-step-args-body">
+      <div
+        v-for="(def, index) in publicArgDefs.length
+          ? publicArgDefs
+          : argsArray.map((_, i) => ({
+              label: `参数 ${i + 1}`,
+              placeholder: '参数值（可选公式）',
+              tip: `第 ${i + 1} 个按顺序传入公共函数的参数`,
+            }))"
+        :key="`public-${index}`"
+        class="aigen-step-args-row"
       >
-        <AigenIcon name="icon--aigen--add-rounded" />
-        添加参数
-      </button>
-      <p class="aigen-step-args-tip">
-        参数会按顺序传给公共函数；公共函数由插件注册，可在插件中扩展。
-      </p>
+        <AigenTooltip
+          trigger="hover"
+          placement="top"
+          :mouse-enter-delay="150"
+          :content="def.tip"
+        >
+          <span class="aigen-step-args-row-label">
+            <span class="aigen-step-args-row-label__text">{{ def.label }}</span>
+            <span class="aigen-step-args-row-label__help" :aria-label="def.tip">
+              <AigenIcon name="icon--aigen--help-outline-rounded" />
+            </span>
+          </span>
+        </AigenTooltip>
+        <div class="aigen-step-args-row-input">
+          <div v-if="isExprValue(index)" class="aigen-step-args-expr-chip">
+            <span
+              class="aigen-step-args-expr-chip-code"
+              :title="getExpressionContent(index)"
+            >
+              {{ getExpressionContent(index) }}
+            </span>
+            <button
+              type="button"
+              class="aigen-step-args-expr-chip-btn"
+              @click="openExpression(index)"
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              class="aigen-step-args-expr-chip-btn"
+              @click="clearExpression(index)"
+            >
+              改为直接值
+            </button>
+          </div>
+          <input
+            v-else
+            type="text"
+            class="aigen-step-args-input"
+            :value="argsArray[index]"
+            :placeholder="def.placeholder"
+            @input="setArg(index, ($event.target as HTMLInputElement).value)"
+          />
+        </div>
+        <button
+          type="button"
+          class="aigen-step-args-fx"
+          title="使用表达式"
+          @click="openExpression(index)"
+        >
+          ƒx
+        </button>
+        <button
+          v-if="!publicArgDefs.length || index >= publicArgDefs.length"
+          type="button"
+          class="aigen-step-args-remove"
+          title="删除参数"
+          @click="removeArg(index)"
+        >
+          ×
+        </button>
+      </div>
+      <div class="aigen-step-args-toolbar">
+        <button type="button" class="aigen-step-args-add-btn" @click="addArg">
+          <AigenIcon name="icon--aigen--add-rounded" />
+          添加参数
+        </button>
+        <span class="aigen-step-args-inline-hint">
+          参数按顺序传给公共函数
+        </span>
+      </div>
     </div>
 
     <!-- 自由参数（JSON）模式：与高级设置共用折叠面板样式 -->
@@ -1195,7 +1138,7 @@ watch(
           <textarea
             v-model="jsonText"
             class="aigen-step-args-textarea"
-            rows="6"
+            rows="5"
             spellcheck="false"
             :placeholder="jsonPlaceholder"
             @blur="applyJsonArgs"
@@ -1205,11 +1148,11 @@ watch(
               jsonError
             }}</span>
             <span v-else class="aigen-step-args-tip">
-              支持任意常量与表达式对象，不受组件元数据限制。
+              支持常量与表达式对象，点击「应用 JSON」与表单同步。
             </span>
             <button
               type="button"
-              class="aigen-button small"
+              class="aigen-step-args-mini-btn"
               @click="applyJsonArgs"
             >
               应用 JSON
@@ -1221,7 +1164,10 @@ watch(
 
     <!-- 高级设置 -->
     <AigenCollapse v-model="advancedOpen">
-      <AigenCollapsePanel name="advanced" title="高级设置（可选）">
+      <AigenCollapsePanel name="advanced">
+        <template #header>
+          <span class="aigen-step-args-json-title">高级设置（可选）</span>
+        </template>
         <div class="aigen-step-args-advanced-body">
           <div class="aigen-step-args-row">
             <span class="aigen-step-args-row-label">动作名称</span>
@@ -1232,10 +1178,11 @@ watch(
               placeholder="给动作起个名字（可选）"
             />
           </div>
-          <div class="aigen-step-args-row">
+          <div class="aigen-step-args-row aigen-step-args-row--top">
             <span class="aigen-step-args-row-label">备注</span>
             <textarea
               v-model="remarkText"
+              rows="2"
               class="aigen-step-args-textarea"
               placeholder="备注信息（可选）"
             ></textarea>
@@ -1309,77 +1256,16 @@ watch(
 </template>
 
 <style scoped>
+.aigen-step-args {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .aigen-step-args-body {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-/* 自定义函数配置卡片 */
-.aigen-step-args-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px;
-  background: var(--aigen-background);
-  border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius);
-}
-
-.aigen-step-args-card__head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px dashed var(--aigen-border);
-}
-
-.aigen-step-args-card__title {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--aigen-text-sm);
-  font-weight: 600;
-  color: var(--aigen-text-main);
-}
-
-.aigen-step-args-card__title .iconfont {
-  color: var(--aigen-primary);
-}
-
-.aigen-step-args-card__hint {
-  overflow: hidden;
-  font-size: 11px;
-  color: var(--aigen-text-helper);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.aigen-step-args-select-action {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.aigen-step-args-select-action > :first-child {
-  flex: 1;
-  min-width: 0;
-}
-
-.aigen-step-args-icon-btn {
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  font-size: 15px;
-}
-
-.aigen-step-args-head {
-  margin-bottom: 2px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--aigen-text-main);
 }
 
 .aigen-step-args-list {
@@ -1399,17 +1285,40 @@ watch(
 }
 
 .aigen-step-args-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   flex-shrink: 0;
-  width: 78px;
+  width: 116px;
+  font-size: 12px;
+  color: var(--aigen-text-secondary);
+}
+
+.aigen-step-args-row-label__text {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
-  font-size: 13px;
-  color: var(--aigen-text-main);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.aigen-step-args-row-label__help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--aigen-text-helper);
+  cursor: help;
+  transition: color 0.15s ease;
+}
+
+.aigen-step-args-row-label__help:hover {
+  color: var(--aigen-primary);
+}
+
 .aigen-step-args-row--top .aigen-step-args-row-label {
-  padding-top: 5px;
+  padding-top: 7px;
 }
 
 .aigen-step-args-row-input {
@@ -1467,17 +1376,18 @@ watch(
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  min-width: 30px;
+  width: 34px;
   height: 32px;
-  padding: 0 8px;
-  font-family: monospace;
+  padding: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
-  color: var(--aigen-text-secondary);
+  font-weight: 600;
+  color: var(--aigen-primary);
   cursor: pointer;
-  background: var(--aigen-background);
+  background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border);
-  border-radius: calc(var(--aigen-radius) - 2px);
-  transition: all 0.2s ease-out-quart;
+  border-radius: 6px;
+  transition: all 0.15s ease;
 }
 
 .aigen-step-args-fx:hover {
@@ -1488,7 +1398,7 @@ watch(
 
 .aigen-step-args-remove {
   flex-shrink: 0;
-  width: 32px;
+  width: 28px;
   height: 32px;
   font-size: 14px;
   line-height: 1;
@@ -1504,11 +1414,55 @@ watch(
   background: var(--aigen-muted);
 }
 
-.aigen-step-args-add {
-  align-self: flex-start;
+.aigen-step-args-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.aigen-step-args-add-btn {
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
-  height: 32px;
-  font-size: var(--aigen-text-sm);
+  height: 28px;
+  padding: 0 10px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--aigen-primary);
+  cursor: pointer;
+  background: transparent;
+  border: 1px dashed var(--aigen-border);
+  border-radius: 4px;
+  transition: all 0.15s ease;
+}
+
+.aigen-step-args-add-btn:hover {
+  border-color: var(--aigen-primary);
+  background: var(--aigen-primary-faded);
+}
+
+.aigen-step-args-inline-hint {
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--aigen-text-helper);
+}
+
+.aigen-step-args-mini-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--aigen-text-main);
+  cursor: pointer;
+  background: var(--aigen-background, #fff);
+  border: 1px solid var(--aigen-border);
+  border-radius: 4px;
+}
+
+.aigen-step-args-mini-btn:hover {
+  border-color: var(--aigen-primary);
+  color: var(--aigen-primary);
 }
 
 .aigen-step-args-input,
@@ -1516,20 +1470,21 @@ watch(
   box-sizing: border-box;
   width: 100%;
   height: 32px;
-  padding: 0 8px;
-  font-size: 14px;
+  padding: 0 11px;
+  font-family: inherit;
+  font-size: 12px;
   color: var(--aigen-text-main);
   outline: none;
   background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: 6px;
 }
 
 .aigen-step-args-textarea {
   height: auto;
-  min-height: 56px;
-  padding: 6px 8px;
-  font-family: inherit;
+  min-height: 54px;
+  padding: 6px 11px;
+  line-height: 1.5;
   resize: vertical;
 }
 
@@ -1546,67 +1501,15 @@ watch(
 
 .aigen-step-args-tip {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 11px;
+  line-height: 1.5;
   color: var(--aigen-text-helper);
 }
 
 .aigen-step-args-empty {
-  padding: 12px 0;
-  font-size: 13px;
+  padding: 6px 0;
+  font-size: 12px;
   color: var(--aigen-text-helper);
-  text-align: center;
-}
-
-.aigen-step-args-script-panel {
-  overflow: hidden;
-  background: var(--aigen-background);
-  border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius);
-}
-
-.aigen-step-args-script-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  background: var(--aigen-secondary);
-}
-
-.aigen-step-args-script-head__title {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--aigen-text-sm);
-  font-weight: 500;
-  color: var(--aigen-text-main);
-}
-
-.aigen-step-args-script-head__title .iconfont {
-  color: var(--aigen-primary);
-}
-
-.aigen-step-args-script-head__hint {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 11px;
-  color: var(--aigen-text-helper);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.aigen-step-args-script-head .aigen-button {
-  flex-shrink: 0;
-  gap: 4px;
-  font-size: var(--aigen-text-sm);
-}
-
-.aigen-step-args-script {
-  height: 360px;
-  overflow: hidden;
-  border-top: 1px solid var(--aigen-border);
 }
 
 .aigen-step-args-advanced-body {
@@ -1670,9 +1573,9 @@ watch(
   gap: 6px;
 }
 
-/* 与折叠面板默认标题保持一致的字号字重 */
+/* 与抽屉规范一致的 12px 折叠面板标题 */
 .aigen-step-args-json-title {
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--aigen-text-main);
 }

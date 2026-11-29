@@ -217,7 +217,9 @@ function shouldShowEventDescription(item: any): boolean {
  * @param type 事件类型
  */
 function isEventEnabled(type: string): boolean {
-  return getEventActions(type).every(
+  const actions = getEventActions(type);
+  if (actions.length === 0) return false;
+  return actions.every(
     (action: any) => normalizeAction(action)?.enabled !== false,
   );
 }
