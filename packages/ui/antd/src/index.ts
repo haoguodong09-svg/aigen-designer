@@ -23,12 +23,14 @@ import Input from './input';
 import InputNumber from './input-number';
 import Link from './link';
 import Modal from './modal';
+import Pagination from './pagination';
 import Radio from './radio';
 import Row from './row';
 import Select from './select';
 import Slider from './slider';
 import Switch from './switch';
 import TabsPane from './tab-pane';
+import Table from './table';
 import Tabs from './tabs';
 import Tag from './tag';
 import Textarea from './textarea';
@@ -100,6 +102,8 @@ export function setupAntd(
     Alert,
     Divider,
     Link,
+    Pagination,
+    Table,
     Tag,
   ];
 

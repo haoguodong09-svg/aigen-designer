@@ -38,7 +38,8 @@ const AigenContextMenu = pluginManager.component.get('aigenContextMenu');
 const canvasDrag = useCanvasDrag();
 
 /**
- * 获取画布实际承担纵向滚动的容器（优先取可滚动的 .aigen-edit-range）
+ * 获取画布实际承担纵向滚动的容器（仅当 .aigen-edit-range 自身存在纵向溢出时才允许滚动，
+ * 避免回退到外层 editScreenContainerRef 导致拖拽组件时整个画布上下移动）
  */
 function getVerticalScrollTarget(): HTMLElement | null {
   if (!editScreenContainerRef.value) return null;
@@ -48,13 +49,7 @@ function getVerticalScrollTarget(): HTMLElement | null {
   if (editRange && editRange.scrollHeight > editRange.clientHeight) {
     return editRange;
   }
-  if (
-    editScreenContainerRef.value.scrollHeight >
-    editScreenContainerRef.value.clientHeight
-  ) {
-    return editScreenContainerRef.value;
-  }
-  return editRange || editScreenContainerRef.value;
+  return null;
 }
 
 /**
@@ -63,7 +58,10 @@ function getVerticalScrollTarget(): HTMLElement | null {
 function handleContainerDragOver(event: DragEvent) {
   if (!canvasDrag.isDragging.value) return;
   const scrollTarget = getVerticalScrollTarget();
-  if (!scrollTarget) return;
+  if (!scrollTarget) {
+    canvasDrag.stopSmoothScroll();
+    return;
+  }
 
   const rect = scrollTarget.getBoundingClientRect();
   const y = event.clientY - rect.top;
@@ -89,6 +87,34 @@ function handleContainerDragLeave(event: DragEvent) {
 const draggableComputed = computed(() => {
   return pressSpace.value && props.draggable;
 });
+
+// 拖拽组件期间锁定外层视口滚动位置，防止浏览器原生四边自动滚动带偏画布
+let lockedContainerScroll: null | { left: number; top: number } = null;
+
+watch(
+  () => canvasDrag.isDragging.value,
+  (dragging) => {
+    lockedContainerScroll =
+      dragging && editScreenContainerRef.value
+        ? {
+            left: editScreenContainerRef.value.scrollLeft,
+            top: editScreenContainerRef.value.scrollTop,
+          }
+        : null;
+  },
+);
+
+function handleContainerScroll() {
+  if (
+    canvasDrag.isDragging.value &&
+    !draggableComputed.value &&
+    lockedContainerScroll &&
+    editScreenContainerRef.value
+  ) {
+    editScreenContainerRef.value.scrollLeft = lockedContainerScroll.left;
+    editScreenContainerRef.value.scrollTop = lockedContainerScroll.top;
+  }
+}
 
 let contentRectWidth = 0;
 let contentRectHeight = 0;
@@ -285,6 +311,7 @@ function computedScale() {
       @dragend="handleElementDragEnd"
       @dragover="handleContainerDragOver"
       @dragleave="handleContainerDragLeave"
+      @scroll="handleContainerScroll"
     >
       <div
         id="canvasContainer"

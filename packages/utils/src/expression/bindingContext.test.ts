@@ -119,4 +119,26 @@ describe('bindingContext 统一表达式求值入口', () => {
     expect(errRes.ok).toBe(false);
     expect(errRes.error).toBeTruthy();
   });
+
+  it('jSExpression 支持注入表格行作用域参数 row / record / rowIndex / text', () => {
+    const scope = createPropBindingScope({
+      record: { id: 101, name: '张三' },
+      row: { id: 101, name: '张三' },
+      rowIndex: 2,
+      text: '张三',
+    });
+
+    expect(
+      resolveBoundValue(
+        { type: 'JSExpression', value: 'row.name + "#" + rowIndex' },
+        scope,
+      ),
+    ).toBe('张三#2');
+    expect(
+      resolveBoundValue(
+        { type: 'JSExpression', value: 'record.id === 101 && text === "张三"' },
+        scope,
+      ),
+    ).toBe(true);
+  });
 });

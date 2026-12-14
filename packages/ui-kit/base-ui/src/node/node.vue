@@ -28,6 +28,7 @@ import {
 import {
   injectBuilderDisabled,
   injectBuilderReadonly,
+  injectTableRowScope,
   NODE_ATTRS_KEY,
   useBuilderContext,
   useFieldPathPrefix,
@@ -81,6 +82,7 @@ const { formData } = useFormItem();
 const { fieldStateMap, slots } = useBuilderContext();
 const disabled = injectBuilderDisabled();
 const readonly = injectBuilderReadonly();
+const tableRowScope = injectTableRowScope();
 // 接收页面管理对象
 const pageManager = usePageManager();
 // 校验前缀字段
@@ -439,12 +441,17 @@ const hasFormItem = computed(() => {
 });
 
 function resolvePropBinding(val: unknown): unknown {
+  const rowCtx = tableRowScope?.value;
   return resolveBoundValue(
     val,
     createPropBindingScope({
       formData,
       funcs: pageManager.funcs.value,
+      record: rowCtx?.record,
+      row: rowCtx?.row,
+      rowIndex: rowCtx?.rowIndex,
       state: pageManager,
+      text: rowCtx?.text,
       vars: pageManager.vars.value,
     }),
   );
@@ -488,17 +495,28 @@ const getProps = computed(() => {
     }
   }
 
-  const resolvedComponentSchema = hasBoundProp
-    ? {
-        ...innerSchema,
-        props: {
-          ...resolvedProps,
-          ...(customClassName === undefined
-            ? {}
-            : { className: customClassName }),
-        },
-      }
-    : innerSchema;
+  const hasBoundLabel = isJSExpressionBinding(innerSchema.label);
+  const resolvedSchemaLabel = hasBoundLabel
+    ? resolvePropBinding(innerSchema.label)
+    : innerSchema.label;
+
+  const resolvedComponentSchema =
+    hasBoundProp || hasBoundLabel
+      ? {
+          ...innerSchema,
+          ...(hasBoundLabel ? { label: resolvedSchemaLabel } : {}),
+          ...(hasBoundProp
+            ? {
+                props: {
+                  ...resolvedProps,
+                  ...(customClassName === undefined
+                    ? {}
+                    : { className: customClassName }),
+                },
+              }
+            : {}),
+        }
+      : innerSchema;
 
   const useFormItemWrapper =
     hasFormItem.value && innerSchema.noFormItem !== true;

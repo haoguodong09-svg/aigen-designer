@@ -38,7 +38,7 @@ export default {
       {
         field: 'props.icon',
         label: '图标',
-        type: 'input',
+        type: 'AigenIconPicker',
       },
       {
         field: 'props.disabled',

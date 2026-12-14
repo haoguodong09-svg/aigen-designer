@@ -3,6 +3,7 @@ import type { PluginManager } from '@aigen-designer/manager';
 import { AigenNode } from '@aigen-designer/base-ui';
 
 import AigenField from './AigenField';
+import AigenTableColumnsEditor from './AigenTableColumnsEditor/index.vue';
 import BuiltinA from './Builtin/a';
 import BuiltinDiv from './Builtin/div';
 import BuiltinFlexBox from './Builtin/flex-box';
@@ -32,7 +33,10 @@ export function setupPage(pluginManager: PluginManager): void {
  * @param pluginManager
  * @returns {void}
  */
+let lastPluginManager: null | PluginManager = null;
+
 export function setupComponent(pluginManager: PluginManager): void {
+  lastPluginManager = pluginManager;
   pluginManager.component.add(
     'AigenInputSize',
     async () => await import('./AigenInputSize/index.vue'),
@@ -65,6 +69,11 @@ export function setupComponent(pluginManager: PluginManager): void {
   pluginManager.component.add(
     'AigenOptionsEditor',
     async () => await import('./AigenOptionsEditor/index.vue'),
+  );
+  // 同步注册列配置器，避免属性面板首次打开或 HMR 时因异步加载/未重跑 setupComponent 出现空白
+  pluginManager.component.add(
+    'AigenTableColumnsEditor',
+    AigenTableColumnsEditor,
   );
   pluginManager.component.add(
     'AigenCodeModal',
@@ -102,5 +111,16 @@ export function setupComponent(pluginManager: PluginManager): void {
 
   componentArray.forEach((item) => {
     pluginManager.component.register(item);
+  });
+}
+
+const hotContext = (
+  import.meta as ImportMeta & { hot?: { accept: (cb: () => void) => void } }
+).hot;
+if (hotContext) {
+  hotContext.accept(() => {
+    if (lastPluginManager) {
+      setupComponent(lastPluginManager);
+    }
   });
 }

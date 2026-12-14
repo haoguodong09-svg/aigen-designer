@@ -22,3 +22,4 @@ export * from './useLinkMode';
 export * from './useNodeAttrs';
 export * from './usePageManager';
 export * from './useTableMeta';
+export * from './useTableRowScope';

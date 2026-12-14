@@ -5,7 +5,11 @@ import { FormulaEngine } from '../formula/formulaEngine';
 export interface PropBindingScope {
   formData: Record<string, unknown>;
   funcs: Record<string, unknown>;
+  record?: Record<string, unknown>;
+  row?: Record<string, unknown>;
+  rowIndex?: number;
   state: unknown;
+  text?: unknown;
   vars: Record<string, unknown>;
 }
 
@@ -16,7 +20,11 @@ export interface ResolveBoundValueContext {
     calculate: (expression: string, context?: FormulaContext) => unknown;
   };
   funcs?: Record<string, unknown>;
+  record?: Record<string, unknown>;
+  row?: Record<string, unknown>;
+  rowIndex?: number;
   state?: unknown;
+  text?: unknown;
   vars?: Record<string, unknown>;
 }
 
@@ -61,7 +69,11 @@ export function createPropBindingScope(
   return {
     formData: parts.formData ?? {},
     funcs: parts.funcs ?? {},
+    record: parts.record,
+    row: parts.row,
+    rowIndex: parts.rowIndex,
     state: parts.state,
+    text: parts.text,
     vars: parts.vars ?? {},
   };
 }
@@ -77,6 +89,10 @@ function compileJSExpression(expr: string): Function {
     'vars',
     'funcs',
     'state',
+    'row',
+    'record',
+    'rowIndex',
+    'text',
     `"use strict"; return (${expr});`,
   );
   if (jsExprCache.size >= JS_EXPR_CACHE_MAX) {
@@ -88,7 +104,7 @@ function compileJSExpression(expr: string): Function {
 
 /**
  * 双协议统一求值入口：
- * - `{ type: 'JSExpression', value }`: 通过 `formData / vars / funcs / state` JS 直译求值
+ * - `{ type: 'JSExpression', value }`: 通过 `formData / vars / funcs / state`（及可选表格行作用域 `row / record / rowIndex / text`）JS 直译求值
  * - `{ __isExpression__: true, content }`: 通过 FormulaEngine (jsep) 安全公式求值
  * - 其他常量值：原样返回
  * 异常 fail-safe 返回 undefined。
@@ -105,7 +121,16 @@ export function resolveBoundValue(
     const scope = createPropBindingScope(ctx);
     try {
       const fn = compileJSExpression(expr);
-      return fn(scope.formData, scope.vars, scope.funcs, scope.state);
+      return fn(
+        scope.formData,
+        scope.vars,
+        scope.funcs,
+        scope.state,
+        scope.row,
+        scope.record,
+        scope.rowIndex,
+        scope.text,
+      );
     } catch {
       return undefined;
     }
@@ -144,7 +169,16 @@ export function previewJSExpression(
   const scope = createPropBindingScope(parts);
   try {
     const fn = compileJSExpression(trimmed);
-    const value = fn(scope.formData, scope.vars, scope.funcs, scope.state);
+    const value = fn(
+      scope.formData,
+      scope.vars,
+      scope.funcs,
+      scope.state,
+      scope.row,
+      scope.record,
+      scope.rowIndex,
+      scope.text,
+    );
     return { ok: true, value };
   } catch (error) {
     return {

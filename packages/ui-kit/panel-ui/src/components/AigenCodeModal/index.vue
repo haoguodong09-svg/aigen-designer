@@ -148,15 +148,22 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .aigen-code-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   width: 100%;
-  height: 30px;
-  padding: 0 10px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
   font-size: 12px;
+  line-height: 24px;
   color: var(--aigen-text-main);
   cursor: pointer;
   background: var(--aigen-secondary, rgba(0, 0, 0, 0.03));
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: 4px;
+  box-sizing: border-box;
   transition:
     color 0.15s ease,
     border-color 0.15s ease,

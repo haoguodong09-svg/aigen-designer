@@ -281,12 +281,14 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: 30px;
+  height: 26px;
+  min-height: 26px;
   padding: 0 8px;
   border: 1px solid var(--aigen-border, #e2e8f0);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--aigen-background, #ffffff);
   color: var(--aigen-text-main, #1e293b);
+  font-size: 12px;
   cursor: pointer;
   box-sizing: border-box;
   transition: border-color 0.15s ease;
@@ -300,7 +302,7 @@ onBeforeUnmount(() => {
 
 .aigen-icon-picker__preview {
   flex-shrink: 0;
-  font-size: 16px;
+  font-size: 14px;
   color: var(--aigen-text-main, #1e293b);
 }
 
