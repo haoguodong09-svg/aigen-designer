@@ -53,6 +53,25 @@ export interface LinkMode {
 
 export const LINK_MODE_KEY: InjectionKey<LinkMode> = Symbol('linkMode');
 
+/** 关联模式开关提示回调：phase 为 entered（已开启）/ exited（已退出） */
+export type LinkModeToggleNotifier = (phase: 'entered' | 'exited') => void;
+
+/**
+ * 模块级开关提示回调（由宿主注入，如 pluginManager.global.$message）。
+ * hooks 包不依赖 manager，故通过注入方式解耦；enter/exit 任意路径
+ * （工具栏按钮 / 快捷键 L / Esc / 点击空白）触发时统一提示。
+ */
+let toggleNotifier: LinkModeToggleNotifier | null = null;
+
+/**
+ * 注入/清除关联模式开关提示回调（传 null 清除）
+ */
+export function setLinkModeToggleNotifier(
+  notifier: LinkModeToggleNotifier | null,
+) {
+  toggleNotifier = notifier;
+}
+
 /**
  * 判断当前焦点是否在输入框/可编辑区域（含 Monaco 编辑器），
  * 关联快捷键（L）需跳过，避免与编辑冲突（与 useHotkeys 的规避逻辑一致）。
@@ -135,6 +154,7 @@ export function createLinkMode(): LinkMode {
     source.value = null;
     target.value = null;
     state.value = 'select-source';
+    toggleNotifier?.('entered');
   }
 
   /** 退出关联模式 */
@@ -144,6 +164,7 @@ export function createLinkMode(): LinkMode {
     source.value = null;
     target.value = null;
     state.value = 'idle';
+    toggleNotifier?.('exited');
   }
 
   function toggle() {

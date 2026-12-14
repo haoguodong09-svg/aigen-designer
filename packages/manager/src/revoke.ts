@@ -278,6 +278,14 @@ export function useRevoke(
 
       // 通过回调通知外部更新选中节点
       setSelectedNode(selectedNode ?? undefined);
+      // 页面结构已回放替换，清理可能指向已删除节点的悬停状态，
+      // 避免撤销/重做后画布悬停虚线框残留
+      if (
+        state.hoverNode?.id &&
+        !findSchemaById(pageSchema.schemas, state.hoverNode.id)
+      ) {
+        state.hoverNode = null;
+      }
       return true;
     } catch (error) {
       console.error('解析历史记录失败:', error);

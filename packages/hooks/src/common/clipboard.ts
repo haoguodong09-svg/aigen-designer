@@ -13,11 +13,13 @@ import {
  * @param pageSchema 页面Schema数据
  * @param setSelectedNode 设置选中节点的函数
  * @param revokePush 撤销栈推送函数
+ * @param onNodeRemoved 节点被剪切移除后的回调（可选，用于清理悬停状态等）
  */
 export function useClipboard(
   pageSchema: any,
   setSelectedNode: (schema?: ComponentSchema) => void,
   revokePush: (message: string) => void,
+  onNodeRemoved?: () => void,
 ) {
   // 剪贴板节点
   const clipboardNode = ref<ComponentSchema | null>(null);
@@ -98,6 +100,7 @@ export function useClipboard(
       setSelectedNode(list[index]);
     }
 
+    onNodeRemoved?.();
     revokePush('剪切组件');
     return true;
   }

@@ -10,6 +10,7 @@ import {
   provideCanvasDrag,
   provideLinkMode,
   providePageManager,
+  setLinkModeToggleNotifier,
   useStore,
 } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
@@ -62,6 +63,7 @@ const AigenDesignerSlot = pluginManager.component.get('aigenDesignerSlot');
 const previewRef = ref<InstanceType<typeof AigenPreview> | null>(null);
 
 const {
+  clearHoverNode,
   handleDelete,
   handleDuplicate,
   pageManager,
@@ -93,6 +95,7 @@ watchEffect(() => {
 createEventBus();
 
 provide(DESIGNER_CONTEXT_KEY, {
+  clearHoverNode,
   handleDelete,
   handleDuplicate,
   handleImported,
@@ -111,8 +114,16 @@ provide(DESIGNER_CONTEXT_KEY, {
 providePageManager(pageManager);
 // 顶层 provide 画布拖拽控制器实例
 provideCanvasDrag();
-// 顶层 provide 关联模式实例（画布/工具栏/气泡共享同一状态；Esc/快捷键 L 在 hooks 内监听）
+// 顶层 provide 关联模式实例（画布/工具栏/气泡共享同一状态；Esc/快捷键 L 在 hooks 内监听），
+// 并注入开关消息提示（工具栏按钮 / 快捷键 L / Esc 均生效）
 provideLinkMode();
+setLinkModeToggleNotifier((phase) => {
+  if (phase === 'entered') {
+    pluginManager.global.$message?.info?.('已开启关联模式，请点选联动源组件');
+  } else {
+    pluginManager.global.$message?.info?.('已退出关联模式');
+  }
+});
 const designerRef = ref<HTMLElement | null>(null);
 
 /**
@@ -146,6 +157,8 @@ function setData(schema: PageSchema) {
   migrateComponentProps(schema);
   pageManager.setPageSchema(schema);
   setSelectedNode();
+  // 页面结构已整体替换，清理可能残留的悬停节点
+  state.hoverNode = null;
   revoke.push('加载数据');
 }
 
@@ -220,6 +233,8 @@ onUnmounted(() => {
   if (typeof cleanupHotkeys === 'function') {
     cleanupHotkeys();
   }
+  // 清除关联模式开关提示回调，避免悬挂引用
+  setLinkModeToggleNotifier(null);
 });
 
 defineExpose({

@@ -331,6 +331,7 @@ export interface PageSchema {
 }
 
 export interface Designer {
+  clearHoverNode: () => void;
   handleDelete: () => void;
   handleDuplicate: () => void;
   handleImported: (data: PageSchema) => void;

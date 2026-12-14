@@ -187,6 +187,16 @@ watch(
       // 监听DOM元素及子元素的变化
       hoverMutationObserver.observe(hoverComponentElement, hoverObserverConfig);
       setHoverStyle();
+    } else {
+      // 悬停元素已不存在（如节点被删除），断开观察并清空虚线框，
+      // 避免删除节点后悬停虚线框残留
+      hoverMutationObserver.disconnect();
+      if (hoverWidgetRef.value) {
+        hoverWidgetRef.value.style.width = '0px';
+        hoverWidgetRef.value.style.height = '0px';
+        hoverWidgetRef.value.style.top = '0px';
+        hoverWidgetRef.value.style.left = '0px';
+      }
     }
   },
 );
@@ -370,18 +380,18 @@ const dropIndicatorStyle = computed(() => {
   if (lineState.position === 'top') {
     return {
       display: 'block',
-      height: '4px',
+      height: '2px',
       left: `${baseLeft}px`,
-      top: `${baseTop - 2}px`,
+      top: `${baseTop - 1}px`,
       width: `${width}px`,
     };
   }
   if (lineState.position === 'bottom') {
     return {
       display: 'block',
-      height: '4px',
+      height: '2px',
       left: `${baseLeft}px`,
-      top: `${baseTop + height - 2}px`,
+      top: `${baseTop + height - 1}px`,
       width: `${width}px`,
     };
   }
@@ -389,18 +399,18 @@ const dropIndicatorStyle = computed(() => {
     return {
       display: 'block',
       height: `${height}px`,
-      left: `${baseLeft - 2}px`,
+      left: `${baseLeft - 1}px`,
       top: `${baseTop}px`,
-      width: '4px',
+      width: '2px',
     };
   }
   if (lineState.position === 'right') {
     return {
       display: 'block',
       height: `${height}px`,
-      left: `${baseLeft + width - 2}px`,
+      left: `${baseLeft + width - 1}px`,
       top: `${baseTop}px`,
-      width: '4px',
+      width: '2px',
     };
   }
   if (lineState.position === 'in') {
@@ -566,6 +576,7 @@ defineExpose({
   <div
     v-show="
       designer.state.hoverNode &&
+      getHoverComponentElement &&
       designer.state.selectedNode?.id !== designer.state.hoverNode?.id &&
       !linkMode.isActive.value
     "

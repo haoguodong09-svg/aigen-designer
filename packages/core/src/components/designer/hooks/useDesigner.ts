@@ -180,6 +180,8 @@ export function useDesigner(
 
     setSelectedNode(list[index]);
     revoke.push('删除组件');
+    // 被删节点可能仍是当前悬停节点，立即清理避免悬停虚线框残留
+    clearHoverNode();
   }
 
   /**
@@ -267,6 +269,19 @@ export function useDesigner(
   }
 
   /**
+   * 清理悬停节点：悬停节点已从页面结构移除时置空，
+   * 避免删除/剪切/撤销重做后画布悬停虚线框残留
+   */
+  function clearHoverNode() {
+    if (
+      state.hoverNode?.id &&
+      !findSchemaById(pageSchema.schemas, state.hoverNode.id)
+    ) {
+      state.hoverNode = null;
+    }
+  }
+
+  /**
    * 重置页面数据为默认数据
    */
   function reset() {
@@ -289,6 +304,8 @@ export function useDesigner(
     adaptLegacySchema(pageSchema);
     // 选中根节点
     setSelectedNode(pageSchema.schemas[0]);
+    // 页面结构已整体替换，清理可能残留的悬停节点
+    state.hoverNode = null;
     revoke.push('重置操作');
 
     emit('reset', pageSchema);
@@ -310,6 +327,7 @@ export function useDesigner(
   init();
 
   return {
+    clearHoverNode,
     handleDelete,
     handleDuplicate,
     pageManager,

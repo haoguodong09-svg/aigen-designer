@@ -347,14 +347,14 @@ onUnmounted(() => {
 }
 
 [data-aigen-id].aigen-node--link-active:hover {
-  border-radius: 6px;
-  outline-color: rgba(22, 119, 255, 0.75);
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
+  outline-color: color-mix(in oklch, var(--aigen-primary) 75%, transparent);
   cursor: pointer;
 }
 
 [data-aigen-id].aigen-node--link-active.aigen-node--link-phase-target:hover {
-  border-radius: 6px;
-  outline-color: rgba(82, 196, 26, 0.85);
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
+  outline-color: color-mix(in oklch, #16a34a 85%, transparent);
   cursor: pointer;
 }
 </style>

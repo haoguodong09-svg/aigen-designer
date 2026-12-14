@@ -256,23 +256,21 @@ onUnmounted(cleanupObservers);
 }
 
 .aigen-overlay-node-box.aigen-node--link-source {
-  border-radius: 6px;
-  outline: 2px solid #1677ff;
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
+  outline: 2px solid var(--aigen-primary, #1677ff);
   outline-offset: -1px;
-  box-shadow:
-    inset 0 0 0 1px rgba(22, 119, 255, 0.2),
-    0 2px 8px rgba(22, 119, 255, 0.12);
-  background-color: rgba(22, 119, 255, 0.035);
+  background-color: color-mix(
+    in oklch,
+    var(--aigen-primary, #1677ff) 4%,
+    transparent
+  );
 }
 
 .aigen-overlay-node-box.aigen-node--link-target {
-  border-radius: 6px;
-  outline: 2px solid #52c41a;
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
+  outline: 2px solid #16a34a;
   outline-offset: -1px;
-  box-shadow:
-    inset 0 0 0 1px rgba(82, 196, 26, 0.2),
-    0 2px 8px rgba(82, 196, 26, 0.12);
-  background-color: rgba(82, 196, 26, 0.035);
+  background-color: color-mix(in oklch, #16a34a 4%, transparent);
 }
 
 .aigen-link-role-badge {
@@ -283,8 +281,8 @@ onUnmounted(cleanupObservers);
   display: inline-flex;
   align-items: center;
   height: 20px;
-  padding: 0 7px;
-  border-radius: 4px;
+  padding: 0 8px;
+  border-radius: calc(var(--aigen-radius, 8px) - 4px);
   font-size: 11px;
   font-weight: 500;
   line-height: 1;
@@ -293,16 +291,23 @@ onUnmounted(cleanupObservers);
 }
 
 .aigen-link-role-badge--source {
-  background: #e6f4ff;
-  border: 1px solid #91caff;
-  color: #0958d9;
-  box-shadow: 0 1px 3px rgba(22, 119, 255, 0.12);
+  background: color-mix(
+    in oklch,
+    var(--aigen-primary, #1677ff) 12%,
+    var(--aigen-background, #ffffff)
+  );
+  border: 1px solid
+    color-mix(in oklch, var(--aigen-primary, #1677ff) 35%, transparent);
+  color: var(--aigen-primary, #1677ff);
 }
 
 .aigen-link-role-badge--target {
-  background: #f6ffed;
-  border: 1px solid #b7eb8f;
-  color: #389e0d;
-  box-shadow: 0 1px 3px rgba(82, 196, 26, 0.12);
+  background: color-mix(
+    in oklch,
+    #16a34a 12%,
+    var(--aigen-background, #ffffff)
+  );
+  border: 1px solid color-mix(in oklch, #16a34a 35%, transparent);
+  color: #16a34a;
 }
 </style>

@@ -4,7 +4,7 @@ import type { DesignerState, PageSchema } from '@aigen-designer/types';
 import { onUnmounted } from 'vue';
 
 import { useClipboard } from '@aigen-designer/hooks';
-import { deepClone } from '@aigen-designer/utils';
+import { deepClone, findSchemaById } from '@aigen-designer/utils';
 
 interface DesignerHotkeysDeps {
   emit: (
@@ -28,6 +28,15 @@ export function useHotkeys(deps: DesignerHotkeysDeps) {
     pageSchema,
     setSelectedNode,
     (message) => revoke.push(message),
+    () => {
+      // 剪切后悬停节点可能已被移除，立即清理避免悬停虚线框残留
+      if (
+        state.hoverNode?.id &&
+        !findSchemaById(pageSchema.schemas, state.hoverNode.id)
+      ) {
+        state.hoverNode = null;
+      }
+    },
   );
 
   // 判断是否在可编辑元素中

@@ -543,47 +543,58 @@ function handleCancel() {
         <div class="aigen-popover-title">
           <AigenIcon
             name="icon--aigen--account-tree-outline-rounded"
-            class="mr-1.5 text-[15px] text-[#1677ff]"
+            class="aigen-popover-title-icon"
           />
           <span>建立关联</span>
         </div>
         <button
           type="button"
-          class="aigen-popover-close-btn flex items-center justify-center"
+          class="aigen-popover-close-btn"
           title="关闭 (Esc)"
           @click="handleCancel"
         >
-          <AigenIcon name="icon--behavior--close" class="text-[12px]" />
+          <svg
+            viewBox="0 0 12 12"
+            width="10"
+            height="10"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path d="M3 3l6 6M9 3l-6 6" />
+          </svg>
         </button>
       </div>
 
       <!-- 节点流向卡片 -->
       <div class="aigen-node-flow-bar">
         <span
-          class="aigen-node-pill aigen-node-pill--source flex items-center"
+          class="aigen-node-pill aigen-node-pill--source"
           :title="sourceSchema?.id"
         >
           <AigenIcon
             name="icon--behavior--thunderbolt"
-            class="mr-1 text-[11px] text-[#1677ff]"
+            class="aigen-node-pill-icon aigen-node-pill-icon--source"
           />
-          <span>源: {{ sourceLabel }}</span>
+          <span class="aigen-node-pill-text">源: {{ sourceLabel }}</span>
         </span>
-        <div class="aigen-node-flow-arrow flex items-center justify-center">
+        <div class="aigen-node-flow-arrow">
           <AigenIcon
             name="icon--aigen--arrow-forward-ios-rounded"
-            class="aigen-node-arrow text-[10px]"
+            class="aigen-node-arrow"
           />
         </div>
         <span
-          class="aigen-node-pill aigen-node-pill--target flex items-center"
+          class="aigen-node-pill aigen-node-pill--target"
           :title="targetSchema?.id"
         >
           <AigenIcon
             name="icon--behavior--experiment"
-            class="mr-1 text-[11px] text-[#52c41a]"
+            class="aigen-node-pill-icon aigen-node-pill-icon--target"
           />
-          <span>目标: {{ targetLabel }}</span>
+          <span class="aigen-node-pill-text">目标: {{ targetLabel }}</span>
         </span>
       </div>
 
@@ -591,20 +602,20 @@ function handleCancel() {
       <div class="aigen-mode-tabs">
         <button
           type="button"
-          class="aigen-mode-tab-btn flex items-center justify-center gap-1"
+          class="aigen-mode-tab-btn"
           :class="{ active: activeMode === 'rule' }"
           @click="activeMode = 'rule'"
         >
-          <AigenIcon name="icon--behavior--thunderbolt" class="text-[13px]" />
+          <AigenIcon name="icon--behavior--thunderbolt" />
           <span>字段联动 (声明式)</span>
         </button>
         <button
           type="button"
-          class="aigen-mode-tab-btn flex items-center justify-center gap-1"
+          class="aigen-mode-tab-btn"
           :class="{ active: activeMode === 'method' }"
           @click="activeMode = 'method'"
         >
-          <AigenIcon name="icon--behavior--experiment" class="text-[13px]" />
+          <AigenIcon name="icon--behavior--experiment" />
           <span>触发动作 (命令式)</span>
         </button>
       </div>
@@ -620,7 +631,7 @@ function handleCancel() {
             class="aigen-preset-pill"
             @click="handlePresetClick(preset)"
           >
-            <AigenIcon v-if="preset.icon" :name="preset.icon" class="mr-1" />
+            <AigenIcon v-if="preset.icon" :name="preset.icon" />
             <span>{{ preset.label }}</span>
           </button>
         </div>
@@ -709,7 +720,7 @@ function handleCancel() {
               :title="b.description"
               @click="selectedBehavior = b.value"
             >
-              <AigenIcon :name="b.icon" class="text-12px mr-1" />
+              <AigenIcon :name="b.icon" />
               <span>{{ b.label }}</span>
             </button>
           </div>
@@ -721,7 +732,7 @@ function handleCancel() {
             class="aigen-btn-primary w-full"
             @click="handleSaveCustomRule"
           >
-            <AigenIcon name="icon--behavior--check" class="text-13px" />
+            <AigenIcon name="icon--behavior--check" />
             <span>保存联动规则</span>
           </button>
         </div>
@@ -801,7 +812,7 @@ function handleCancel() {
             class="aigen-btn-primary flex-1"
             @click="handleSaveCustomMethod"
           >
-            <AigenIcon name="icon--behavior--check" class="text-13px" />
+            <AigenIcon name="icon--behavior--check" />
             <span>保存动作关联</span>
           </button>
           <button
@@ -810,7 +821,7 @@ function handleCancel() {
             title="打开动作配置抽屉进行高级自定义"
             @click="handleOpenDrawer"
           >
-            <AigenIcon name="icon--behavior--edit" class="text-12px" />
+            <AigenIcon name="icon--behavior--edit" />
             <span>高级抽屉…</span>
           </button>
         </div>
@@ -820,14 +831,11 @@ function handleCancel() {
       <div class="aigen-popover-footer">
         <button
           type="button"
-          class="aigen-footer-link flex items-center gap-1"
+          class="aigen-footer-link"
           @click="handleGoToBehaviorPanel"
         >
           <span>去「行为」面板高级编辑</span>
-          <AigenIcon
-            name="icon--aigen--arrow-forward-ios-rounded"
-            class="text-[9px]"
-          />
+          <AigenIcon name="icon--aigen--arrow-forward-ios-rounded" />
         </button>
         <button type="button" class="aigen-btn-cancel" @click="handleCancel">
           取消 (Esc)
@@ -855,19 +863,41 @@ function handleCancel() {
   padding: 14px;
   background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border, #e5e7eb);
-  border-radius: var(--aigen-radius, 8px);
+  border-radius: calc(var(--aigen-radius, 8px) + 2px);
   box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.14),
-    0 2px 6px rgba(0, 0, 0, 0.04);
+    0 8px 24px oklch(0 0 0 / 12%),
+    0 2px 8px oklch(0 0 0 / 6%);
   font-family: inherit;
   user-select: none;
   transition:
     top 0.15s ease-out,
     left 0.15s ease-out;
+  animation: aigen-ql-popover-in 0.15s ease-out;
+}
+
+@keyframes aigen-ql-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aigen-quick-link-popover {
+    animation: none;
+  }
 }
 
 .aigen-node-flow-arrow {
-  color: #94a3b8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--aigen-text-helper, #94a3b8);
   padding: 0 4px;
 }
 
@@ -887,89 +917,158 @@ function handleCancel() {
   margin-bottom: 10px;
 }
 
+/*
+ * 气泡内「图标 + 文字」行的对齐约定：一律 align-items: baseline。
+ * 行为图标字体(.icon--behavior)的字形墨迹中心约在基线上方 0.4em，与中文字形中心
+ * (约 0.375em)基本一致，按基线对齐可跨平台稳定居中；而 align-items: center 对齐的是
+ * 行盒——当文字行高(1.15)小于字体内容区时基线被压低，中文会显得下沉、图标显得偏高。
+ * 蒙层图标(.icon--aigen)没有文字基线，flex 以其盒底边作为合成基线，
+ * 图标中心因此落在基线上方 0.5em，需下移 0.125em 对齐中文字形中心。
+ */
 .aigen-popover-title {
   display: flex;
-  align-items: center;
+  align-items: baseline;
+  gap: 6px;
   font-size: 14px;
   font-weight: 600;
   color: var(--aigen-text-main, #1f2937);
 }
 
+.aigen-popover-title-icon {
+  display: block;
+  flex-shrink: 0;
+  font-size: 1em;
+  line-height: 1;
+  color: var(--aigen-primary, #1677ff);
+  transform: translateY(0.125em);
+}
+
 .aigen-popover-close-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   background: transparent;
   border: none;
-  font-size: 18px;
-  line-height: 1;
+  border-radius: var(--aigen-radius, 8px);
   color: var(--aigen-text-helper, #9ca3af);
   cursor: pointer;
+  transition:
+    color 0.15s ease,
+    background-color 0.15s ease;
 }
 .aigen-popover-close-btn:hover {
   color: var(--aigen-text-main, #1f2937);
+  background: var(--aigen-muted, #f3f4f6);
 }
 
+/* 节点流向条：中性底 + 白底胶囊，源/目标仅以图标色区分 */
 .aigen-node-flow-bar {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 10px;
-  background: #f8fafc;
-  border: 1px dashed var(--aigen-border, #e2e8f0);
-  border-radius: 6px;
+  padding: 6px;
+  background: var(--aigen-muted, #f8fafc);
+  border-radius: var(--aigen-radius, 8px);
   margin-bottom: 12px;
   font-size: 12px;
 }
 
 .aigen-node-pill {
+  display: flex;
+  align-items: baseline;
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 3px 8px;
+  background: var(--aigen-background, #fff);
+  border: 1px solid var(--aigen-border, #e2e8f0);
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
+  font-weight: 500;
+  color: var(--aigen-text-main, #1f2937);
+}
+
+.aigen-node-pill-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-weight: 500;
-}
-.aigen-node-pill--source {
-  background: #eff6ff;
-  color: #1d4ed8;
-  border: 1px solid #bfdbfe;
-}
-.aigen-node-pill--target {
-  background: #f0fdf4;
-  color: #15803d;
-  border: 1px solid #bbf7d0;
-}
-.aigen-node-arrow {
-  color: #94a3b8;
-  font-size: 12px;
 }
 
+.aigen-node-pill-icon {
+  margin-right: 4px;
+}
+
+.aigen-node-pill-icon--source {
+  color: var(--aigen-primary, #1677ff);
+}
+
+.aigen-node-pill-icon--target {
+  color: #16a34a;
+}
+
+/* 箭头随流向条按基线对齐(合成基线 = 盒底边)，下移 0.125em 对齐中文字形中心 */
+.aigen-node-arrow {
+  color: var(--aigen-text-helper, #94a3b8);
+  font-size: 12px;
+  transform: translateY(0.125em);
+}
+
+/* 分段式模式页签 */
 .aigen-mode-tabs {
   display: flex;
   gap: 4px;
-  background: #f1f5f9;
+  background: var(--aigen-muted, #f1f5f9);
   padding: 3px;
-  border-radius: 6px;
+  border-radius: var(--aigen-radius, 8px);
   margin-bottom: 12px;
 }
 
 .aigen-mode-tab-btn {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px;
   flex: 1;
   padding: 5px 8px;
   font-size: 12px;
   font-weight: 500;
   background: transparent;
   border: none;
-  border-radius: 4px;
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
   cursor: pointer;
-  color: #64748b;
-  transition: all 0.2s;
+  color: var(--aigen-text-helper, #64748b);
+  transition:
+    color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+/* 行为图标字体图标：字号跟随所在行文字，行盒收紧为 1em，位置交由基线对齐决定 */
+.aigen-mode-tab-btn .iconfont,
+.aigen-preset-pill .iconfont,
+.aigen-behavior-btn .iconfont,
+.aigen-btn-primary .iconfont,
+.aigen-btn-submit .iconfont,
+.aigen-btn-secondary .iconfont,
+.aigen-btn-ghost .iconfont {
+  display: block;
+  flex-shrink: 0;
+  font-size: inherit;
+  line-height: 1;
+}
+
+.aigen-mode-tab-btn:hover {
+  color: var(--aigen-text-secondary, #475569);
 }
 
 .aigen-mode-tab-btn.active {
-  background: #fff;
+  background: var(--aigen-background, #fff);
   color: var(--aigen-primary, #2563eb);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 1px 2px oklch(0 0 0 / 8%);
 }
 
 .aigen-preset-section {
@@ -991,23 +1090,31 @@ function handleCancel() {
 
 .aigen-preset-pill {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   padding: 4px 8px;
-  background: #eff6ff;
-  color: var(--aigen-primary, #2563eb);
-  border: 1px solid #dbeafe;
-  border-radius: 12px;
+  background: var(--aigen-secondary, #eff6ff);
+  color: var(--aigen-text-main, #1f2937);
+  border: 1px solid var(--aigen-border, #dbeafe);
+  border-radius: var(--aigen-radius, 8px);
   font-size: 12px;
   cursor: pointer;
-  transition: all 0.2s;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
 .aigen-preset-pill:hover {
-  background: #dbeafe;
-  border-color: #bfdbfe;
+  color: var(--aigen-primary, #2563eb);
+  border-color: color-mix(in oklch, var(--aigen-primary) 45%, transparent);
+  background: var(--aigen-primary-faded, #dbeafe);
+}
+
+.aigen-preset-pill .iconfont {
+  margin-right: 4px;
 }
 
 .aigen-custom-section {
-  border-top: 1px solid #f1f5f9;
+  border-top: 1px solid var(--aigen-border, #f1f5f9);
   padding-top: 10px;
   margin-bottom: 10px;
 }
@@ -1023,7 +1130,7 @@ function handleCancel() {
 .aigen-row-label {
   width: 54px;
   flex-shrink: 0;
-  color: #64748b;
+  color: var(--aigen-text-helper, #64748b);
 }
 
 .aigen-input-select,
@@ -1032,16 +1139,17 @@ function handleCancel() {
   height: 28px;
   padding: 0 8px;
   font-size: 12px;
-  background: #fff;
+  background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border, #cbd5e1);
-  border-radius: 4px;
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
+  color: var(--aigen-text-main, #1f2937);
   outline: none;
 }
 .aigen-input-select {
   appearance: none;
   -webkit-appearance: none;
   -moz-appearance: none;
-  background-color: #fff;
+  background-color: var(--aigen-background, #fff);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%2364748b'%3E%3Cpath fill-rule='evenodd' d='M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z' clip-rule='evenodd'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 6px center;
@@ -1063,25 +1171,32 @@ function handleCancel() {
 
 .aigen-behavior-btn {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   padding: 3px 6px;
-  background: #fff;
+  background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border, #cbd5e1);
-  border-radius: 4px;
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
   font-size: 11px;
-  color: #334155;
+  color: var(--aigen-text-secondary, #334155);
   cursor: pointer;
-  transition: all 0.15s;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
 .aigen-behavior-btn:hover {
-  border-color: var(--aigen-primary, #2563eb);
+  border-color: color-mix(in oklch, var(--aigen-primary) 45%, transparent);
   color: var(--aigen-primary, #2563eb);
 }
 .aigen-behavior-btn.active {
-  background: #eff6ff;
-  border-color: var(--aigen-primary, #2563eb);
+  background: var(--aigen-primary-faded, #eff6ff);
+  border-color: color-mix(in oklch, var(--aigen-primary) 45%, transparent);
   color: var(--aigen-primary, #2563eb);
   font-weight: 500;
+}
+
+.aigen-behavior-btn .iconfont {
+  margin-right: 4px;
 }
 
 .aigen-form-action-row {
@@ -1091,7 +1206,7 @@ function handleCancel() {
   margin-top: 12px;
 }
 
-/* 主要操作按钮（参考 Ant Design Vue 按钮规范） */
+/* 主要操作按钮（Ant 按钮手感，色彩全部 Token 化） */
 .aigen-btn-primary,
 .aigen-btn-submit {
   display: inline-flex;
@@ -1101,15 +1216,15 @@ function handleCancel() {
   height: 32px;
   padding: 0 12px;
   background: var(--aigen-primary, #1677ff);
-  color: #ffffff;
+  color: var(--aigen-primary-foreground, #ffffff);
   border: 1px solid var(--aigen-primary, #1677ff);
-  border-radius: 6px;
+  border-radius: var(--aigen-radius, 6px);
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 2px 0 rgba(5, 145, 255, 0.08);
+  box-shadow: 0 2px 0 color-mix(in oklch, var(--aigen-primary) 12%, transparent);
   transition: all 0.2s cubic-bezier(0.645, 0.045, 0.355, 1);
   user-select: none;
 }
@@ -1124,16 +1239,38 @@ function handleCancel() {
 }
 .aigen-btn-primary:hover,
 .aigen-btn-submit:hover {
-  background: #4096ff;
-  border-color: #4096ff;
-  box-shadow: 0 2px 6px rgba(22, 119, 255, 0.25);
+  background: color-mix(
+    in oklch,
+    var(--aigen-primary) 85%,
+    var(--aigen-background)
+  );
+  border-color: color-mix(
+    in oklch,
+    var(--aigen-primary) 85%,
+    var(--aigen-background)
+  );
+  box-shadow: 0 2px 6px
+    color-mix(in oklch, var(--aigen-primary) 24%, transparent);
 }
 .aigen-btn-primary:active,
 .aigen-btn-submit:active {
-  background: #0958d9;
-  border-color: #0958d9;
+  background: color-mix(
+    in oklch,
+    var(--aigen-primary) 85%,
+    var(--aigen-foreground)
+  );
+  border-color: color-mix(
+    in oklch,
+    var(--aigen-primary) 85%,
+    var(--aigen-foreground)
+  );
   box-shadow: none;
   transform: translateY(1px);
+}
+
+.aigen-btn-primary .iconfont,
+.aigen-btn-submit .iconfont {
+  font-size: 13px;
 }
 
 /* 次要 / 辅助操作按钮（如高级动作抽屉） */
@@ -1145,33 +1282,39 @@ function handleCancel() {
   gap: 5px;
   height: 32px;
   padding: 0 10px;
-  background: #ffffff;
-  color: #334155;
+  background: var(--aigen-background, #ffffff);
+  color: var(--aigen-text-secondary, #334155);
   border: 1px solid var(--aigen-border, #d9d9d9);
-  border-radius: 6px;
+  border-radius: var(--aigen-radius, 6px);
   font-size: 12px;
   font-weight: 400;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.02);
   transition: all 0.2s cubic-bezier(0.645, 0.045, 0.355, 1);
   user-select: none;
 }
 .aigen-btn-secondary:hover,
 .aigen-btn-ghost:hover {
   color: var(--aigen-primary, #1677ff);
-  border-color: var(--aigen-primary, #1677ff);
-  background: #f0f7ff;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.04);
+  border-color: color-mix(in oklch, var(--aigen-primary) 45%, transparent);
+  background: var(--aigen-primary-faded, #f0f7ff);
 }
 .aigen-btn-secondary:active,
 .aigen-btn-ghost:active {
-  color: #0958d9;
-  border-color: #0958d9;
-  background: #e6f4ff;
-  box-shadow: none;
+  color: color-mix(in oklch, var(--aigen-primary) 85%, var(--aigen-foreground));
+  border-color: color-mix(
+    in oklch,
+    var(--aigen-primary) 85%,
+    var(--aigen-foreground)
+  );
+  background: var(--aigen-primary-faded, #e6f4ff);
   transform: translateY(1px);
+}
+
+.aigen-btn-secondary .iconfont,
+.aigen-btn-ghost .iconfont {
+  font-size: 12px;
 }
 
 .aigen-popover-footer {
@@ -1180,7 +1323,7 @@ function handleCancel() {
   justify-content: space-between;
   margin-top: 14px;
   padding-top: 10px;
-  border-top: 1px solid #f1f5f9;
+  border-top: 1px solid var(--aigen-border, #f1f5f9);
 }
 
 .aigen-footer-link {
@@ -1190,15 +1333,24 @@ function handleCancel() {
   background: none;
   border: none;
   padding: 2px 4px;
-  border-radius: 4px;
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
   font-size: 11px;
   color: var(--aigen-primary, #1677ff);
   cursor: pointer;
-  transition: all 0.15s;
+  transition:
+    color 0.15s ease,
+    background-color 0.15s ease;
 }
 .aigen-footer-link:hover {
-  color: #4096ff;
-  background: #eff6ff;
+  color: color-mix(in oklch, var(--aigen-primary) 85%, var(--aigen-background));
+  background: var(--aigen-primary-faded, #eff6ff);
+}
+
+.aigen-footer-link .iconfont {
+  display: block;
+  flex-shrink: 0;
+  font-size: 9px;
+  line-height: 1;
 }
 
 .aigen-btn-cancel {
@@ -1207,14 +1359,16 @@ function handleCancel() {
   background: none;
   border: none;
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: calc(var(--aigen-radius, 8px) - 2px);
   font-size: 11px;
-  color: #64748b;
+  color: var(--aigen-text-helper, #64748b);
   cursor: pointer;
-  transition: all 0.15s;
+  transition:
+    color 0.15s ease,
+    background-color 0.15s ease;
 }
 .aigen-btn-cancel:hover {
-  color: #1e293b;
-  background: #f1f5f9;
+  color: var(--aigen-text-main, #1e293b);
+  background: var(--aigen-muted, #f1f5f9);
 }
 </style>

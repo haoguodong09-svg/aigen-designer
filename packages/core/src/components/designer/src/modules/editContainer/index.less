@@ -295,85 +295,96 @@
   }
 }
 
-// 拖拽落点虚拟指示层（对标 TinyEngine .hover-line 五向与容器高亮）
+// 拖拽落点虚拟指示层（企业级极简规范：语义化 Token + 细实线 + 轻浮层徽标）
 .aigen-drop-indicator {
   box-sizing: border-box;
-  transition: all 0.08s ease-out;
+  transition:
+    opacity 0.12s ease-out,
+    background-color 0.12s ease-out,
+    box-shadow 0.12s ease-out;
 
   &.is-top,
   &.is-bottom {
-    background: #2563eb;
-    border-radius: 2px;
-    box-shadow: 0 0 8px rgba(37, 99, 235, 0.6);
+    background: var(--aigen-primary);
+    border-radius: 1px;
 
     &::before,
     &::after {
       content: '';
       position: absolute;
-      top: -3px;
-      width: 10px;
-      height: 10px;
+      top: -2px;
+      width: 6px;
+      height: 6px;
+      box-sizing: border-box;
       border-radius: 50%;
-      background: #2563eb;
-      box-shadow: 0 0 6px rgba(37, 99, 235, 0.8);
+      background: var(--aigen-background);
+      border: 1.5px solid var(--aigen-primary);
     }
 
     &::before {
-      left: -4px;
+      left: -3px;
     }
 
     &::after {
-      right: -4px;
+      right: -3px;
     }
   }
 
   &.is-left,
   &.is-right {
-    background: #2563eb;
-    border-radius: 2px;
-    box-shadow: 0 0 8px rgba(37, 99, 235, 0.6);
+    background: var(--aigen-primary);
+    border-radius: 1px;
 
     &::before,
     &::after {
       content: '';
       position: absolute;
-      left: -3px;
-      width: 10px;
-      height: 10px;
+      left: -2px;
+      width: 6px;
+      height: 6px;
+      box-sizing: border-box;
       border-radius: 50%;
-      background: #2563eb;
-      box-shadow: 0 0 6px rgba(37, 99, 235, 0.8);
+      background: var(--aigen-background);
+      border: 1.5px solid var(--aigen-primary);
     }
 
     &::before {
-      top: -4px;
+      top: -3px;
     }
 
     &::after {
-      bottom: -4px;
+      bottom: -3px;
     }
   }
 
   &.is-in {
-    background: rgba(37, 99, 235, 0.08);
-    border: 2px dashed #2563eb;
-    border-radius: 6px;
+    background: color-mix(in oklch, var(--aigen-primary) 4%, transparent);
+    border: 0;
+    border-radius: calc(var(--aigen-radius) - 2px);
+    box-shadow:
+      inset 0 0 0 1.5px var(--aigen-primary),
+      inset 0 0 0 4px color-mix(in oklch, var(--aigen-primary) 6%, transparent);
     align-items: center;
     justify-content: center;
 
     .aigen-drop-in-badge {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      padding: 4px 12px;
-      background: #2563eb;
-      color: #ffffff;
+      gap: 5px;
+      padding: 4px 10px;
+      background: color-mix(in oklch, var(--aigen-background) 94%, transparent);
+      backdrop-filter: blur(8px);
+      border: 1px solid
+        color-mix(in oklch, var(--aigen-primary) 28%, var(--aigen-border));
+      color: var(--aigen-primary);
       font-size: 12px;
       font-weight: 500;
       line-height: 1.4;
-      border-radius: 20px;
-      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
-      animation: aigen-badge-pulse 1.5s infinite;
+      letter-spacing: 0.01em;
+      border-radius: var(--aigen-radius);
+      box-shadow:
+        0 2px 8px oklch(0 0 0 / 6%),
+        0 1px 2px oklch(0 0 0 / 4%);
     }
   }
 
@@ -383,23 +394,28 @@
     &.is-bottom,
     &.is-left,
     &.is-right {
-      background: #ef4444 !important;
-      box-shadow: 0 0 8px rgba(239, 68, 68, 0.6) !important;
+      background: var(--aigen-destructive);
 
       &::before,
       &::after {
-        background: #ef4444 !important;
-        box-shadow: 0 0 6px rgba(239, 68, 68, 0.8) !important;
+        border-color: var(--aigen-destructive);
       }
     }
 
     &.is-in {
-      background: rgba(239, 68, 68, 0.08) !important;
-      border-color: #ef4444 !important;
+      background: color-mix(in oklch, var(--aigen-destructive) 4%, transparent);
+      box-shadow:
+        inset 0 0 0 1.5px var(--aigen-destructive),
+        inset 0 0 0 4px
+          color-mix(in oklch, var(--aigen-destructive) 6%, transparent);
 
       .aigen-drop-in-badge {
-        background: #ef4444 !important;
-        box-shadow: 0 4px 12px rgba(239, 68, 68, 0.35) !important;
+        border-color: color-mix(
+          in oklch,
+          var(--aigen-destructive) 32%,
+          var(--aigen-border)
+        );
+        color: var(--aigen-destructive);
       }
     }
   }
@@ -412,16 +428,9 @@
   transition: opacity 0.15s ease;
 }
 
-@keyframes aigen-badge-pulse {
-  0% {
-    transform: scale(1);
-  }
-
-  50% {
-    transform: scale(1.04);
-  }
-
-  100% {
-    transform: scale(1);
+@media (prefers-reduced-motion: reduce) {
+  .aigen-drop-indicator,
+  [data-aigen-id].is-dragging-source {
+    transition: none;
   }
 }

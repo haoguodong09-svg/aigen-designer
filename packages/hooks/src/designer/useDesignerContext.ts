@@ -6,6 +6,7 @@ import type { InjectionKey } from 'vue';
 import { inject } from 'vue';
 
 export interface DesignerContext {
+  clearHoverNode: () => void;
   handleDelete: () => void;
   handleDuplicate: () => void;
   handleImported: (data: PageSchema) => void;

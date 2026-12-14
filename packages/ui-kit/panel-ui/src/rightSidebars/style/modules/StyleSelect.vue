@@ -165,9 +165,21 @@ onBeforeUnmount(() => {
             @click="selectValue(opt.value)"
           >
             <span class="aigen-ss-item__text">{{ opt.label }}</span>
-            <span v-if="opt.value === modelValue" class="aigen-ss-item__check">
-              ✓
-            </span>
+            <svg
+              v-if="opt.value === modelValue"
+              viewBox="0 0 12 12"
+              width="11"
+              height="11"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              class="aigen-ss-item__check"
+              aria-hidden="true"
+            >
+              <path d="M2.5 6.2L5 8.7L9.5 3.5" />
+            </svg>
           </button>
         </div>
       </template>
@@ -181,9 +193,21 @@ onBeforeUnmount(() => {
           @click="selectValue(opt.value)"
         >
           <span class="aigen-ss-item__text">{{ opt.label }}</span>
-          <span v-if="opt.value === modelValue" class="aigen-ss-item__check">
-            ✓
-          </span>
+          <svg
+            v-if="opt.value === modelValue"
+            viewBox="0 0 12 12"
+            width="11"
+            height="11"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="aigen-ss-item__check"
+            aria-hidden="true"
+          >
+            <path d="M2.5 6.2L5 8.7L9.5 3.5" />
+          </svg>
         </button>
       </template>
     </div>
@@ -275,14 +299,61 @@ onBeforeUnmount(() => {
   z-index: 2200;
   max-height: 220px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   border: 1px solid var(--aigen-border, #e5e7eb);
-  border-radius: 6px;
+  border-radius: var(--aigen-radius, 6px);
   background: var(--aigen-designer-background, #ffffff);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  box-shadow:
+    0 4px 16px oklch(0 0 0 / 8%),
+    0 1px 3px oklch(0 0 0 / 6%);
   display: flex;
   flex-direction: column;
   gap: 1px;
+  animation: aigen-ss-menu-in 0.15s ease-out;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--aigen-foreground), transparent 82%)
+    transparent;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: color-mix(in oklch, var(--aigen-foreground), transparent 82%);
+    border-radius: var(--aigen-radius, 6px);
+
+    &:hover {
+      background: color-mix(in oklch, var(--aigen-foreground), transparent 70%);
+    }
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+@keyframes aigen-ss-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aigen-ss-menu {
+    animation: none;
+  }
 }
 
 .aigen-ss-group {
@@ -341,7 +412,7 @@ onBeforeUnmount(() => {
 
   &__check {
     flex-shrink: 0;
-    font-size: 11px;
+    display: block;
   }
 }
 </style>

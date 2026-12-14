@@ -75,6 +75,8 @@ function handleDelete(schema: ComponentSchema) {
   }
   designer.setSelectedNode(list[index]);
   designer.revoke.push('删除组件');
+  // 被删节点可能仍是当前悬停节点，立即清理避免悬停虚线框残留
+  designer.clearHoverNode();
 }
 </script>
 <template>
