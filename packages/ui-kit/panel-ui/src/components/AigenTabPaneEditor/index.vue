@@ -30,14 +30,16 @@ const tabList = computed({
 });
 
 /**
- * 新增栅格Col
+ * 新增子项（默认 tab-pane，若已有 collapse-item 等则按首个子节点类型推断）
  */
 function handleAdd() {
+  const itemType = tabList.value[0]?.type ?? 'tab-pane';
+  const labelPrefix = itemType === 'collapse-item' ? '面板' : '标签';
   const index = tabList.value.length + 1;
   const tabItem = {
     id: getUUID(),
-    label: `标签${index}`,
-    type: 'tab-pane',
+    label: `${labelPrefix}${index}`,
+    type: itemType,
     children: [],
   };
   tabList.value.push(tabItem);

@@ -47,5 +47,7 @@ export default {
     type: 'modal',
     children: [],
   },
+  groupName: '反馈',
   icon: 'icon--aigen--window-outline',
+  sort: 920,
 } as ComponentConfigModel;

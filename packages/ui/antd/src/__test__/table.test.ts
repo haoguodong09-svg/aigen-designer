@@ -6,6 +6,7 @@ import { createPageManager } from '@aigen-designer/manager';
 import { injectTableRowScope, PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
 
 import AigenTable from '../table/table.vue';
+import TreeTableConfig from '../tree-table';
 
 beforeAll(() => {
   if (!window.matchMedia) {
@@ -228,6 +229,38 @@ describe('antd table 适配层与列插槽隔离', () => {
     expect(wrapper.find('.custom-table-footer').text()).toBe('底部汇总');
     expect(wrapper.find('.ant-pagination').exists()).toBe(true);
     expect(wrapper.findAll('.ant-pagination-item').length).toBeGreaterThan(1);
+
+    wrapper.unmount();
+  });
+
+  it('树状表格预设示例可正确展开嵌套 children 子节点并保留第 1 行唯一插槽', () => {
+    const pageManager = createPageManager();
+    pageManager.setDesignMode(true);
+
+    const wrapper = mount(AigenTable, {
+      global: {
+        provide: {
+          [PAGE_MANAGER_KEY as symbol]: pageManager,
+        },
+      },
+      props: {
+        componentSchema: {
+          ...TreeTableConfig.defaultSchema,
+          id: 'tree_table_1',
+        },
+      },
+      slots: {
+        cell_action: () => h('span', { class: 'tree-action-slot' }, '操作'),
+      },
+    });
+
+    const rows = wrapper.findAll('tbody tr.ant-table-row');
+    expect(rows.length).toBe(5);
+    expect(wrapper.findAll('.ant-table-row-expand-icon-expanded').length).toBe(
+      2,
+    );
+    expect(wrapper.findAll('.aigen-table-cell-slot')).toHaveLength(1);
+    expect(wrapper.findAll('.tree-action-slot')).toHaveLength(1);
 
     wrapper.unmount();
   });

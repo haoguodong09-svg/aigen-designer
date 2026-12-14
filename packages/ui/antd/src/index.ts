@@ -9,14 +9,20 @@ import { message, version } from 'ant-design-vue';
 
 // Phase 1 新增组件
 import Alert from './alert';
+import Badge from './badge';
+import Breadcrumb from './breadcrumb';
 import Button from './button';
 import Card from './card';
 import Cascader from './cascader';
 import Checkbox from './checkbox';
 import Col from './col';
+import Collapse from './collapse';
+import CollapseItem from './collapse-item';
 import colorPicker from './color-picker';
 import DatePicker from './date-picker';
+import Descriptions from './descriptions';
 import Divider from './divider';
+import Empty from './empty';
 import Form from './form';
 import FormItem from './form-item';
 import Input from './input';
@@ -24,10 +30,15 @@ import InputNumber from './input-number';
 import Link from './link';
 import Modal from './modal';
 import Pagination from './pagination';
+import Progress from './progress';
 import Radio from './radio';
+import Rate from './rate';
 import Row from './row';
 import Select from './select';
 import Slider from './slider';
+import Space from './space';
+import Statistic from './statistic';
+import Steps from './steps';
 import Switch from './switch';
 import TabsPane from './tab-pane';
 import Table from './table';
@@ -35,6 +46,9 @@ import Tabs from './tabs';
 import Tag from './tag';
 import Textarea from './textarea';
 import TimePicker from './time-picker';
+import Tree from './tree';
+import TreeSelect from './tree-select';
+import TreeTable from './tree-table';
 import UploadFile from './upload-file';
 import UploadImage from './upload-image';
 
@@ -105,6 +119,21 @@ export function setupAntd(
     Pagination,
     Table,
     Tag,
+    TreeTable,
+    // 高频常用组件补充
+    Badge,
+    Breadcrumb,
+    Collapse,
+    CollapseItem,
+    Descriptions,
+    Empty,
+    Progress,
+    Rate,
+    Space,
+    Statistic,
+    Steps,
+    Tree,
+    TreeSelect,
   ];
 
   const { uploadFile, uploadImage } = config;
