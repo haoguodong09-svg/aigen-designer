@@ -1,13 +1,14 @@
 <script lang="ts" setup>
 import type { DesignerProps, PageSchema } from '@aigen-designer/types';
 
-import { nextTick, onUnmounted, provide, ref, watchEffect } from 'vue';
+import { nextTick, onUnmounted, provide, ref, watch, watchEffect } from 'vue';
 
 import { AigenDesignerLoader } from '@aigen-designer/base-ui';
 import {
   createEventBus,
   DESIGNER_CONTEXT_KEY,
   provideCanvasDrag,
+  provideCanvasModalContext,
   provideLinkMode,
   providePageManager,
   setLinkModeToggleNotifier,
@@ -17,6 +18,9 @@ import { pluginManager } from '@aigen-designer/manager';
 import { setupPanel } from '@aigen-designer/panel-ui';
 import {
   deepClone,
+  findSchemaById,
+  findSchemas,
+  getMatchedById,
   loadAsyncComponent,
   migrateComponentProps,
 } from '@aigen-designer/utils';
@@ -114,9 +118,80 @@ provide(DESIGNER_CONTEXT_KEY, {
 providePageManager(pageManager);
 // 顶层 provide 画布拖拽控制器实例
 provideCanvasDrag();
+function isModalSchemaNode(
+  schema: null | undefined | { id?: string; type?: string },
+): boolean {
+  if (!schema?.id || !schema?.type) return false;
+  return Boolean(
+    pluginManager.component.getConfigByType(schema.type)?.editConstraints
+      ?.isModal,
+  );
+}
+
+// 顶层 provide 画布模态框显隐状态与挂载容器上下文（单分支互斥 + 嵌套链路共展）
+const canvasModal = provideCanvasModalContext({
+  onCloseModal: (closedId, remainingTopId) => {
+    if (state.matched.some((node) => node.id === closedId)) {
+      const parentModal = remainingTopId
+        ? findSchemaById(pageSchema.schemas, remainingTopId)
+        : null;
+      setSelectedNode(parentModal ?? pageSchema.schemas[0]);
+    }
+    if (state.hoverNode?.id === closedId) {
+      clearHoverNode();
+    }
+  },
+  resolveModalChain: (id) =>
+    getMatchedById(pageSchema.schemas, id)
+      .filter((node) => isModalSchemaNode(node))
+      .map((node) => node.id as string),
+});
 // 顶层 provide 关联模式实例（画布/工具栏/气泡共享同一状态；Esc/快捷键 L 在 hooks 内监听），
 // 并注入开关消息提示（工具栏按钮 / 快捷键 L / Esc 均生效）
-provideLinkMode();
+const linkMode = provideLinkMode();
+
+// 选中链路切换时同步画布激活弹窗栈：
+// - 选中某弹窗或其内部子组件时，仅展开该分支祖先链路；
+// - 在非关联模式下切回主页面普通组件（如大纲/面包屑选中页面按钮）时，自动收起遮挡画布的弹窗。
+watch(
+  () => state.matched.map((node) => node.id).join('>'),
+  () => {
+    const matchedModals = state.matched.filter((node) =>
+      isModalSchemaNode(node),
+    );
+    if (matchedModals.length > 0) {
+      const targetModal = matchedModals[matchedModals.length - 1];
+      if (targetModal?.id) {
+        canvasModal.openModal(targetModal.id);
+      }
+      return;
+    }
+    if (
+      !linkMode.isActive.value &&
+      canvasModal.activeModalIds.value.length > 0
+    ) {
+      canvasModal.resetOpenModals();
+    }
+  },
+);
+
+// 当弹窗节点被删除或撤销移除时，裁剪失效栈项
+watch(
+  () => {
+    const list = findSchemas(pageSchema.schemas, (node) =>
+      isModalSchemaNode(node),
+    );
+    return Array.isArray(list)
+      ? list.map((item) => item.id as string).join(',')
+      : list && list.id
+        ? list.id
+        : '';
+  },
+  (idsText) => {
+    const ids = idsText ? idsText.split(',') : [];
+    canvasModal.syncOpenModals(ids);
+  },
+);
 setLinkModeToggleNotifier((phase) => {
   if (phase === 'entered') {
     pluginManager.global.$message?.info?.('已开启关联模式，请点选联动源组件');
@@ -155,6 +230,7 @@ async function setDisabledHover(disabledHover = false) {
 function setData(schema: PageSchema) {
   // 迁移 componentProps 到 props
   migrateComponentProps(schema);
+  canvasModal.resetOpenModals();
   pageManager.setPageSchema(schema);
   setSelectedNode();
   // 页面结构已整体替换，清理可能残留的悬停节点
@@ -186,6 +262,7 @@ function handleToggleDeviceMode(mode: string) {
  * @param data
  */
 function handleImported(data: PageSchema) {
+  canvasModal.resetOpenModals();
   emit('imported', data);
 }
 

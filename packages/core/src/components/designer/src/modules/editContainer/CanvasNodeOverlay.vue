@@ -110,10 +110,13 @@ function updatePositions() {
   const next: OverlayEntry[] = [];
 
   for (const target of overlayTargets.value) {
-    const el = container.querySelector(
+    const rawEl = container.querySelector(
       `[data-aigen-id="${target.schema.id}"]`,
     ) as HTMLElement | null;
-    if (!el) continue;
+    if (!rawEl) continue;
+    const el =
+      (rawEl.querySelector('[data-aigen-modal-card]') as HTMLElement | null) ??
+      rawEl;
     let rect = el.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0 && el.firstElementChild) {
       rect = el.firstElementChild.getBoundingClientRect();

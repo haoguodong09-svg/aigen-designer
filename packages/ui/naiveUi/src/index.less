@@ -10,6 +10,17 @@
   }
 }
 
+.aigen-edit-range .n-collapse .n-collapse-item {
+  .n-collapse-item__content-inner {
+    padding-top: 0;
+  }
+
+  .n-collapse-item__content-inner > .aigen-panel-range {
+    padding: 8px;
+    box-sizing: border-box;
+  }
+}
+
 // 适配k-input-size样式 start
 .aigen-input-size {
   > .n-input-wrapper {
@@ -42,6 +53,21 @@
       height: calc(100% - 56px);
       overflow: auto;
       padding: 12px;
+    }
+  }
+}
+
+.aigen-modal-n-runtime {
+  .n-card-header {
+    padding: 16px 16px 0;
+  }
+
+  .n-card__content {
+    padding: 0;
+    .aigen-modal-main {
+      height: auto;
+      min-height: 72px;
+      padding: 12px 16px;
     }
   }
 }

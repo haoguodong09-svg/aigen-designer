@@ -6,6 +6,8 @@ import type {
   RuleOperator,
 } from '@aigen-designer/utils';
 
+import type { MethodOption, SmartPreset } from './quickLinkHelper';
+
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
 import { AigenIcon, useBindModel } from '@aigen-designer/base-ui';
@@ -19,6 +21,16 @@ import {
   UNARY_OPERATORS,
   upsertReactiveRule,
 } from '@aigen-designer/utils';
+
+import {
+  buildModalSmartPresets,
+  isDescendantSchema,
+  isModalTarget,
+  resolveDefaultTriggerEvent,
+  resolveQuickLinkDefaultMode,
+  resolveTargetMethodOptions,
+  resolveTriggerEventOptions,
+} from './quickLinkHelper';
 
 defineOptions({
   name: 'QuickLinkPopover',
@@ -43,6 +55,7 @@ interface AigenActionDrawerExpose {
 }
 const drawerRef = ref<AigenActionDrawerExpose | null>(null);
 const pendingSource = ref<ComponentSchema | null>(null);
+const pendingEvent = ref<string>('click');
 
 /** 源+目标都选齐后显示气泡 */
 const visible = computed(() =>
@@ -71,11 +84,22 @@ const targetLabel = computed(
 /** 当前激活的模式页签：rule 声明式联动规则 | method 命令式方法动作 */
 const activeMode = ref<'method' | 'rule'>('rule');
 
-// 选定源组件时，根据组件性质自动设置合适的默认模式
+const targetIsModal = computed(() => {
+  const target = targetSchema.value;
+  if (!target) return false;
+  const config = pluginManager.component.getConfigByType(target.type);
+  return isModalTarget(target, config?.editConstraints?.isModal);
+});
+
+// 选定源/目标组件时，根据组件性质自动设置合适的默认模式
 watch(
-  () => sourceSchema.value?.type,
-  (type) => {
-    activeMode.value = type === 'button' ? 'method' : 'rule';
+  () => [sourceSchema.value?.type, targetSchema.value?.id, targetIsModal.value],
+  () => {
+    activeMode.value = resolveQuickLinkDefaultMode(
+      sourceSchema.value,
+      targetSchema.value,
+      targetIsModal.value,
+    );
   },
   { immediate: true },
 );
@@ -106,54 +130,28 @@ const sourceOptions = computed(() => {
 });
 
 /** 目标组件暴露的方法列表 */
-interface MethodOption {
-  describe: string;
-  type: string;
-}
-
 const targetMethods = computed<MethodOption[]>(() => {
   const target = targetSchema.value;
   if (!target) return [];
   const config = pluginManager.component.getConfigByType(target.type);
-  const actions = config?.config?.action;
-  if (Array.isArray(actions) && actions.length > 0) {
-    return actions.map((item) => ({
-      describe: item.describe || item.type,
-      type: item.type,
-    }));
-  }
-  if (target.type === 'form') {
-    return [
-      { describe: '校验表单', type: 'validate' },
-      { describe: '重置表单', type: 'reset' },
-      { describe: '获取数据', type: 'getData' },
-    ];
-  }
-  if (target.input) {
-    return [
-      { describe: '重置数据', type: 'reset' },
-      { describe: '获取焦点', type: 'focus' },
-    ];
-  }
-  if (['dialog', 'drawer', 'modal'].includes(target.type)) {
-    return [
-      { describe: '打开', type: 'open' },
-      { describe: '关闭', type: 'close' },
-    ];
-  }
-  return [];
+  return resolveTargetMethodOptions(target, config?.config?.action);
 });
 
-/** 智能快捷预设 (Smart Presets) */
-interface SmartPreset {
-  behavior?: RuleBehavior;
-  conditionValue?: any;
-  icon?: string;
-  label: string;
-  methodName?: string;
-  operator?: RuleOperator;
-  type: 'method' | 'rule';
-}
+const triggerEventOptions = computed(() => {
+  const source = sourceSchema.value;
+  const config = source
+    ? pluginManager.component.getConfigByType(source.type)
+    : undefined;
+  return resolveTriggerEventOptions(config?.config?.event);
+});
+
+const defaultTriggerEvent = computed(() => {
+  const source = sourceSchema.value;
+  const config = source
+    ? pluginManager.component.getConfigByType(source.type)
+    : undefined;
+  return resolveDefaultTriggerEvent(source, config?.config?.event);
+});
 
 const smartPresets = computed<SmartPreset[]>(() => {
   const source = sourceSchema.value;
@@ -161,8 +159,21 @@ const smartPresets = computed<SmartPreset[]>(() => {
   if (!source || !target) return [];
 
   const presets: SmartPreset[] = [];
+  const triggerEvent = defaultTriggerEvent.value;
 
-  // 1. Switch / Checkbox
+  // 1. 目标是模态框 / 抽屉：任何点击类或非输入触发源都可直接打开 / 关闭 / 切换
+  if (targetIsModal.value && (!source.input || source.type === 'button')) {
+    return buildModalSmartPresets({
+      isSourceInsideTarget: isDescendantSchema(
+        designer.pageSchema.schemas,
+        target.id,
+        source.id,
+      ),
+      triggerEvent,
+    });
+  }
+
+  // 2. Switch / Checkbox
   if (source.type === 'switch' || source.type === 'checkbox') {
     presets.push(
       {
@@ -201,7 +212,7 @@ const smartPresets = computed<SmartPreset[]>(() => {
     return presets;
   }
 
-  // 2. Select / Radio
+  // 3. Select / Radio
   if (
     ['radio', 'select'].includes(source.type) &&
     sourceOptions.value.length > 0
@@ -230,34 +241,30 @@ const smartPresets = computed<SmartPreset[]>(() => {
     return presets;
   }
 
-  // 3. Button
-  if (source.type === 'button') {
+  // 4. Button / Link / Tag -> 其他可操作目标
+  if (['button', 'link', 'tag'].includes(source.type)) {
     if (target.type === 'form') {
       presets.push(
         {
+          eventName: triggerEvent,
           icon: 'icon--behavior--check',
-          label: '点击校验表单',
+          label: '校验表单',
           methodName: 'validate',
           type: 'method',
         },
         {
+          eventName: triggerEvent,
           icon: 'icon--behavior--clear',
-          label: '点击重置表单',
+          label: '重置表单',
           methodName: 'reset',
           type: 'method',
         },
       );
-    } else if (['dialog', 'drawer', 'modal'].includes(target.type)) {
-      presets.push({
-        icon: 'icon--behavior--eye',
-        label: '点击打开弹窗',
-        methodName: 'open',
-        type: 'method',
-      });
     } else if (target.input) {
       presets.push({
+        eventName: triggerEvent,
         icon: 'icon--behavior--clear',
-        label: '点击重置目标值',
+        label: '重置目标值',
         methodName: 'reset',
         type: 'method',
       });
@@ -265,7 +272,7 @@ const smartPresets = computed<SmartPreset[]>(() => {
     return presets;
   }
 
-  // 4. 通用输入联动
+  // 5. 通用输入联动
   if (source.input && target.input) {
     presets.push({
       behavior: 'CLEAR',
@@ -294,11 +301,6 @@ const OPERATORS: Array<{ label: string; value: RuleOperator }> = [
   { label: '为空', value: 'empty' },
 ];
 
-const EVENT_OPTIONS = [
-  { label: '点击 (click)', value: 'click' },
-  { label: '改变 (change)', value: 'change' },
-];
-
 const targetMethodOptions = computed(() => {
   return targetMethods.value.map((m) => ({
     label: `${m.describe} (${m.type})`,
@@ -311,6 +313,14 @@ const selectedMethod = ref<string>('');
 const selectedEvent = ref<string>('click');
 
 watch(
+  () => sourceSchema.value?.id,
+  () => {
+    selectedEvent.value = defaultTriggerEvent.value;
+  },
+  { immediate: true },
+);
+
+watch(
   targetMethods,
   (methods) => {
     selectedMethod.value = methods.length > 0 ? methods[0].type : '';
@@ -320,16 +330,60 @@ watch(
 
 const popoverPlacement = ref<'bottom' | 'top'>('bottom');
 
+function resolveAnchorRect(targetId: string): DOMRect | null {
+  const rawEl = document.querySelector(
+    `[data-aigen-id="${targetId}"]`,
+  ) as HTMLElement | null;
+  if (rawEl) {
+    const cardEl = rawEl.querySelector(
+      '[data-aigen-modal-card]',
+    ) as HTMLElement | null;
+    const candidate = cardEl ?? rawEl;
+    const rect = candidate.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return rect;
+    }
+  }
+  const dockChip = document.querySelector(
+    `[data-aigen-modal-dock-id="${targetId}"]`,
+  ) as HTMLElement | null;
+  if (dockChip) {
+    const rect = dockChip.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return rect;
+    }
+  }
+  const dockOverflow = document.querySelector(
+    '[data-aigen-modal-dock-overflow]',
+  ) as HTMLElement | null;
+  if (dockOverflow) {
+    const rect = dockOverflow.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return rect;
+    }
+  }
+  const canvas = document.querySelector(
+    '.aigen-edit-canvas',
+  ) as HTMLElement | null;
+  if (canvas) {
+    const rect = canvas.getBoundingClientRect();
+    return new DOMRect(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2,
+      0,
+      0,
+    );
+  }
+  return null;
+}
+
 /** 定位：锚定在目标元素旁，优先贴在目标下方中央，绝不遮挡左右侧边栏 */
 function updatePosition() {
   const target = linkMode.target.value;
   const element = popoverRef.value;
   if (!target?.id || !element) return;
-  const anchor = document.querySelector(
-    `[data-aigen-id="${target.id}"]`,
-  ) as HTMLElement | null;
-  if (!anchor) return;
-  const rect = anchor.getBoundingClientRect();
+  const rect = resolveAnchorRect(target.id);
+  if (!rect) return;
   const popRect = element.getBoundingClientRect();
 
   // 1. 水平居中对齐目标元素
@@ -443,7 +497,7 @@ function applyMethodAction(methodName: string, eventName?: string) {
   const target = targetSchema.value;
   if (!source || !target || !methodName) return;
 
-  const event = eventName || (source.type === 'button' ? 'click' : 'change');
+  const event = eventName || defaultTriggerEvent.value;
   const action: ActionsModel = {
     args: '[]',
     componentId: target.id ?? '',
@@ -472,7 +526,7 @@ function handlePresetClick(preset: SmartPreset) {
       preset.conditionValue,
     );
   } else if (preset.type === 'method' && preset.methodName) {
-    applyMethodAction(preset.methodName);
+    applyMethodAction(preset.methodName, preset.eventName);
   }
 }
 
@@ -509,16 +563,18 @@ function handleOpenDrawer() {
   const source = sourceSchema.value;
   if (!source) return;
   pendingSource.value = source;
+  pendingEvent.value = selectedEvent.value || defaultTriggerEvent.value;
   drawerRef.value?.handleOpen();
   linkMode.exit();
 }
 
 function handleDrawerAdd(action: ActionsModel) {
   if (pendingSource.value) {
+    const eventName = pendingEvent.value || 'click';
     const on = (pendingSource.value.on ?? {}) as Record<string, ActionsModel[]>;
-    const list = Array.isArray(on.change) ? [...on.change] : [];
+    const list = Array.isArray(on[eventName]) ? [...on[eventName]] : [];
     list.push(action);
-    setValueByPath(pendingSource.value, 'on', { ...on, change: list });
+    setValueByPath(pendingSource.value, 'on', { ...on, [eventName]: list });
     revoke.push('属性编辑');
     pendingSource.value = null;
   }
@@ -748,14 +804,14 @@ function handleCancel() {
             :is="SelectComponent"
             v-if="SelectComponent"
             v-model:[selectBindModel]="selectedEvent"
-            :options="EVENT_OPTIONS"
+            :options="triggerEventOptions"
             :dropdown-style="{ zIndex: 3000 }"
             size="small"
             style="flex: 1; min-width: 0"
           />
           <select v-else v-model="selectedEvent" class="aigen-input-select">
             <option
-              v-for="ev in EVENT_OPTIONS"
+              v-for="ev in triggerEventOptions"
               :key="ev.value"
               :value="ev.value"
             >

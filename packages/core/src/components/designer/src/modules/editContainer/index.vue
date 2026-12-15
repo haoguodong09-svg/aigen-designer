@@ -5,6 +5,7 @@ import { computed, inject, onMounted, onUnmounted, ref } from 'vue';
 
 import {
   useCanvasDrag,
+  useCanvasModalContext,
   useDesignerContext,
   useLinkMode,
   usePageManager,
@@ -33,6 +34,7 @@ const { pageSchema, props, setSelectedNode } = designer;
 const pageManager = usePageManager();
 const linkMode = useLinkMode();
 const canvasDrag = useCanvasDrag();
+const canvasModal = useCanvasModalContext();
 const contextMenu = inject('contextMenu', {
   close: () => {},
   open: (_event: Event, _schema: ComponentSchema) => {},
@@ -245,6 +247,7 @@ function handleCanvasKeyDown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  canvasModal?.setTeleportContainer(aigenEditRangeRef.value);
   aigenPreviewWidgetsRef.value?.handleInit(aigenEditRangeRef.value);
 
   // 监听 aigenEditRangeRef 点击事件（命名函数便于卸载时移除，避免监听器残留）
@@ -253,6 +256,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  canvasModal?.setTeleportContainer(null);
   aigenEditRangeRef.value?.removeEventListener('click', handleEditRangeClick);
   window.removeEventListener('keydown', handleCanvasKeyDown);
 });

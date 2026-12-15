@@ -4,7 +4,7 @@ import type { PropType } from 'vue';
 
 import { defineComponent, h, renderSlot } from 'vue';
 
-import { useNodeAttrs } from '@aigen-designer/hooks';
+import { useCollapseItemDesign, useNodeAttrs } from '@aigen-designer/hooks';
 import { CollapsePanel } from 'ant-design-vue';
 
 export default defineComponent({
@@ -17,6 +17,9 @@ export default defineComponent({
   },
   setup(props, { slots }) {
     const nodeAttrs = useNodeAttrs();
+    const { onDragenter, onDragover } = useCollapseItemDesign(
+      () => props.componentSchema?.id,
+    );
 
     return () => {
       const schemaProps = {
@@ -32,6 +35,8 @@ export default defineComponent({
           'data-aigen-id': props.componentSchema?.id,
           header: props.componentSchema?.label ?? '折叠面板项',
           key: props.componentSchema?.id,
+          onDragenter,
+          onDragover,
         },
         {
           default: () =>

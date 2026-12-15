@@ -52,14 +52,22 @@ export interface ActionModel extends EventModel {
 export interface EditConstraintsModel {
   // 子节点是否固定不可拖动,只控制下一级，可选
   childImmovable?: boolean;
+  // 允许直接放入 children 的子组件类型白名单（对标 TinyEngine childWhitelist）
+  childWhitelist?: string[];
   // 表单字段是否固定 不添加随机UUID
   fixedField?: boolean;
   // 当前组件是否固定不可拖动，可选
   immovable?: boolean;
   // 是否为内联组件
   inline?: boolean;
+  // 是否为模态框/浮层类组件（画布中支持独立展开/收起与大纲唤起）
+  isModal?: boolean;
   // 组件锁定，不可编辑，不可选中，不可复制删除
   locked?: boolean;
+  // 允许放置该组件的父容器类型白名单（对标 TinyEngine parentWhitelist）
+  parentWhitelist?: string[];
+  // 非空时保留容器默认 children 的块级落点盒（不退化为 display: contents），防止边缘拖放逃逸
+  preserveDropBox?: boolean;
 }
 
 export interface SlotConfigModel {

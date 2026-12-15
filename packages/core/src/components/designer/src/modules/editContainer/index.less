@@ -46,6 +46,13 @@
         display: contents;
       }
 
+      // 面板类容器（collapse-item / tab-pane / col）非空时保留真实块级落点盒，防止边缘空白逃逸
+      &.aigen-panel-range:not(.is-empty) {
+        width: 100%;
+        height: auto;
+        min-height: 44px;
+      }
+
       &.is-empty {
         position: relative;
         min-height: 54px;
@@ -65,8 +72,49 @@
         }
       }
 
+      // 具名插槽始终保留真实容器边界，防止非空插槽失去命中盒导致后续拖入逃逸
+      &.aigen-slot-range:not(.is-empty) {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-height: 24px;
+        height: auto;
+        width: 100%;
+      }
+
+      &.aigen-slot-range--inline {
+        width: auto;
+        height: auto;
+
+        &:not(.is-empty) {
+          display: inline-flex;
+          width: auto;
+          min-height: 20px;
+          gap: 4px;
+        }
+
+        &.is-empty {
+          display: inline-flex;
+          width: auto;
+          min-width: 28px;
+          min-height: 22px;
+          padding: 2px 6px;
+
+          &::after {
+            font-size: 11px;
+            line-height: 1.2;
+            white-space: nowrap;
+          }
+        }
+      }
+
       &[data-slot-name].is-empty::after {
         content: '拖放到 [' attr(data-slot-name) '] 插槽';
+      }
+
+      &.aigen-slot-range--inline[data-slot-name].is-empty::after {
+        content: '+ ' attr(data-slot-name);
       }
     }
 
@@ -262,13 +310,34 @@
   backdrop-filter: blur(8px);
 }
 
-// 画布底部常驻全路径面包屑（对标 TinyEngine 底部面板）
-.aigen-canvas-bottom-breadcrumb {
+// 画布底部企业级一体化状态栏（左：路径面包屑 | 右：极简弹窗切换组）
+.aigen-canvas-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   height: 32px;
   min-height: 32px;
   background: var(--aigen-designer-background);
   border-top: 1px solid var(--aigen-border);
   z-index: 90;
+  box-sizing: border-box;
+}
+
+.aigen-canvas-footer-bar__left {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+
+// 画布底部常驻全路径面包屑（对标 TinyEngine 底部面板）
+.aigen-canvas-bottom-breadcrumb {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
   box-sizing: border-box;
 
   &::-webkit-scrollbar {
@@ -428,8 +497,470 @@
   transition: opacity 0.15s ease;
 }
 
+// 画布设计态模态框内嵌容器：限定在 .aigen-edit-range 内呈现，不覆盖外部工具栏与侧栏
+.aigen-canvas-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: color-mix(
+    in oklch,
+    var(--aigen-foreground, #0f172a) 32%,
+    transparent
+  );
+  backdrop-filter: blur(2px);
+  box-sizing: border-box;
+  cursor: default;
+}
+
+.aigen-canvas-modal-card {
+  display: flex;
+  flex-direction: column;
+  width: 520px;
+  max-width: 100%;
+  max-height: calc(100% - 16px);
+  background: var(--aigen-background, #ffffff);
+  color: var(--aigen-text-main, #1e293b);
+  border: 1px solid var(--aigen-border, #e2e8f0);
+  border-radius: calc(var(--aigen-radius, 8px) + 2px);
+  box-shadow:
+    0 20px 25px -5px oklch(0 0 0 / 12%),
+    0 8px 10px -6px oklch(0 0 0 / 8%);
+  overflow: hidden;
+  cursor: default;
+  box-sizing: border-box;
+}
+
+.aigen-canvas-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--aigen-border, #e2e8f0);
+  box-sizing: border-box;
+}
+
+.aigen-canvas-modal-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--aigen-text-main, #1e293b);
+}
+
+.aigen-canvas-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--aigen-text-secondary, #64748b);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+
+  &:hover {
+    background: var(--aigen-muted, rgba(0, 0, 0, 0.06));
+    color: var(--aigen-text-main, #1e293b);
+  }
+}
+
+.aigen-canvas-modal-body {
+  flex: 1;
+  min-height: 120px;
+  padding: 16px;
+  overflow: auto;
+  box-sizing: border-box;
+}
+
+.aigen-canvas-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--aigen-border, #e2e8f0);
+  box-sizing: border-box;
+
+  > .aigen-draggable-range {
+    width: 100%;
+  }
+}
+
+.aigen-canvas-modal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--aigen-radius, 6px);
+  border: 1px solid var(--aigen-border, #d9d9d9);
+  background: var(--aigen-background, #ffffff);
+  color: var(--aigen-text-main, #1e293b);
+  font-size: 13px;
+  cursor: default;
+}
+
+.aigen-canvas-modal-btn--primary {
+  border-color: var(--aigen-primary, #1677ff);
+  background: var(--aigen-primary, #1677ff);
+  color: var(--aigen-primary-foreground, #ffffff);
+}
+
+// 交互演练模式：真实 UI 库弹窗锁定在 .aigen-edit-range 内展示，不锁死外部工具栏与侧栏
+.aigen-edit-range {
+  .ant-modal-root .ant-modal-mask,
+  .ant-modal-root .ant-modal-wrap,
+  .aigen-modal-in-canvas-wrap,
+  .aigen-el-modal-overlay,
+  .n-modal-container,
+  .n-modal-mask {
+    position: absolute !important;
+  }
+}
+
+// 画布底栏右侧极简企业级弹窗切换组（融入 32px 状态栏，零遮挡、零重阴影）
+.aigen-modal-status-dock {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 52%;
+  height: 100%;
+  padding-right: 10px;
+  box-sizing: border-box;
+  user-select: none;
+
+  &.is-link-mode {
+    .aigen-modal-status-dock__label {
+      color: var(--aigen-primary);
+    }
+
+    .aigen-modal-status-item {
+      border-color: color-mix(
+        in oklch,
+        var(--aigen-primary) 26%,
+        var(--aigen-border)
+      );
+    }
+  }
+}
+
+.aigen-modal-status-dock__divider {
+  width: 1px;
+  height: 14px;
+  flex-shrink: 0;
+  background: var(--aigen-border);
+}
+
+.aigen-modal-status-dock__label {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--aigen-text-helper);
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding-left: 2px;
+}
+
+.aigen-modal-status-dock__list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.aigen-modal-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--aigen-text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 0.15s cubic-bezier(0.2, 0, 0, 1),
+    border-color 0.15s cubic-bezier(0.2, 0, 0, 1),
+    color 0.15s cubic-bezier(0.2, 0, 0, 1);
+
+  &:hover {
+    background: var(--aigen-muted);
+    border-color: var(--aigen-border);
+    color: var(--aigen-text-main);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary);
+    outline-offset: 1px;
+  }
+
+  &.is-expanded {
+    background: var(--aigen-primary-faded);
+    border-color: color-mix(in oklch, var(--aigen-primary) 30%, transparent);
+    color: var(--aigen-primary);
+    font-weight: 500;
+
+    .aigen-modal-status-item__dot {
+      border-color: transparent;
+      background: var(--aigen-primary);
+    }
+
+    .aigen-modal-status-item__suffix {
+      color: color-mix(
+        in oklch,
+        var(--aigen-primary) 72%,
+        var(--aigen-background)
+      );
+    }
+  }
+
+  &.is-selected:not(.is-expanded):not(.is-link-source):not(.is-link-target) {
+    border-color: color-mix(
+      in oklch,
+      var(--aigen-primary) 42%,
+      var(--aigen-border)
+    );
+    color: var(--aigen-text-main);
+  }
+
+  &.is-link-source {
+    color: #2563eb;
+    border-color: #3b82f6;
+    background: color-mix(in oklch, #3b82f6 10%, transparent);
+
+    .aigen-modal-status-item__dot {
+      border-color: transparent;
+      background: #3b82f6;
+    }
+
+    .aigen-modal-status-item__role {
+      color: #2563eb;
+      background: color-mix(in oklch, #3b82f6 16%, transparent);
+    }
+  }
+
+  &.is-link-target {
+    color: #059669;
+    border-color: #10b981;
+    background: color-mix(in oklch, #10b981 10%, transparent);
+
+    .aigen-modal-status-item__dot {
+      border-color: transparent;
+      background: #10b981;
+    }
+
+    .aigen-modal-status-item__role {
+      color: #059669;
+      background: color-mix(in oklch, #10b981 16%, transparent);
+    }
+  }
+}
+
+.aigen-modal-status-item__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  border: 1.25px solid var(--aigen-muted-foreground);
+  background: transparent;
+  flex-shrink: 0;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.aigen-modal-status-item__name {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aigen-modal-status-item__suffix {
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--aigen-text-helper);
+}
+
+.aigen-modal-status-item__role {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.aigen-modal-status-item__nest {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--aigen-text-helper);
+  opacity: 0.78;
+}
+
+.aigen-modal-status-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--aigen-border);
+  background: var(--aigen-background);
+  color: var(--aigen-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+
+  &:hover,
+  &.is-open {
+    border-color: color-mix(
+      in oklch,
+      var(--aigen-primary) 40%,
+      var(--aigen-border)
+    );
+    background: var(--aigen-primary-faded);
+    color: var(--aigen-primary);
+  }
+
+  &.is-open .aigen-modal-status-more__caret {
+    transform: rotate(180deg);
+  }
+}
+
+.aigen-modal-status-more__caret {
+  transition: transform 0.15s ease;
+}
+
+.aigen-modal-overflow-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 10px;
+  width: 232px;
+  max-height: 280px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--aigen-radius, 6px);
+  border: 1px solid var(--aigen-border);
+  background: var(--aigen-designer-background);
+  box-shadow: 0 8px 24px oklch(0 0 0 / 12%);
+  overflow: hidden;
+  z-index: 120;
+}
+
+.aigen-modal-overflow-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--aigen-border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--aigen-text-secondary);
+}
+
+.aigen-modal-overflow-popover__hint {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--aigen-text-helper);
+}
+
+.aigen-modal-overflow-popover__list {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  overflow-y: auto;
+  gap: 2px;
+}
+
+.aigen-modal-overflow-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding-right: 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--aigen-text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+
+  &:hover {
+    background: var(--aigen-muted);
+    color: var(--aigen-text-main);
+  }
+
+  &.is-expanded {
+    background: var(--aigen-primary-faded);
+    color: var(--aigen-primary);
+    font-weight: 500;
+
+    .aigen-modal-status-item__dot {
+      border-color: transparent;
+      background: var(--aigen-primary);
+    }
+  }
+}
+
+.aigen-modal-overflow-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aigen-modal-overflow-row__state {
+  font-size: 10px;
+  color: var(--aigen-primary);
+  flex-shrink: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .aigen-drop-indicator,
+  .aigen-modal-status-item,
+  .aigen-modal-status-item__dot,
   [data-aigen-id].is-dragging-source {
     transition: none;
   }

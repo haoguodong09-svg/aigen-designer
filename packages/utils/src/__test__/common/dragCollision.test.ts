@@ -429,5 +429,87 @@ describe('schemaOperations 原子化 Schema 操作', () => {
     expect(moveSchema(tree, 'card-1', 'card-1', POSITION.IN, 'extra')).toBe(
       false,
     );
+
+    // 校验插槽合法性：拒绝在无声明插槽的组件上创建幽灵 slots
+    expect(
+      insertSchema(
+        tree,
+        'card-1',
+        { id: 'bad-slot-node', type: 'heading' },
+        POSITION.IN,
+        'nonexistent_slot',
+        { validateSlot: (_target, slot) => slot === 'extra' },
+      ),
+    ).toBe(false);
+    expect(tree[0].children?.[0].slots?.nonexistent_slot).toBeUndefined();
+  });
+
+  it('insertSchema 与 moveSchema 的 validateChild 拦截非法父子嵌套并原地回滚', () => {
+    const tree: ComponentSchema[] = [
+      {
+        id: 'root',
+        type: 'page',
+        children: [
+          {
+            id: 'collapse-1',
+            type: 'collapse',
+            children: [{ id: 'panel-1', type: 'collapse-item', children: [] }],
+          },
+          { id: 'rate-1', type: 'rate' },
+        ],
+      },
+    ];
+
+    const validateChild = (
+      parent: ComponentSchema | null,
+      child: ComponentSchema,
+    ) => {
+      if (parent?.type === 'collapse') return child.type === 'collapse-item';
+      if (child.type === 'collapse-item') return parent?.type === 'collapse';
+      return true;
+    };
+
+    // 禁止直接向 collapse 插入 rate（IN 与同级 panel-1 的 BOTTOM 均被拒绝）
+    expect(
+      insertSchema(
+        tree,
+        'collapse-1',
+        { id: 'rate-bad', type: 'rate' },
+        POSITION.IN,
+        undefined,
+        { validateChild },
+      ),
+    ).toBe(false);
+    expect(
+      insertSchema(
+        tree,
+        'panel-1',
+        { id: 'rate-bad', type: 'rate' },
+        POSITION.BOTTOM,
+        undefined,
+        { validateChild },
+      ),
+    ).toBe(false);
+
+    // 非法 moveSchema 时 rate-1 必须原地保留在 root.children 中
+    expect(
+      moveSchema(tree, 'rate-1', 'collapse-1', POSITION.IN, undefined, {
+        validateChild,
+      }),
+    ).toBe(false);
+    expect(tree[0].children?.map((n) => n.id)).toEqual([
+      'collapse-1',
+      'rate-1',
+    ]);
+
+    // 合法移动：rate-1 移入 panel-1 成功
+    expect(
+      moveSchema(tree, 'rate-1', 'panel-1', POSITION.IN, undefined, {
+        validateChild,
+      }),
+    ).toBe(true);
+    expect(
+      tree[0].children?.[0].children?.[0].children?.map((n) => n.id),
+    ).toEqual(['rate-1']);
   });
 });

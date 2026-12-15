@@ -6,8 +6,17 @@ export default {
     attribute: [
       {
         field: 'children',
-        label: '折叠项管理',
-        type: 'AigenColEditor',
+        label: '面板项管理',
+        layout: 'vertical',
+        props: {
+          itemType: 'collapse-item',
+        },
+        type: 'AigenTabPaneEditor',
+      },
+      {
+        field: 'props.accordion',
+        label: '手风琴模式',
+        type: 'switch',
       },
       {
         field: 'props.hidden',
@@ -18,25 +27,30 @@ export default {
   },
   defaultSchema: {
     label: '折叠面板',
+    props: {
+      accordion: false,
+    },
     type: 'collapse',
     children: [
       {
-        type: 'collapse-item',
         children: [],
-        props: {
-          span: 12,
-        },
-        id: 'g062zikd2jk001',
+        id: 'collapse_panel_1',
+        label: '面板1',
+        type: 'collapse-item',
       },
       {
-        type: 'collapse-item',
         children: [],
-        props: {
-          span: 12,
-        },
-        id: 'gy5z9jtfb3s001',
+        id: 'collapse_panel_2',
+        label: '面板2',
+        type: 'collapse-item',
       },
     ],
   },
+  editConstraints: {
+    childImmovable: true,
+    childWhitelist: ['collapse-item'],
+  },
+  groupName: '布局',
   icon: 'aigen-icon-xiala',
+  sort: 720,
 } as ComponentConfigModel;

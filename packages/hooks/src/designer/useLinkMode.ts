@@ -108,19 +108,28 @@ export function createLinkMode(): LinkMode {
   const highlights = new Map<string, string>();
 
   function applyHighlight(id: string, color: null | string) {
-    const element = document.querySelector(
+    const role =
+      color === LINK_SOURCE_COLOR ? 'source' : color ? 'target' : null;
+    const rawElement = document.querySelector(
       `[data-aigen-id="${id}"]`,
     ) as HTMLElement | null;
-    if (!element) return;
-    if (color) {
-      element.dataset.linkRole =
-        color === LINK_SOURCE_COLOR ? 'source' : 'target';
-      element.style.outline = '';
-      element.style.outlineOffset = '';
-    } else {
-      delete element.dataset.linkRole;
-      element.style.outline = '';
-      element.style.outlineOffset = '';
+    const canvasElement =
+      (rawElement?.querySelector(
+        '[data-aigen-modal-card]',
+      ) as HTMLElement | null) ?? rawElement;
+    const dockElement = document.querySelector(
+      `[data-aigen-modal-dock-id="${id}"]`,
+    ) as HTMLElement | null;
+
+    for (const el of [canvasElement, dockElement]) {
+      if (!el) continue;
+      if (role) {
+        el.dataset.linkRole = role;
+      } else {
+        delete el.dataset.linkRole;
+      }
+      el.style.outline = '';
+      el.style.outlineOffset = '';
     }
   }
 

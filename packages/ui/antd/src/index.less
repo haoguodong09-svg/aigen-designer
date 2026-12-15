@@ -11,6 +11,18 @@
   .ant-modal-content {
     padding: 0px;
   }
+
+  &.aigen-modal-runtime {
+    .aigen-modal-main {
+      height: auto;
+      min-height: 72px;
+      padding: 12px 16px;
+    }
+
+    .ant-modal-title {
+      padding: 16px 20px 0px;
+    }
+  }
 }
 
 .aigen-designer-main {
@@ -20,6 +32,18 @@
 
   .ant-collapse-content > .ant-collapse-content-box {
     padding: 8px;
+  }
+
+  // 画布设计态下，折叠面板/页签/栅格列的内边距收归拖放区本身，消除边缘死角导致拖拽逃逸
+  .aigen-edit-range {
+    .ant-collapse-content > .ant-collapse-content-box {
+      padding: 0;
+    }
+
+    .ant-collapse-content-box > .aigen-panel-range {
+      padding: 8px;
+      box-sizing: border-box;
+    }
   }
 
   .ant-select {

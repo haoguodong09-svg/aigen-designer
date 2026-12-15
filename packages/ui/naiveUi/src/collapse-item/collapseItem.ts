@@ -4,34 +4,49 @@ import type { PropType } from 'vue';
 
 import { defineComponent, h, renderSlot } from 'vue';
 
+import { useCollapseItemDesign, useNodeAttrs } from '@aigen-designer/hooks';
 import { NCollapseItem } from 'naive-ui';
 
 export default defineComponent({
   props: {
     componentSchema: {
       default: () => ({}),
-      require: true,
+      required: true,
       type: Object as PropType<ComponentSchema>,
     },
   },
   setup(props, { slots }) {
+    const nodeAttrs = useNodeAttrs();
+    const { onDragenter, onDragover } = useCollapseItemDesign(
+      () => props.componentSchema?.id,
+    );
+
     return () => {
-      const componentSchema: ComponentSchema = {
-        ...props.componentSchema,
-        title: props.componentSchema.label ?? '',
+      const schemaProps = {
+        ...props.componentSchema?.props,
       };
+      const children = props.componentSchema?.children ?? [];
 
-      const children = componentSchema.children ?? [];
-      delete componentSchema.children;
-
-      return h(NCollapseItem, componentSchema, {
-        default: () =>
-          renderSlot(slots, 'edit-node', {}, () =>
-            children.map((node: ComponentSchema) =>
-              renderSlot(slots, 'node', { componentSchema: node }),
+      return h(
+        NCollapseItem,
+        {
+          ...schemaProps,
+          ...nodeAttrs,
+          'data-aigen-id': props.componentSchema?.id,
+          name: props.componentSchema?.id,
+          onDragenter,
+          onDragover,
+          title: props.componentSchema?.label ?? '折叠面板项',
+        },
+        {
+          default: () =>
+            renderSlot(slots, 'edit-node', {}, () =>
+              children.map((node: ComponentSchema) =>
+                renderSlot(slots, 'node', { componentSchema: node }),
+              ),
             ),
-          ),
-      });
+        },
+      );
     };
   },
 });

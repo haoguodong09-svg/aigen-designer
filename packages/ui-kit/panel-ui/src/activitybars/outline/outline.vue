@@ -4,12 +4,32 @@ import type { ComponentSchema } from '@aigen-designer/types';
 import { computed } from 'vue';
 
 import { AigenIcon, AigenTree } from '@aigen-designer/base-ui';
-import { useDesignerContext } from '@aigen-designer/hooks';
+import {
+  useCanvasModalContext,
+  useDesignerContext,
+  useLinkMode,
+} from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import { findSchemaInfoById, generateNewSchema } from '@aigen-designer/utils';
 
 const designer = useDesignerContext();
 const pageSchema = designer.pageSchema;
+const canvasModal = useCanvasModalContext();
+const linkMode = useLinkMode();
+
+function isModalSchema(schema: ComponentSchema): boolean {
+  return Boolean(
+    pluginManager.component.getConfigByType(schema.type)?.editConstraints
+      ?.isModal,
+  );
+}
+
+function isNodeHidden(schema: ComponentSchema): boolean {
+  if (isModalSchema(schema) && schema.id && canvasModal) {
+    return !canvasModal.isModalOpen(schema.id);
+  }
+  return Boolean(schema.props?.hidden);
+}
 
 // 计算选中节点值
 const selectedKeys = computed(() => {
@@ -27,12 +47,29 @@ function hasBoundEvents(schema: any): boolean {
   });
 }
 
-// 设置选中节点
+// 设置选中节点（关联模式下优先作为选点传入；常规模式若为模态框则自动展开）
 function handleNodeClick(e: any) {
-  designer.setSelectedNode(e.componentSchema);
+  const schema = e.componentSchema as ComponentSchema | undefined;
+  if (!schema) return;
+  if (linkMode.isActive.value && schema.id && schema.id !== 'root') {
+    linkMode.pick(schema);
+    return;
+  }
+  if (schema.id && isModalSchema(schema)) {
+    canvasModal?.openModal(schema.id);
+  }
+  designer.setSelectedNode(schema);
 }
 
-function handleShow(schema: ComponentSchema) {
+function handleShow(schema: ComponentSchema, event?: Event) {
+  if (isModalSchema(schema) && schema.id && canvasModal) {
+    event?.stopPropagation();
+    const opened = canvasModal.toggleModal(schema.id);
+    if (opened) {
+      designer.setSelectedNode(schema);
+    }
+    return;
+  }
   schema.props || (schema.props = {});
   schema.props.hidden = !schema.props.hidden;
 }
@@ -91,7 +128,7 @@ function handleDelete(schema: ComponentSchema) {
       <template #tree-node="{ schema }">
         <div
           class="aigen-outline-item aigen-text-padding flex"
-          :class="{ hidden: schema.props?.hidden }"
+          :class="{ hidden: isNodeHidden(schema) }"
           @mouseenter.stop="designer.setHoverNode(schema)"
           @mouseleave.stop="designer.setHoverNode(null)"
         >
@@ -121,11 +158,11 @@ function handleDelete(schema: ComponentSchema) {
             "
             class="aigen-tree-action"
             :class="{
-              active: schema.props?.hidden || schema.status?.lock,
+              active: isNodeHidden(schema) || schema.status?.lock,
             }"
           >
             <AigenIcon
-              v-if="!schema.props?.hidden"
+              v-if="!isNodeHidden(schema)"
               class="mr-2"
               :class="{ active: schema.status?.lock }"
               :name="
@@ -133,27 +170,34 @@ function handleDelete(schema: ComponentSchema) {
                   ? 'icon--aigen--lock-outline'
                   : 'icon--aigen--lock-open-outline'
               "
-              @click="handleLock(schema)"
+              @click.stop="handleLock(schema)"
             />
             <AigenIcon
               v-if="!schema.status?.lock"
               class="mr-2"
-              :class="{ active: schema.props?.hidden }"
+              :class="{ active: isNodeHidden(schema) }"
+              :title="
+                isModalSchema(schema)
+                  ? isNodeHidden(schema)
+                    ? '在画布中展开弹窗'
+                    : '在画布中收起弹窗'
+                  : undefined
+              "
               :name="
-                schema.props?.hidden
+                isNodeHidden(schema)
                   ? 'icon--aigen--visibility-off-outline-rounded'
                   : 'icon--aigen--visibility-outline-rounded'
               "
-              @click="handleShow(schema)"
+              @click="handleShow(schema, $event)"
             />
             <AigenIcon
-              v-if="!schema.status?.lock && !schema.props?.hidden"
+              v-if="!schema.status?.lock && !isNodeHidden(schema)"
               class="mr-2"
               name="icon--aigen--copy-all-outline-rounded"
               @click="handleCopy(schema)"
             />
             <AigenIcon
-              v-if="!schema.status?.lock && !schema.props?.hidden"
+              v-if="!schema.status?.lock && !isNodeHidden(schema)"
               class="mr-2"
               name="icon--aigen--delete-outline-rounded"
               @click="handleDelete(schema)"

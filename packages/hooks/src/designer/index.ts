@@ -16,6 +16,8 @@ export {
   provideBuilderReadonly,
 } from './useBuilderReadonly';
 export * from './useCanvasDrag';
+export * from './useCanvasModal';
+export * from './useCollapseDesign';
 export * from './useDesignerContext';
 export * from './useFieldPathPrefix';
 export * from './useLinkMode';

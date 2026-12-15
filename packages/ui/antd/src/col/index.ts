@@ -21,5 +21,7 @@ export default {
   },
   editConstraints: {
     locked: true,
+    preserveDropBox: true,
+    parentWhitelist: ['row'],
   },
 } as ComponentConfigModel;

@@ -4,7 +4,10 @@ import type { ComponentSchema } from '@aigen-designer/types';
 import { computed } from 'vue';
 
 import { useBindModel } from '@aigen-designer/base-ui';
-import { useDesignerContext } from '@aigen-designer/hooks';
+import {
+  resolveModalDisplayEntries,
+  useDesignerContext,
+} from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import { findSchemas } from '@aigen-designer/utils';
 
@@ -43,12 +46,31 @@ function getTreeNodeLabel(schema: ComponentSchema): string {
   );
 }
 
-const targetOptions = computed(() =>
-  allSchemas.value.map((item) => ({
+function isModalNode(schema: ComponentSchema): boolean {
+  return Boolean(
+    pluginManager.component.getConfigByType(schema.type)?.editConstraints
+      ?.isModal,
+  );
+}
+
+const modalEntries = computed(() =>
+  resolveModalDisplayEntries(
+    allSchemas.value.filter((item) => isModalNode(item)),
+  ),
+);
+
+const targetOptions = computed(() => {
+  // 将页面弹窗与表单置顶，减少深层树查找成本
+  const sorted = [...allSchemas.value].sort((a, b) => {
+    const score = (s: ComponentSchema) =>
+      isModalNode(s) ? 0 : s.type === 'form' ? 1 : 2;
+    return score(a) - score(b);
+  });
+  return sorted.map((item) => ({
     label: `${getTreeNodeLabel(item)}（${item.type} · ${item.id}）`,
     value: item.id as string,
-  })),
-);
+  }));
+});
 
 function handleSelectChange(value: string | undefined) {
   if (!value) return;
@@ -105,6 +127,20 @@ const isCurrentSelected = computed(
       placeholder="搜索并选择目标组件"
       style="width: 100%"
     />
+
+    <div v-if="modalEntries.length > 0" class="aigen-step-target-modals">
+      <span class="aigen-step-target-modals__label">页面弹窗</span>
+      <button
+        v-for="entry in modalEntries"
+        :key="entry.schema.id"
+        type="button"
+        class="aigen-step-target-modal-chip"
+        :class="{ 'is-active': props.componentId === entry.schema.id }"
+        @click="handleSelectChange(entry.schema.id as string)"
+      >
+        {{ entry.displayName }}
+      </button>
+    </div>
   </div>
 </template>
 
@@ -151,5 +187,47 @@ const isCurrentSelected = computed(
   font-size: 11px;
   color: var(--aigen-primary, #1677ff);
   white-space: nowrap;
+}
+
+.aigen-step-target-modals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.aigen-step-target-modals__label {
+  font-size: 11px;
+  color: var(--aigen-text-secondary, #64748b);
+}
+
+.aigen-step-target-modal-chip {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--aigen-border, #e2e8f0);
+  background: var(--aigen-background, #ffffff);
+  color: var(--aigen-text-secondary, #475569);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: all 0.15s ease;
+
+  &:hover {
+    border-color: var(--aigen-primary, #1677ff);
+    color: var(--aigen-primary, #1677ff);
+  }
+
+  &.is-active {
+    border-color: color-mix(
+      in oklch,
+      var(--aigen-primary, #1677ff) 35%,
+      transparent
+    );
+    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.08));
+    color: var(--aigen-primary, #1677ff);
+    font-weight: 500;
+  }
 }
 </style>

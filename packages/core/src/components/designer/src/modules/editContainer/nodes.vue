@@ -16,6 +16,7 @@ import {
   commitCanvasDrop,
   findDirectChildNodeElFromTarget,
   isSchemaInline,
+  resolveDropNestingValidation,
   updateContainerFallbackDragOver,
 } from './dragDropHelper';
 import AigenNodeItem from './nodeItem.vue';
@@ -133,7 +134,10 @@ function handleDragOver(event: DragEvent) {
 
     const config = pluginManager.component.getConfigByType(targetSchema.type);
     const isInlineNode = isSchemaInline(targetSchema);
-    const rect = childItemEl.getBoundingClientRect();
+    const measureEl =
+      (childItemEl.querySelector('[data-aigen-modal-card]') as HTMLElement) ||
+      childItemEl;
+    const rect = measureEl.getBoundingClientRect();
 
     // 检查此子节点是否本身是一个可放置容器（例如卡片、栅格列等，但排除 childImmovable 的 row/tabs）
     const isTargetAContainer = Boolean(
@@ -162,7 +166,16 @@ function handleDragOver(event: DragEvent) {
         isContainer: isTargetAContainer,
         isInline: isInlineNode,
         schemas: designer.pageSchema.schemas,
-        slotName: props.slotName,
+        // 命中子节点本身时（如放入其内部），永远面向该子节点的默认 children，绝不继承父级插槽名
+        slotName: undefined,
+        validateNesting: (pos, resolvedSlot) =>
+          resolveDropNestingValidation(
+            designer.pageSchema.schemas,
+            targetId,
+            canvasDrag.dragState.dragData,
+            pos,
+            resolvedSlot,
+          ),
       },
     );
     return;
@@ -289,6 +302,27 @@ function handleLinkModeClick(event: MouseEvent) {
   linkMode.handleBlankClick();
 }
 
+const COMPACT_INLINE_SLOTS = new Set([
+  'extra',
+  'header-extra',
+  'icon',
+  'prefix',
+  'suffix',
+]);
+
+const containerConfig = computed(() =>
+  props.containerSchema?.type
+    ? pluginManager.component.getConfigByType(props.containerSchema.type)
+    : undefined,
+);
+const isNamedSlot = computed(() => Boolean(props.slotName));
+const isInlineSlot = computed(() =>
+  Boolean(props.slotName && COMPACT_INLINE_SLOTS.has(props.slotName)),
+);
+const preserveDropBox = computed(() =>
+  Boolean(containerConfig.value?.editConstraints?.preserveDropBox),
+);
+
 onMounted(() => {
   linkPickerCount++;
   if (linkPickerCount === 1) {
@@ -309,7 +343,12 @@ onUnmounted(() => {
     class="aigen-draggable-range"
     :class="{
       'aigen-interactive-mode': interactiveMode,
+      'aigen-slot-range': isNamedSlot,
+      'aigen-slot-range--inline': isInlineSlot,
+      'aigen-panel-range': !isNamedSlot && preserveDropBox,
       'is-contents':
+        !isNamedSlot &&
+        !preserveDropBox &&
         modelSchemas.length > 0 &&
         props.containerSchema?.id !== designer.pageSchema.schemas[0]?.id,
       'is-empty': modelSchemas.length === 0,

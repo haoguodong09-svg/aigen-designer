@@ -5,7 +5,7 @@ import type { ComputedRef, InjectionKey } from 'vue';
 
 import { computed, inject, provide, reactive } from 'vue';
 
-import { calculatePosLine, isAncestor } from '@aigen-designer/utils';
+import { calculatePosLine, isAncestor, POSITION } from '@aigen-designer/utils';
 
 export interface DragState {
   dragData: ComponentSchema | null;
@@ -19,10 +19,16 @@ export interface DragState {
 export interface LineState {
   componentName: string;
   forbidden: boolean;
+  forbiddenReason: string;
   id: string;
   position: '' | PositionType;
   rect: { height: number; left: number; top: number; width: number };
   slotName: string;
+}
+
+export interface DragNestingValidationResult {
+  allowed: boolean;
+  reason?: string;
 }
 
 export interface CanvasDrag {
@@ -65,6 +71,10 @@ export interface CanvasDrag {
       onlyIn?: boolean;
       schemas: ComponentSchema[];
       slotName?: string;
+      validateNesting?: (
+        position: PositionType,
+        resolvedSlotName?: string,
+      ) => DragNestingValidationResult;
     },
   ) => void;
 }
@@ -87,6 +97,7 @@ export function createCanvasDrag(): CanvasDrag {
   const lineState = reactive<LineState>({
     componentName: '',
     forbidden: false,
+    forbiddenReason: '',
     id: '',
     position: '',
     rect: { height: 0, left: 0, top: 0, width: 0 },
@@ -135,6 +146,10 @@ export function createCanvasDrag(): CanvasDrag {
       onlyIn?: boolean;
       schemas: ComponentSchema[];
       slotName?: string;
+      validateNesting?: (
+        position: PositionType,
+        resolvedSlotName?: string,
+      ) => DragNestingValidationResult;
     },
   ) {
     if (!dragState.isDragging) return;
@@ -148,7 +163,11 @@ export function createCanvasDrag(): CanvasDrag {
       onlyIn: options.onlyIn,
     });
 
+    const resolvedSlotName =
+      result.type === POSITION.IN ? (options.slotName ?? '') : '';
+
     let forbidden = false;
+    let forbiddenReason = '';
 
     // 若为已有组件挪动，执行严格的防环死锁检测
     if (
@@ -157,6 +176,16 @@ export function createCanvasDrag(): CanvasDrag {
       isAncestor(options.schemas, dragState.dragData.id, targetId)
     ) {
       forbidden = true;
+      forbiddenReason = '不可放入自身或子节点内';
+    } else if (options.validateNesting) {
+      const nestingCheck = options.validateNesting(
+        result.type,
+        resolvedSlotName || undefined,
+      );
+      if (!nestingCheck.allowed) {
+        forbidden = true;
+        forbiddenReason = nestingCheck.reason ?? '';
+      }
     }
 
     lineState.id = targetId;
@@ -168,8 +197,9 @@ export function createCanvasDrag(): CanvasDrag {
       width: targetRect.width,
     };
     lineState.forbidden = forbidden;
+    lineState.forbiddenReason = forbiddenReason;
     lineState.componentName = options.componentName ?? '';
-    lineState.slotName = options.slotName ?? '';
+    lineState.slotName = resolvedSlotName;
   }
 
   function clearDragOver() {
@@ -177,6 +207,7 @@ export function createCanvasDrag(): CanvasDrag {
     lineState.position = '';
     lineState.rect = { height: 0, left: 0, top: 0, width: 0 };
     lineState.forbidden = false;
+    lineState.forbiddenReason = '';
     lineState.componentName = '';
     lineState.slotName = '';
   }

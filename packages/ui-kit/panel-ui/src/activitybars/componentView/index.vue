@@ -60,16 +60,52 @@ function handleClick(schema: ComponentSchema) {
   if (!data) {
     return false;
   }
-  let { index, schema: checkedSchema, list } = data;
+  let { index, parentSchema, schema: checkedSchema, list } = data;
 
-  // 如果选中元素存在children字段，则添加到children中
-  if (
-    checkedSchema.children &&
-    !pluginManager.component.getConfigByType(checkedSchema.type)
-      ?.editConstraints?.childImmovable
-  ) {
+  const addingConfig = pluginManager.component.getConfigByType(schema.type);
+  const selectedConfig = pluginManager.component.getConfigByType(
+    checkedSchema.type,
+  );
+  const isAddingModal = Boolean(addingConfig?.editConstraints?.isModal);
+  const isSelectedModal = Boolean(selectedConfig?.editConstraints?.isModal);
+
+  const selectedChildWhitelist =
+    selectedConfig?.editConstraints?.childWhitelist;
+  const addingParentWhitelist = addingConfig?.editConstraints?.parentWhitelist;
+  const canInsertIntoSelected =
+    Boolean(checkedSchema.children) &&
+    !selectedConfig?.editConstraints?.childImmovable &&
+    !(isAddingModal && isSelectedModal) &&
+    (!selectedChildWhitelist?.length ||
+      selectedChildWhitelist.includes(schema.type)) &&
+    (!addingParentWhitelist?.length ||
+      addingParentWhitelist.includes(checkedSchema.type));
+
+  // 如果选中元素允许作为目标父容器，则添加到其 children 中；
+  // 否则插入到其同级，并校验同级父容器的嵌套白名单
+  if (canInsertIntoSelected && checkedSchema.children) {
     list = checkedSchema.children;
     index = checkedSchema.children.length - 1;
+  } else {
+    const resolvedParent =
+      parentSchema && parentSchema.type ? parentSchema : null;
+    const parentConfig = resolvedParent
+      ? pluginManager.component.getConfigByType(resolvedParent.type)
+      : undefined;
+    const parentChildWhitelist = parentConfig?.editConstraints?.childWhitelist;
+    if (
+      parentChildWhitelist?.length &&
+      !parentChildWhitelist.includes(schema.type)
+    ) {
+      return false;
+    }
+    if (
+      addingParentWhitelist?.length &&
+      (!resolvedParent?.type ||
+        !addingParentWhitelist.includes(resolvedParent.type))
+    ) {
+      return false;
+    }
   }
 
   const newSchema = generateNewSchema(schema, pageSchema.schemas);

@@ -6,9 +6,18 @@ import type { BoundEventEntry } from '../eventHelpers';
 import { computed, onBeforeUnmount, ref, toRaw, watch } from 'vue';
 import { VueDraggable } from 'vue-draggable-plus';
 
-import { useDesignerContext, usePageManager } from '@aigen-designer/hooks';
+import {
+  resolveModalDisplayEntries,
+  useDesignerContext,
+  usePageManager,
+} from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
-import { deepClone, getUUID, normalizeAction } from '@aigen-designer/utils';
+import {
+  deepClone,
+  findSchemas,
+  getUUID,
+  normalizeAction,
+} from '@aigen-designer/utils';
 
 import ActionSummary from '../../../components/ActionSummary/index.vue';
 import {
@@ -71,6 +80,94 @@ const boundEntries = computed<BoundEventEntry[]>(() =>
 const boundTypeSet = computed(
   () => new Set(boundEntries.value.map((entry) => entry.type)),
 );
+
+/** 页面中的模态框列表（带同名去重标识） */
+const modalEntries = computed(() => {
+  const result = findSchemas(designer.pageSchema.schemas, (schema) =>
+    Boolean(
+      schema.id &&
+        pluginManager.component.getConfigByType(schema.type)?.editConstraints
+          ?.isModal,
+    ),
+  );
+  const list = Array.isArray(result) ? result : result ? [result] : [];
+  return resolveModalDisplayEntries(list);
+});
+
+const selectedQuickModalId = ref<string>('');
+
+watch(
+  modalEntries,
+  (list) => {
+    if (list.length === 0) {
+      selectedQuickModalId.value = '';
+      return;
+    }
+    if (!list.some((item) => item.schema.id === selectedQuickModalId.value)) {
+      selectedQuickModalId.value = list[0]?.schema.id ?? '';
+    }
+  },
+  { immediate: true },
+);
+
+/** 当前选中组件是否支持点击类触发快捷关联弹窗 */
+const quickModalTriggerEvent = computed<null | string>(() => {
+  const node = props.selectedNode;
+  if (!node?.type) return null;
+  const isSelectedModal = Boolean(
+    componentConfigs[node.type]?.editConstraints?.isModal,
+  );
+  if (isSelectedModal) return null;
+  if (componentEvents.value.some((ev) => ev.type === 'click')) {
+    return 'click';
+  }
+  if (['button', 'link'].includes(node.type)) {
+    return 'click';
+  }
+  if (
+    node.type === 'tag' &&
+    componentEvents.value.some((ev) => ev.type === 'close')
+  ) {
+    return 'close';
+  }
+  return null;
+});
+
+const showQuickModalBind = computed(() =>
+  Boolean(quickModalTriggerEvent.value && modalEntries.value.length > 0),
+);
+
+function handleQuickBindModal(methodName: 'close' | 'open' | 'toggle') {
+  const eventType = quickModalTriggerEvent.value;
+  const targetEntry = modalEntries.value.find(
+    (item) => item.schema.id === selectedQuickModalId.value,
+  );
+  if (!eventType || !targetEntry?.schema.id) return;
+
+  const action: ActionsModel = {
+    args: '[]',
+    componentId: targetEntry.schema.id,
+    enabled: true,
+    id: getUUID(),
+    methodName,
+    type: 'component',
+  };
+  const currentOn = deepClone(props.selectedNode.on ?? {}) as Record<
+    string,
+    ActionsModel[]
+  >;
+  const list = Array.isArray(currentOn[eventType])
+    ? [...currentOn[eventType]]
+    : [];
+  list.push(action);
+  currentOn[eventType] = list;
+  updateNodeEvents(currentOn, '快捷关联弹窗');
+
+  const verbMap = { close: '关闭', open: '打开', toggle: '切换' };
+  pluginManager.global.$message?.success(
+    `已绑定「${verbMap[methodName]}${targetEntry.displayName}」`,
+  );
+}
 
 const hasCustomScript = computed(() =>
   Boolean(designer.pageSchema.script && designer.pageSchema.script.trim()),
@@ -329,6 +426,61 @@ onBeforeUnmount(() => {
           title="已配置页面自定义脚本"
         ></span>
       </button>
+    </div>
+
+    <!-- 快捷关联页面弹窗（企业级实线分段条，仅触发组件且存在弹窗时显示） -->
+    <div v-if="showQuickModalBind" class="aigen-quick-modal-bind">
+      <div class="aigen-quick-modal-bind__head">
+        <span class="aigen-quick-modal-bind__title">弹窗快捷动作</span>
+        <select
+          v-if="modalEntries.length > 1"
+          v-model="selectedQuickModalId"
+          class="aigen-quick-modal-bind__select"
+          aria-label="选择目标弹窗"
+        >
+          <option
+            v-for="entry in modalEntries"
+            :key="entry.schema.id"
+            :value="entry.schema.id"
+          >
+            {{ entry.displayName }}
+          </option>
+        </select>
+        <span
+          v-else-if="modalEntries[0]"
+          class="aigen-quick-modal-bind__target"
+          :title="modalEntries[0].displayName"
+        >
+          {{ modalEntries[0].displayName }}
+        </span>
+      </div>
+      <div
+        class="aigen-quick-modal-bind__actions"
+        role="group"
+        aria-label="快捷绑定弹窗动作"
+      >
+        <button
+          type="button"
+          class="aigen-quick-modal-seg-btn"
+          @click="handleQuickBindModal('open')"
+        >
+          打开
+        </button>
+        <button
+          type="button"
+          class="aigen-quick-modal-seg-btn"
+          @click="handleQuickBindModal('close')"
+        >
+          关闭
+        </button>
+        <button
+          type="button"
+          class="aigen-quick-modal-seg-btn"
+          @click="handleQuickBindModal('toggle')"
+        >
+          切换
+        </button>
+      </div>
     </div>
 
     <!-- 已绑定事件列表（仅展示有动作的事件，零空骨架噪音） -->
@@ -610,6 +762,95 @@ onBeforeUnmount(() => {
 
   &.is-error {
     background: var(--aigen-destructive, #ef4444);
+  }
+}
+
+.aigen-quick-modal-bind {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--aigen-border);
+  background: var(--aigen-sidebar, var(--aigen-background));
+}
+
+.aigen-quick-modal-bind__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.aigen-quick-modal-bind__title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--aigen-text-secondary);
+}
+
+.aigen-quick-modal-bind__target {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--aigen-text-main);
+}
+
+.aigen-quick-modal-bind__select {
+  max-width: 132px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--aigen-border);
+  background: var(--aigen-background);
+  color: var(--aigen-text-main);
+  font-size: 11px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+
+  &:focus {
+    border-color: var(--aigen-primary);
+  }
+}
+
+.aigen-quick-modal-bind__actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--aigen-border);
+  border-radius: 4px;
+  background: var(--aigen-background);
+  overflow: hidden;
+}
+
+.aigen-quick-modal-seg-btn {
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-right: 1px solid var(--aigen-border);
+  background: transparent;
+  color: var(--aigen-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+
+  &:last-child {
+    border-right: none;
+  }
+
+  &:hover {
+    color: var(--aigen-primary);
+    background: var(--aigen-primary-faded);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary);
+    outline-offset: -2px;
   }
 }
 

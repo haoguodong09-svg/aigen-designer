@@ -1,12 +1,149 @@
 import type { CanvasDrag } from '@aigen-designer/hooks';
 import type { ComponentSchema } from '@aigen-designer/types';
+import type { PositionType } from '@aigen-designer/utils';
 
 import { pluginManager } from '@aigen-designer/manager';
 import {
+  findSchemaById,
+  findSchemaInfoById,
   generateNewSchema,
   insertSchema,
   moveSchema,
+  POSITION,
 } from '@aigen-designer/utils';
+
+/**
+ * 解析组件类型对应的中文展示标签
+ */
+function getComponentDisplayLabel(type: string): string {
+  const config = pluginManager.component.getConfigByType(type);
+  return config?.defaultSchema?.label || type;
+}
+
+/**
+ * 对标 TinyEngine configure.nestingRule：校验父容器与子节点的双向白名单约束
+ * - childWhitelist 约束直接写入默认 children 的子组件类型（具名插槽除外）
+ * - parentWhitelist 约束该组件只能放入指定父容器类型的默认 children 内
+ */
+export function validateParentChildNesting(
+  targetParent: ComponentSchema | null | undefined,
+  childSchema: ComponentSchema | null | undefined,
+  slotName?: string,
+): { allowed: boolean; reason?: string } {
+  if (!childSchema) return { allowed: true };
+
+  const parentConfig = targetParent?.type
+    ? pluginManager.component.getConfigByType(targetParent.type)
+    : undefined;
+  const childConfig = pluginManager.component.getConfigByType(childSchema.type);
+
+  const childWhitelist = parentConfig?.editConstraints?.childWhitelist;
+  if (
+    !slotName &&
+    Array.isArray(childWhitelist) &&
+    childWhitelist.length > 0 &&
+    !childWhitelist.includes(childSchema.type)
+  ) {
+    const parentLabel =
+      targetParent?.label ||
+      (targetParent?.type
+        ? getComponentDisplayLabel(targetParent.type)
+        : '容器');
+    const allowedLabels = childWhitelist
+      .map((type) => `「${getComponentDisplayLabel(type)}」`)
+      .join('、');
+    return {
+      allowed: false,
+      reason: `「${parentLabel}」仅支持放入${allowedLabels}`,
+    };
+  }
+
+  const parentWhitelist = childConfig?.editConstraints?.parentWhitelist;
+  if (
+    Array.isArray(parentWhitelist) &&
+    parentWhitelist.length > 0 &&
+    (slotName ||
+      !targetParent?.type ||
+      !parentWhitelist.includes(targetParent.type))
+  ) {
+    const allowedParents = parentWhitelist
+      .map((type) => `「${getComponentDisplayLabel(type)}」`)
+      .join('、');
+    return {
+      allowed: false,
+      reason: `仅支持放入${allowedParents}内`,
+    };
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * 结合碰撞方位（IN / 同级前后）与目标节点 ID，解析实际落点的父容器并校验嵌套规则
+ */
+export function resolveDropNestingValidation(
+  pageSchemas: ComponentSchema[],
+  targetId: string,
+  dragSchema: ComponentSchema | null | undefined,
+  position: PositionType,
+  slotName?: string,
+): { allowed: boolean; reason?: string } {
+  if (!dragSchema) return { allowed: true };
+
+  if (position === POSITION.IN) {
+    const targetNode = findSchemaById(pageSchemas, targetId);
+    return validateParentChildNesting(targetNode, dragSchema, slotName);
+  }
+
+  try {
+    const info = findSchemaInfoById(pageSchemas, targetId);
+    const parent =
+      info.parentSchema && info.parentSchema.type ? info.parentSchema : null;
+    let siblingSlotName: string | undefined;
+    if (parent?.slots) {
+      for (const [key, list] of Object.entries(parent.slots)) {
+        if (list === info.list) {
+          siblingSlotName = key;
+          break;
+        }
+      }
+    }
+    return validateParentChildNesting(parent, dragSchema, siblingSlotName);
+  } catch {
+    return { allowed: true };
+  }
+}
+
+/**
+ * 校验目标组件是否合法支持指定具名插槽，防止误将父组件插槽名写进子容器
+ */
+export function isValidContainerSlot(
+  targetSchema: ComponentSchema | null | undefined,
+  slotName?: string,
+): boolean {
+  if (!slotName) return true;
+  if (!targetSchema) return false;
+
+  if (targetSchema.slots && slotName in targetSchema.slots) {
+    return true;
+  }
+
+  const config = pluginManager.component.getConfigByType(targetSchema.type);
+  if (config?.config?.slots && slotName in config.config.slots) {
+    return true;
+  }
+
+  const columns = targetSchema.props?.columns;
+  if (Array.isArray(columns)) {
+    return columns.some((col: any) => {
+      if (!col?.customSlot) return false;
+      const colSlot = col.slotName || (col.key ? `cell_${col.key}` : '');
+      return colSlot === slotName;
+    });
+  }
+
+  return false;
+}
 
 export function isSchemaInline(schema: ComponentSchema): boolean {
   const display = schema.props?.style?.display;
@@ -127,11 +264,17 @@ export function updateContainerFallbackDragOver(options: {
   if (children.length > 0) {
     const lastChild = children[children.length - 1];
     if (lastChild?.id && containerEl) {
-      const lastChildEl = findDirectChildNodeEl(containerEl, lastChild.id);
+      const lastChildId = lastChild.id;
+      const lastChildEl = findDirectChildNodeEl(containerEl, lastChildId);
       if (lastChildEl) {
         const lastRect = lastChildEl.getBoundingClientRect();
         const lastConfig = pluginManager.component.getConfigByType(
           lastChild.type,
+        );
+        const isHorizontalContainer = Boolean(
+          slotName ||
+            (containerSchema.type === 'flex-box' &&
+              containerSchema.props?.flexDirection !== 'column'),
         );
         canvasDrag.updateDragOver(
           lastChild.id,
@@ -150,9 +293,17 @@ export function updateContainerFallbackDragOver(options: {
               lastChild.label ||
               lastChild.type,
             isContainer: false,
-            isInline: isSchemaInline(lastChild),
+            isInline: isHorizontalContainer || isSchemaInline(lastChild),
             schemas: pageSchemas,
             slotName,
+            validateNesting: (pos, resolvedSlot) =>
+              resolveDropNestingValidation(
+                pageSchemas,
+                lastChildId,
+                canvasDrag.dragState.dragData,
+                pos,
+                resolvedSlot,
+              ),
           },
         );
         return;
@@ -183,6 +334,14 @@ export function updateContainerFallbackDragOver(options: {
       onlyIn: true,
       schemas: pageSchemas,
       slotName,
+      validateNesting: (pos, resolvedSlot) =>
+        resolveDropNestingValidation(
+          pageSchemas,
+          containerId,
+          canvasDrag.dragState.dragData,
+          pos,
+          resolvedSlot,
+        ),
     },
   );
 }
@@ -208,6 +367,40 @@ export function commitCanvasDrop(
     return;
   }
 
+  const requestedSlot = lineState.slotName || undefined;
+  const targetSchema = findSchemaById(
+    designer.pageSchema.schemas,
+    lineState.id,
+  );
+  const targetConfig = targetSchema
+    ? pluginManager.component.getConfigByType(targetSchema.type)
+    : undefined;
+  const targetAcceptsChildren = Boolean(
+    targetSchema &&
+      (targetSchema.children !== undefined ||
+        targetConfig?.defaultSchema?.children !== undefined ||
+        (targetConfig as any)?.isContainer),
+  );
+  // 二次防线：若目标组件本身不拥有 requestedSlot（如 div 等常规容器），且允许接收 children，则清洗后落入 children；
+  // 否则交由 validateSlot 拦截，防止误写幽灵 slots
+  const resolvedSlot =
+    requestedSlot &&
+    targetSchema &&
+    !isValidContainerSlot(targetSchema, requestedSlot) &&
+    targetAcceptsChildren
+      ? undefined
+      : requestedSlot;
+
+  const insertOptions = {
+    validateChild: (
+      targetParent: ComponentSchema | null,
+      child: ComponentSchema,
+      slot?: string,
+    ) => validateParentChildNesting(targetParent, child, slot).allowed,
+    validateSlot: (target: ComponentSchema, slot: string) =>
+      isValidContainerSlot(target, slot),
+  };
+
   if (dragType === 'new') {
     const newSchema = generateNewSchema(dragData, designer.pageSchema.schemas);
     const success = insertSchema(
@@ -215,7 +408,8 @@ export function commitCanvasDrop(
       lineState.id,
       newSchema,
       lineState.position,
-      lineState.slotName || undefined,
+      resolvedSlot,
+      insertOptions,
     );
     if (success) {
       designer.setSelectedNode(newSchema);
@@ -227,7 +421,8 @@ export function commitCanvasDrop(
       dragData.id,
       lineState.id,
       lineState.position,
-      lineState.slotName || undefined,
+      resolvedSlot,
+      insertOptions,
     );
     if (success) {
       designer.setSelectedNode(dragData);

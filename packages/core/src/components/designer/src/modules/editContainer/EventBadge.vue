@@ -72,6 +72,14 @@ const allDisabled = computed(
     relatedRules.value.total === 0,
 );
 
+const MODAL_ACTION_BRIEF: Record<string, string> = {
+  close: '关闭',
+  open: '打开',
+  setConfirmLoading: '加载态',
+  setTitle: '改标题',
+  toggle: '切换显隐',
+};
+
 /** 轻量动作人话摘要 */
 function getActionBrief(action: ActionsModel): string {
   if (action.type === 'component' && action.componentId) {
@@ -80,6 +88,14 @@ function getActionBrief(action: ActionsModel): string {
       action.componentId,
     );
     const label = target?.label ?? action.componentId;
+    if (
+      target &&
+      ['dialog', 'drawer', 'modal'].includes(target.type) &&
+      action.methodName &&
+      MODAL_ACTION_BRIEF[action.methodName]
+    ) {
+      return `${MODAL_ACTION_BRIEF[action.methodName]}「${label}」`;
+    }
     return `${action.methodName}(${label})`;
   }
   return action.methodName || '未知动作';

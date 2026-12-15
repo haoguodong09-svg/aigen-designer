@@ -80,11 +80,15 @@ export function getActionSummaryText(
 
   if (type === 'component') {
     const targetId = action.componentId ?? null;
+    const targetSchema = pageSchema
+      ? findSchemaById(pageSchema.schemas, targetId ?? '')
+      : null;
     // 目标组件 label：优先从页面 schema 解析，缺省回退为 componentId
-    const targetLabel = pageSchema
-      ? (findSchemaById(pageSchema.schemas, targetId ?? '')?.label ?? targetId)
-      : targetId;
+    const targetLabel = targetSchema?.label ?? targetId;
     const label = targetLabel ?? '未指定组件';
+    const isModalLike = Boolean(
+      targetSchema && ['dialog', 'drawer', 'modal'].includes(targetSchema.type),
+    );
 
     if (methodName === 'setValue') {
       return `把「${label}」设置为 ${getArgsValueSummary(action.args)}`;
@@ -94,6 +98,23 @@ export function getActionSummaryText(
       return attrName
         ? `设置「${label}」的 ${String(attrName)} 属性`
         : `设置「${label}」的属性`;
+    }
+    if (isModalLike) {
+      if (methodName === 'open') {
+        return `打开弹窗「${label}」`;
+      }
+      if (methodName === 'close') {
+        return `关闭弹窗「${label}」`;
+      }
+      if (methodName === 'toggle') {
+        return `切换弹窗「${label}」显隐`;
+      }
+      if (methodName === 'setTitle') {
+        return `设置弹窗「${label}」标题为 ${getArgsValueSummary(action.args)}`;
+      }
+      if (methodName === 'setConfirmLoading') {
+        return `设置弹窗「${label}」加载状态为 ${getArgsValueSummary(action.args)}`;
+      }
     }
     return `调用「${label}」的 ${methodName}`;
   }

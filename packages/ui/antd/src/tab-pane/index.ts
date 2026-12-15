@@ -18,5 +18,7 @@ export default {
   },
   editConstraints: {
     locked: true,
+    preserveDropBox: true,
+    parentWhitelist: ['tabs'],
   },
 } as ComponentConfigModel;

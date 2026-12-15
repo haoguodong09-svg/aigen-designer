@@ -4,7 +4,11 @@ import type { ComponentSchema } from '@aigen-designer/types';
 import { computed, provide, useAttrs } from 'vue';
 
 import { AigenNode } from '@aigen-designer/base-ui';
-import { NODE_ATTRS_KEY, useDesignerContext } from '@aigen-designer/hooks';
+import {
+  NODE_ATTRS_KEY,
+  provideInEditCanvas,
+  useDesignerContext,
+} from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 
 import AigenNodes from './nodes.vue';
@@ -24,6 +28,7 @@ const props = withDefaults(
 const attrs = useAttrs();
 const { pageSchema, props: designerProps } = useDesignerContext();
 
+provideInEditCanvas(true);
 provide(NODE_ATTRS_KEY, attrs);
 // 判断是否为叶子节点（包含具名插槽的节点也非叶子节点，避免遮罩阻塞插槽交互）
 const isLeafNode = computed(

@@ -2,8 +2,12 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { defineComponent, h, renderSlot } from 'vue';
+import { computed, defineComponent, h, renderSlot } from 'vue';
 
+import {
+  resolveCollapseEditItems,
+  useCollapseDesign,
+} from '@aigen-designer/hooks';
 import { ElCollapse } from 'element-plus';
 
 export default defineComponent({
@@ -15,24 +19,45 @@ export default defineComponent({
     },
   },
   setup(props, { slots }) {
-    return () => {
-      const componentSchema = {
-        ...props.componentSchema,
-        title: props.componentSchema?.label ?? '',
-      } as any;
-      const children = componentSchema.children;
-      delete componentSchema.children;
+    const { activeKeys, setActiveKeys } = useCollapseDesign(
+      () => props.componentSchema,
+    );
 
-      return h(ElCollapse, componentSchema, {
-        default: () => [
-          renderSlot(slots, 'edit-node', {}, () =>
-            children.map((subcomponentSchema: ComponentSchema) =>
-              renderSlot(slots, 'node', {
-                componentSchema: subcomponentSchema,
-              }),
-            ),
-          ),
-        ],
+    const collapseProps = computed(() => ({
+      ...props.componentSchema?.props,
+      modelValue: props.componentSchema?.props?.accordion
+        ? activeKeys.value[0]
+        : activeKeys.value,
+      'onUpdate:modelValue': setActiveKeys,
+    }));
+
+    return () => {
+      const children = (props.componentSchema?.children ?? []).filter(
+        (item) => item?.type === 'collapse-item',
+      );
+
+      return h(ElCollapse, collapseProps.value, {
+        default: () => {
+          const rawNodes = slots['edit-node']?.() ?? [];
+          const editItems = resolveCollapseEditItems(
+            rawNodes,
+            (item, schema) => {
+              item.props.name = schema.id;
+              item.props.title = schema.label ?? '折叠面板项';
+            },
+          );
+          if (editItems.length > 0) {
+            return editItems;
+          }
+
+          return children.map((subcomponentSchema: ComponentSchema) =>
+            renderSlot(slots, 'node', {
+              componentSchema: subcomponentSchema,
+              name: subcomponentSchema.id,
+              title: subcomponentSchema.label ?? '折叠面板项',
+            }),
+          );
+        },
       });
     };
   },

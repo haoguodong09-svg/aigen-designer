@@ -7,7 +7,8 @@ import { computed, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue';
 
 import { AigenIcon } from '@aigen-designer/base-ui';
 import { useDesignerContext } from '@aigen-designer/hooks';
-import { deepClone, findSchemaById } from '@aigen-designer/utils';
+import { pluginManager } from '@aigen-designer/manager';
+import { deepClone, findSchemaById, findSchemas } from '@aigen-designer/utils';
 
 import {
   buildCacheKey,
@@ -80,7 +81,38 @@ const argsSectionTitle = computed<{ label: string; step: string }>(() => {
   }
 });
 
-/** 打开：新增模式（默认操作组件，并智能预选当前组件） */
+/**
+ * 当当前选中组件自身不带动作方法（如 button、link）时，优先推荐页面内唯一或首个弹窗作为默认操作目标
+ */
+function resolveSmartInitialTarget(
+  selectedNode: ComponentSchema | null | undefined,
+): ComponentSchema | null {
+  const modalTargets = findSchemas(pageSchema.schemas, (item) =>
+    Boolean(
+      item.id &&
+        pluginManager.component.getConfigByType(item.type)?.editConstraints
+          ?.isModal,
+    ),
+  ) as ComponentSchema[];
+
+  if (selectedNode && selectedNode.id) {
+    const selectedConfig = pluginManager.component.getConfigByType(
+      selectedNode.type,
+    );
+    const hasActions = Boolean(selectedConfig?.config?.action?.length);
+    const isTriggerWidget = ['button', 'link', 'tag'].includes(
+      selectedNode.type,
+    );
+    if ((!hasActions || isTriggerWidget) && modalTargets.length > 0) {
+      return modalTargets[0] ?? null;
+    }
+    return selectedNode;
+  }
+
+  return modalTargets[0] ?? null;
+}
+
+/** 打开：新增模式（默认操作组件，并智能预选目标组件） */
 function handleOpen() {
   visible.value = true;
   isAdd.value = true;
@@ -90,10 +122,10 @@ function handleOpen() {
   state.actionItem.type = 'component';
   state.cacheData = {};
 
-  const selectedNode = designer.state.selectedNode;
-  if (selectedNode && selectedNode.id) {
-    componentSchema.value = selectedNode;
-    state.actionItem.componentId = selectedNode.id;
+  const initialTarget = resolveSmartInitialTarget(designer.state.selectedNode);
+  if (initialTarget && initialTarget.id) {
+    componentSchema.value = initialTarget;
+    state.actionItem.componentId = initialTarget.id;
   }
 }
 

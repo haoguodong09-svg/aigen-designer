@@ -40,6 +40,15 @@ export function removeSchemaById(
   return removed ?? null;
 }
 
+export interface SchemaInsertOptions {
+  validateChild?: (
+    targetParent: ComponentSchema | null,
+    child: ComponentSchema,
+    slotName?: string,
+  ) => boolean;
+  validateSlot?: (target: ComponentSchema, slotName: string) => boolean;
+}
+
 /**
  * 将节点按照指定方位插入到目标节点附近或容器内部
  * @param schemas 根 Schema 列表
@@ -54,6 +63,7 @@ export function insertSchema(
   nodeToInsert: ComponentSchema,
   position: PositionType,
   slotName?: string,
+  options?: SchemaInsertOptions,
 ): boolean {
   if (!targetId || !nodeToInsert) return false;
 
@@ -62,7 +72,20 @@ export function insertSchema(
     const targetNode = findSchemaById(schemas, targetId);
     if (!targetNode) return false;
 
+    if (
+      options?.validateChild &&
+      !options.validateChild(targetNode, nodeToInsert, slotName)
+    ) {
+      return false;
+    }
+
     if (slotName) {
+      if (
+        options?.validateSlot &&
+        !options.validateSlot(targetNode, slotName)
+      ) {
+        return false;
+      }
       if (!targetNode.slots) {
         targetNode.slots = {};
       }
@@ -84,12 +107,31 @@ export function insertSchema(
   const targetInfo = safeFindSchemaInfoById(schemas, targetId);
   if (!targetInfo || targetInfo.index === -1) return false;
 
-  const { index, schema: targetSchema, list } = targetInfo;
+  const { index, parentSchema, schema: targetSchema, list } = targetInfo;
 
   // 禁止在根页面节点 ('root' / 'page') 同级插入兄弟节点，保证单根页面结构不被破坏
   if (
     list === schemas &&
     (targetId === 'root' || targetSchema?.type === 'page')
+  ) {
+    return false;
+  }
+
+  // 解析同级插入后的真实父容器：若 target 位于某组件的具名 slot 内，暂以 parentSchema + slotName 校验
+  const resolvedParent =
+    parentSchema && parentSchema.type ? parentSchema : null;
+  let siblingSlotName: string | undefined;
+  if (resolvedParent?.slots) {
+    for (const [key, slotList] of Object.entries(resolvedParent.slots)) {
+      if (slotList === list) {
+        siblingSlotName = key;
+        break;
+      }
+    }
+  }
+  if (
+    options?.validateChild &&
+    !options.validateChild(resolvedParent, nodeToInsert, siblingSlotName)
   ) {
     return false;
   }
@@ -118,6 +160,7 @@ export function moveSchema(
   targetId: string,
   position: PositionType,
   slotName?: string,
+  options?: SchemaInsertOptions,
 ): boolean {
   if (!sourceId || !targetId || sourceId === targetId) return false;
   if (sourceId === 'root') return false;
@@ -142,6 +185,7 @@ export function moveSchema(
     removedNode,
     position,
     slotName,
+    options,
   );
   if (!success) {
     // 插入失败时精准还原回原父容器的原索引位置，避免污染根数组

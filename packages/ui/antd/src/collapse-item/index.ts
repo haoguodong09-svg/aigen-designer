@@ -50,5 +50,10 @@ export default {
     type: 'collapse-item',
     children: [],
   },
+  editConstraints: {
+    immovable: true,
+    preserveDropBox: true,
+    parentWhitelist: ['collapse'],
+  },
   icon: 'icon--aigen--layout-tabs',
 } as ComponentConfigModel;

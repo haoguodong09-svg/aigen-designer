@@ -19,4 +19,9 @@ export default {
     type: 'col',
     children: [],
   },
+  editConstraints: {
+    locked: true,
+    preserveDropBox: true,
+    parentWhitelist: ['row'],
+  },
 } as ComponentConfigModel;

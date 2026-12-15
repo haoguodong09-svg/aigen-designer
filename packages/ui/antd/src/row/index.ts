@@ -118,6 +118,7 @@ export default {
   },
   editConstraints: {
     childImmovable: true,
+    childWhitelist: ['col'],
   },
   groupName: '布局',
   icon: 'icon--aigen--width-normal-outline',

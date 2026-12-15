@@ -21,6 +21,7 @@ import { debounce, isPointerOutsideElement } from '@aigen-designer/utils';
 import { useElementSize, useResizeObserver, watchOnce } from '@vueuse/core';
 
 import CanvasBreadcrumb from './CanvasBreadcrumb.vue';
+import CanvasModalDock from './CanvasModalDock.vue';
 import Toolbar from './toolbar.vue';
 
 const { pageSchema, props } = useDesignerContext();
@@ -332,8 +333,13 @@ function computedScale() {
       </div>
     </div>
 
-    <!-- 画布底部常驻全路径面包屑（对标 TinyEngine） -->
-    <CanvasBreadcrumb />
+    <!-- 画布底部企业级状态栏：左侧全路径面包屑 + 右侧极简弹窗切换组 -->
+    <div class="aigen-canvas-footer-bar">
+      <div class="aigen-canvas-footer-bar__left">
+        <CanvasBreadcrumb />
+      </div>
+      <CanvasModalDock />
+    </div>
 
     <!-- 画布宽高计算盒子 start -->
     <div

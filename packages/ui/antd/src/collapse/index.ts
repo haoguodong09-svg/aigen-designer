@@ -16,6 +16,9 @@ export default {
         group: '基础信息',
         label: '面板项管理',
         layout: 'vertical',
+        props: {
+          itemType: 'collapse-item',
+        },
         type: 'AigenTabPaneEditor',
       },
       {
@@ -90,6 +93,10 @@ export default {
         type: 'collapse-item',
       },
     ],
+  },
+  editConstraints: {
+    childImmovable: true,
+    childWhitelist: ['collapse-item'],
   },
   groupName: '布局',
   icon: 'icon--aigen--layout-tabs',

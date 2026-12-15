@@ -115,6 +115,7 @@ export default {
   },
   editConstraints: {
     childImmovable: true,
+    childWhitelist: ['tab-pane'],
   },
   groupName: '布局',
   icon: 'icon--aigen--layout-tabs',

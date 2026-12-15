@@ -6,6 +6,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { AigenIcon } from '@aigen-designer/base-ui';
 import {
   useCanvasDrag,
+  useCanvasModalContext,
   useDesignerContext,
   useLinkMode,
   usePageManager,
@@ -20,6 +21,8 @@ const pageManager = usePageManager();
 const designer = useDesignerContext();
 const linkMode = useLinkMode();
 const canvasDrag = useCanvasDrag();
+const canvasModal = useCanvasModalContext();
+const domRevision = ref(0);
 const designerProps = designer.props;
 const pageSchema = designer.pageSchema;
 const selectorRef = ref<HTMLDivElement | null>(null);
@@ -90,6 +93,19 @@ const getComponentElement = (node: ComponentSchema) => {
     return null;
   }
 
+  // 对标 TinyEngine rootSelector：模态框收起时隐藏选框，展开时紧贴内部卡片本体
+  if (componentConfig?.editConstraints?.isModal) {
+    if (canvasModal && !canvasModal.isModalOpen(id)) {
+      return null;
+    }
+    const modalCard = aigenEditRange?.querySelector(
+      `[data-aigen-id="${id}"] [data-aigen-modal-card]`,
+    ) as HTMLElement | null;
+    if (modalCard) {
+      return modalCard;
+    }
+  }
+
   if (componentConfig?.defaultSchema.input && node?.noFormItem !== true) {
     return pageManager.findInstance(`${id}_formItem`)?.vnode.el as HTMLElement;
   }
@@ -116,6 +132,7 @@ const getComponentElement = (node: ComponentSchema) => {
  * 获取选中组件DOM元素
  */
 const getSelectComponentElement = computed<HTMLElement | null>(() => {
+  void domRevision.value;
   if (!designer.state.selectedNode) return null;
   return getComponentElement(designer.state.selectedNode);
 });
@@ -124,6 +141,7 @@ const getSelectComponentElement = computed<HTMLElement | null>(() => {
  * 获取悬停组件DOM元素
  */
 const getHoverComponentElement = computed<HTMLElement | null>(() => {
+  void domRevision.value;
   if (!designer.state.hoverNode) return null;
   if (designer.state.hoverNode.id === pageSchema.schemas[0].id) return null;
   return getComponentElement(designer.state.hoverNode);
@@ -493,13 +511,37 @@ function handleInit(aigenEditRangeRef: HTMLDivElement | null) {
   useResizeObserver(getHoverComponentElement, setHoverStyle);
 }
 
-// 选中节点变化或拖拽释放时，立即精准重算选框位置
+// 选中节点变化、模态框展开/收起或拖拽释放时，立即精准重算选框位置
 watch(
-  () => [designer.state.selectedNode?.id, canvasDrag.dragState.isDragging],
+  () => [
+    designer.state.selectedNode?.id,
+    designer.state.selectedNode?.id
+      ? canvasModal?.isModalOpen(designer.state.selectedNode.id)
+      : false,
+    canvasDrag.dragState.isDragging,
+  ],
   () => {
-    nextTick(setSeletorStyle);
+    nextTick(() => {
+      domRevision.value++;
+      nextTick(setSeletorStyle);
+    });
   },
 );
+
+const isSelectedModal = computed(() =>
+  Boolean(
+    designer.state.selectedNode?.type &&
+      pluginManager.component.getConfigByType(designer.state.selectedNode.type)
+        ?.editConstraints?.isModal,
+  ),
+);
+
+function handleHideModal() {
+  const id = designer.state.selectedNode?.id;
+  if (!id) return;
+  canvasModal?.closeModal(id);
+  designer.setSelectedNode(pageSchema.schemas[0]);
+}
 
 onUnmounted(() => {
   // 统一清理观察者与事件监听，避免监听器泄漏
@@ -546,7 +588,15 @@ defineExpose({
       <!-- 操作按钮 start  -->
       <div v-if="isRemovableAndDraggable" class="flex items-center">
         <div
-          v-if="hasParentNode"
+          v-if="isSelectedModal && canvasModal"
+          title="在画布中收起弹窗（可在大纲树重新展开）"
+          class="aigen-widget-action-item pointer-events-auto"
+          @click.stop="handleHideModal"
+        >
+          <AigenIcon name="icon--aigen--visibility-off-outline-rounded" />
+        </div>
+        <div
+          v-if="hasParentNode && !isSelectedModal"
           title="选择父节点 (Esc / Alt+↑)"
           class="aigen-widget-action-item pointer-events-auto"
           @click="handleSelectParentNode"
@@ -610,7 +660,7 @@ defineExpose({
       <span>
         {{
           canvasDrag.lineState.forbidden
-            ? '不可放入自身或子节点内'
+            ? canvasDrag.lineState.forbiddenReason || '不可放入自身或子节点内'
             : canvasDrag.lineState.slotName
               ? `放入「${canvasDrag.lineState.componentName || '容器'} · ${canvasDrag.lineState.slotName}」内`
               : `放入「${canvasDrag.lineState.componentName || '容器'}」内`
