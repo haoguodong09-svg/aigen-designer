@@ -8,7 +8,15 @@ import type {
 
 import type { MethodOption, SmartPreset } from './quickLinkHelper';
 
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  watch,
+} from 'vue';
 
 import { AigenIcon, useBindModel } from '@aigen-designer/base-ui';
 import { useDesignerContext, useLinkMode } from '@aigen-designer/hooks';
@@ -28,6 +36,7 @@ import {
   isModalTarget,
   resolveDefaultTriggerEvent,
   resolveQuickLinkDefaultMode,
+  resolveSourceOptions,
   resolveTargetMethodOptions,
   resolveTriggerEventOptions,
 } from './quickLinkHelper';
@@ -48,14 +57,58 @@ const InputComponent = pluginManager.component.get('input');
 const { bindModel: selectBindModel } = useBindModel('select');
 const { bindModel: inputBindModel } = useBindModel('input');
 
-/** 动作配置抽屉（pluginManager 注册的异步组件） */
-const AigenActionDrawer = pluginManager.component.get('aigenActionDrawer');
-interface AigenActionDrawerExpose {
-  handleOpen: () => void;
+/** 动作配置抽屉（pluginManager 注册的异步组件，按需挂载 + 待打开队列防骨架竞态） */
+interface AigenActionDrawerOpenOptions {
+  componentId?: string;
+  methodName?: string;
 }
+interface AigenActionDrawerExpose {
+  handleOpen: (options?: AigenActionDrawerOpenOptions) => void;
+}
+const ActionDrawerComp = shallowRef<any>(
+  pluginManager.component.getResolved?.('aigenActionDrawer') ??
+    pluginManager.component.get('aigenActionDrawer'),
+);
 const drawerRef = ref<AigenActionDrawerExpose | null>(null);
+const drawerMounted = ref(false);
+const pendingDrawerOpen = ref<AigenActionDrawerOpenOptions | null>(null);
 const pendingSource = ref<ComponentSchema | null>(null);
 const pendingEvent = ref<string>('click');
+
+function preloadActionDrawer() {
+  if (!ActionDrawerComp.value) {
+    ActionDrawerComp.value =
+      pluginManager.component.getResolved?.('aigenActionDrawer') ??
+      pluginManager.component.get('aigenActionDrawer');
+  }
+  const preloadPromise = pluginManager.component.preload?.('aigenActionDrawer');
+  if (preloadPromise && typeof preloadPromise.then === 'function') {
+    void preloadPromise.then((resolved) => {
+      if (resolved && !drawerMounted.value) {
+        ActionDrawerComp.value = resolved;
+      }
+    });
+  }
+}
+
+function flushPendingDrawerOpen(): boolean {
+  const task = pendingDrawerOpen.value;
+  const instance = drawerRef.value;
+  if (!task || !instance || typeof instance.handleOpen !== 'function') {
+    return false;
+  }
+  pendingDrawerOpen.value = null;
+  instance.handleOpen(task);
+  return true;
+}
+
+watch(
+  drawerRef,
+  () => {
+    flushPendingDrawerOpen();
+  },
+  { flush: 'post' },
+);
 
 /** 源+目标都选齐后显示气泡 */
 const visible = computed(() =>
@@ -104,30 +157,8 @@ watch(
   { immediate: true },
 );
 
-/** 源组件的可选项列表（如 select、radio、switch） */
-const sourceOptions = computed(() => {
-  const source = sourceSchema.value;
-  if (!source) return [];
-  const options = source.componentProps?.options;
-  if (Array.isArray(options)) {
-    return options.map((opt) => {
-      if (typeof opt === 'string' || typeof opt === 'number') {
-        return { label: String(opt), value: opt };
-      }
-      return {
-        label: String(opt.label ?? opt.value),
-        value: opt.value ?? opt.label,
-      };
-    });
-  }
-  if (source.type === 'switch' || source.type === 'checkbox') {
-    return [
-      { label: '开启 / 选中 (true)', value: true },
-      { label: '关闭 / 未选 (false)', value: false },
-    ];
-  }
-  return [];
-});
+/** 源组件的可选项列表（如 select、radio、checkbox、switch） */
+const sourceOptions = computed(() => resolveSourceOptions(sourceSchema.value));
 
 /** 目标组件暴露的方法列表 */
 const targetMethods = computed<MethodOption[]>(() => {
@@ -173,7 +204,42 @@ const smartPresets = computed<SmartPreset[]>(() => {
     });
   }
 
-  // 2. Switch / Checkbox
+  // 2. Checkbox（带选项的多选框） / Select / Radio
+  const hasExplicitOptions = Array.isArray(
+    source.props?.options ?? source.componentProps?.options,
+  );
+  if (
+    (['radio', 'select'].includes(source.type) ||
+      (source.type === 'checkbox' && hasExplicitOptions)) &&
+    sourceOptions.value.length > 0
+  ) {
+    const optionOperator: RuleOperator =
+      source.type === 'checkbox' ? 'contains' : '==';
+    const topOptions = sourceOptions.value.slice(0, 2);
+    for (const opt of topOptions) {
+      presets.push(
+        {
+          behavior: 'SHOW',
+          conditionValue: opt.value,
+          icon: 'icon--behavior--eye',
+          label: `选「${opt.label}」时显示`,
+          operator: optionOperator,
+          type: 'rule',
+        },
+        {
+          behavior: 'REQUIRED',
+          conditionValue: opt.value,
+          icon: 'icon--behavior--warning-circle',
+          label: `选「${opt.label}」时必填`,
+          operator: optionOperator,
+          type: 'rule',
+        },
+      );
+    }
+    return presets;
+  }
+
+  // 3. Switch / 布尔型 Checkbox
   if (source.type === 'switch' || source.type === 'checkbox') {
     presets.push(
       {
@@ -209,35 +275,6 @@ const smartPresets = computed<SmartPreset[]>(() => {
         type: 'rule',
       },
     );
-    return presets;
-  }
-
-  // 3. Select / Radio
-  if (
-    ['radio', 'select'].includes(source.type) &&
-    sourceOptions.value.length > 0
-  ) {
-    const topOptions = sourceOptions.value.slice(0, 2);
-    for (const opt of topOptions) {
-      presets.push(
-        {
-          behavior: 'SHOW',
-          conditionValue: opt.value,
-          icon: 'icon--behavior--eye',
-          label: `选「${opt.label}」时显示`,
-          operator: '==',
-          type: 'rule',
-        },
-        {
-          behavior: 'REQUIRED',
-          conditionValue: opt.value,
-          icon: 'icon--behavior--warning-circle',
-          label: `选「${opt.label}」时必填`,
-          operator: '==',
-          type: 'rule',
-        },
-      );
-    }
     return presets;
   }
 
@@ -297,6 +334,7 @@ const OPERATORS: Array<{ label: string; value: RuleOperator }> = [
   { label: '始终 (无条件)', value: 'always' },
   { label: '等于 (==)', value: '==' },
   { label: '不等于 (!=)', value: '!=' },
+  { label: '包含 (contains)', value: 'contains' },
   { label: '不为空', value: 'notEmpty' },
   { label: '为空', value: 'empty' },
 ];
@@ -432,6 +470,7 @@ watch(
   () => [visible.value, linkMode.target.value?.id],
   () => {
     if (visible.value) {
+      preloadActionDrawer();
       nextTick(updatePosition);
     }
   },
@@ -562,9 +601,28 @@ function handleGoToBehaviorPanel() {
 function handleOpenDrawer() {
   const source = sourceSchema.value;
   if (!source) return;
+  const openOptions: AigenActionDrawerOpenOptions = {
+    componentId: targetSchema.value?.id,
+    methodName: selectedMethod.value || undefined,
+  };
   pendingSource.value = source;
   pendingEvent.value = selectedEvent.value || defaultTriggerEvent.value;
-  drawerRef.value?.handleOpen();
+  preloadActionDrawer();
+
+  if (
+    drawerMounted.value &&
+    typeof drawerRef.value?.handleOpen === 'function'
+  ) {
+    pendingDrawerOpen.value = null;
+    drawerRef.value.handleOpen(openOptions);
+  } else {
+    pendingDrawerOpen.value = openOptions;
+    drawerMounted.value = true;
+    nextTick(() => {
+      flushPendingDrawerOpen();
+    });
+  }
+
   linkMode.exit();
 }
 
@@ -582,6 +640,7 @@ function handleDrawerAdd(action: ActionsModel) {
 
 function handleCancel() {
   pendingSource.value = null;
+  pendingDrawerOpen.value = null;
   linkMode.exit();
 }
 </script>
@@ -897,16 +956,16 @@ function handleCancel() {
           取消 (Esc)
         </button>
       </div>
-
-      <!-- 独立动作抽屉 -->
-      <component
-        :is="AigenActionDrawer"
-        v-if="AigenActionDrawer"
-        ref="drawerRef"
-        @add="handleDrawerAdd"
-      />
     </div>
   </Teleport>
+
+  <!-- 独立动作抽屉（置于 v-if="visible" 之外，避免 linkMode.exit() 卸载抽屉） -->
+  <component
+    :is="ActionDrawerComp"
+    v-if="drawerMounted && ActionDrawerComp"
+    ref="drawerRef"
+    @add="handleDrawerAdd"
+  />
 </template>
 
 <style scoped>

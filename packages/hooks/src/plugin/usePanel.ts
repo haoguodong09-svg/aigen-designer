@@ -22,9 +22,11 @@ export function usePanel() {
   const hiddenActivityBars = ref<string[]>([]); // 隐藏的活动栏配置列表
   const hiddenRightSidebars = ref<string[]>([]); // 隐藏的右侧边栏配置列表
   const activeRightSidebarId = ref<string>('attribute_view'); // 当前激活的右侧边栏 ID
+  const rightSidebarActivateNonce = ref<number>(0); // 每次激活递增，确保面板收起后跳转同一 ID 仍能重新展开
 
   function setActiveRightSidebar(id: string): void {
     activeRightSidebarId.value = id;
+    rightSidebarActivateNonce.value += 1;
   }
 
   // 获取未隐藏的活动栏
@@ -176,6 +178,7 @@ export function usePanel() {
     hideRightSidebar,
     registerActivitybar,
     registerRightSidebar,
+    rightSidebarActivateNonce,
     rightSidebars,
     setActiveRightSidebar,
     showActivitybar,

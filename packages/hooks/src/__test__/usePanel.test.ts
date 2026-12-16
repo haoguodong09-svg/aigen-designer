@@ -66,4 +66,20 @@ describe('usePanel', () => {
     panel.showActivitybar('a1');
     expect(panel.activityBars.value).toHaveLength(2);
   });
+
+  it('setActiveRightSidebar 更新 activeRightSidebarId 并在同 ID 重复调用时递增 rightSidebarActivateNonce', () => {
+    const panel = usePanel();
+
+    expect(panel.activeRightSidebarId.value).toBe('attribute_view');
+    expect(panel.rightSidebarActivateNonce.value).toBe(0);
+
+    panel.setActiveRightSidebar('event_view');
+    expect(panel.activeRightSidebarId.value).toBe('event_view');
+    expect(panel.rightSidebarActivateNonce.value).toBe(1);
+
+    // 重复跳转到同一 ID，nonce 仍递增以触发收起面板重新展开
+    panel.setActiveRightSidebar('event_view');
+    expect(panel.activeRightSidebarId.value).toBe('event_view');
+    expect(panel.rightSidebarActivateNonce.value).toBe(2);
+  });
 });

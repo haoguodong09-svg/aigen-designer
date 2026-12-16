@@ -3,7 +3,16 @@ import type { ActionsModel, ComponentSchema } from '@aigen-designer/types';
 
 import type { BoundEventEntry } from '../eventHelpers';
 
-import { computed, onBeforeUnmount, ref, toRaw, watch } from 'vue';
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  toRaw,
+  watch,
+} from 'vue';
 import { VueDraggable } from 'vue-draggable-plus';
 
 import {
@@ -38,9 +47,62 @@ const designer = useDesignerContext();
 const pageManager = usePageManager();
 const revoke = designer.revoke;
 const componentConfigs = pluginManager.component.getComponentConfigs();
-const AigenActionDrawer = pluginManager.component.get('aigenActionDrawer');
+type PendingDrawerTask =
+  | { action: ActionsModel; mode: 'edit' }
+  | { mode: 'add' };
+
+const ActionDrawerComp = shallowRef<any>(
+  pluginManager.component.getResolved?.('aigenActionDrawer') ??
+    pluginManager.component.get('aigenActionDrawer'),
+);
 
 const actionDrawerRef = ref<any>(null);
+const drawerMounted = ref(false);
+const pendingDrawerTask = ref<null | PendingDrawerTask>(null);
+
+function preloadActionDrawer() {
+  if (!ActionDrawerComp.value) {
+    ActionDrawerComp.value =
+      pluginManager.component.getResolved?.('aigenActionDrawer') ??
+      pluginManager.component.get('aigenActionDrawer');
+  }
+  const preloadPromise = pluginManager.component.preload?.('aigenActionDrawer');
+  if (preloadPromise && typeof preloadPromise.then === 'function') {
+    void preloadPromise.then((resolved) => {
+      if (resolved && !drawerMounted.value) {
+        ActionDrawerComp.value = resolved;
+      }
+    });
+  }
+}
+
+function flushPendingDrawerTask(): boolean {
+  const task = pendingDrawerTask.value;
+  const instance = actionDrawerRef.value;
+  if (!task || !instance) return false;
+  if (task.mode === 'add') {
+    if (typeof instance.handleOpen !== 'function') return false;
+    pendingDrawerTask.value = null;
+    instance.handleOpen();
+    return true;
+  }
+  if (typeof instance.handleOpenEdit !== 'function') return false;
+  pendingDrawerTask.value = null;
+  instance.handleOpenEdit(task.action);
+  return true;
+}
+
+watch(
+  actionDrawerRef,
+  () => {
+    flushPendingDrawerTask();
+  },
+  { flush: 'post' },
+);
+
+onMounted(() => {
+  preloadActionDrawer();
+});
 const pickerOpen = ref(false);
 const pickerSearch = ref('');
 const showLifecycleInPicker = ref(false);
@@ -202,7 +264,20 @@ function handlePickEvent(eventType: string) {
 function openAddAction(eventType: string) {
   activeEventType = eventType;
   editingActionIndex = -1;
-  actionDrawerRef.value?.handleOpen?.();
+  preloadActionDrawer();
+  if (
+    drawerMounted.value &&
+    typeof actionDrawerRef.value?.handleOpen === 'function'
+  ) {
+    pendingDrawerTask.value = null;
+    actionDrawerRef.value.handleOpen();
+    return;
+  }
+  pendingDrawerTask.value = { mode: 'add' };
+  drawerMounted.value = true;
+  nextTick(() => {
+    flushPendingDrawerTask();
+  });
 }
 
 function openEditAction(
@@ -212,7 +287,20 @@ function openEditAction(
 ) {
   activeEventType = eventType;
   editingActionIndex = index;
-  actionDrawerRef.value?.handleOpenEdit?.(action);
+  preloadActionDrawer();
+  if (
+    drawerMounted.value &&
+    typeof actionDrawerRef.value?.handleOpenEdit === 'function'
+  ) {
+    pendingDrawerTask.value = null;
+    actionDrawerRef.value.handleOpenEdit(action);
+    return;
+  }
+  pendingDrawerTask.value = { action, mode: 'edit' };
+  drawerMounted.value = true;
+  nextTick(() => {
+    flushPendingDrawerTask();
+  });
 }
 
 function handleDrawerAdd(action: ActionsModel) {
@@ -698,8 +786,8 @@ onBeforeUnmount(() => {
     </div>
 
     <component
-      :is="AigenActionDrawer"
-      v-if="AigenActionDrawer"
+      :is="ActionDrawerComp"
+      v-if="drawerMounted && ActionDrawerComp"
       ref="actionDrawerRef"
       @add="handleDrawerAdd"
       @edit="handleDrawerEdit"

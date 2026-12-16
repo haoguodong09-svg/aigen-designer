@@ -328,5 +328,201 @@ describe('Phase 2: 响应式规则引擎与双轨兼容解析测试', () => {
       await nextTick();
       expect(pageManager.pageFormData.total).toBe(150);
     });
+
+    it('条件 SHOW / ENABLE / EDIT 规则在条件未命中时施加反向默认状态，多条同目标 SHOW 规则命中优先覆盖未命中', async () => {
+      const pageManager = createPageManager();
+      pageManager.setPageSchema({
+        reactiveRules: [
+          {
+            condition: {
+              items: [{ field: 'select_1', operator: '==', value: '选项1' }],
+              logic: 'AND',
+            },
+            effects: { hidden: false },
+            elseEffects: { hidden: true },
+            id: 'rule_show_opt1',
+            targetField: 'input_1',
+          },
+          {
+            condition: {
+              items: [{ field: 'select_1', operator: '==', value: '选项2' }],
+              logic: 'AND',
+            },
+            effects: { hidden: false },
+            elseEffects: { hidden: true },
+            id: 'rule_show_opt2',
+            targetField: 'input_1',
+          },
+          {
+            // 存量未写 elseEffects 的单效应 ENABLE 规则也应自动推断默认禁用
+            condition: {
+              items: [{ field: 'sw_1', operator: '==', value: true }],
+              logic: 'AND',
+            },
+            effects: { disabled: false },
+            id: 'rule_enable_legacy',
+            targetField: 'input_2',
+          },
+        ],
+        schemas: [],
+      });
+
+      // 1. 初始均未命中：input_1 应默认隐藏，input_2 应默认禁用
+      expect(pageManager.reactiveStateMap['default:input_1']?.hidden).toBe(
+        true,
+      );
+      expect(pageManager.reactiveStateMap['default:input_2']?.disabled).toBe(
+        true,
+      );
+
+      // 2. 选择「选项1」：规则 1 命中（Pass 2 覆盖规则 2 的 elseEffects），input_1 立即显示
+      pageManager.pageFormData.select_1 = '选项1';
+      await nextTick();
+      expect(pageManager.reactiveStateMap['default:input_1']?.hidden).toBe(
+        false,
+      );
+
+      // 3. 选择「选项3」：两条 SHOW 规则均未命中，input_1 恢复隐藏
+      pageManager.pageFormData.select_1 = '选项3';
+      await nextTick();
+      expect(pageManager.reactiveStateMap['default:input_1']?.hidden).toBe(
+        true,
+      );
+
+      // 4. 开启开关：input_2 恢复可用；关闭开关：重新禁用
+      pageManager.pageFormData.sw_1 = true;
+      await nextTick();
+      expect(pageManager.reactiveStateMap['default:input_2']?.disabled).toBe(
+        false,
+      );
+      pageManager.pageFormData.sw_1 = false;
+      await nextTick();
+      expect(pageManager.reactiveStateMap['default:input_2']?.disabled).toBe(
+        true,
+      );
+    });
+
+    it('动态增删或停用 reactiveRules 时自动重算并清理残留派生状态', async () => {
+      const pageManager = createPageManager();
+      pageManager.setPageSchema({
+        reactiveRules: [],
+        schemas: [],
+      });
+
+      expect(pageManager.reactiveStateMap['default:input_1']).toBeUndefined();
+
+      // 动态新增一条条件 SHOW 规则，无需修改表单数据即应自动求值
+      pageManager.pageSchema.reactiveRules = [
+        {
+          condition: {
+            items: [{ field: 'select_1', operator: '==', value: 'A' }],
+            logic: 'AND',
+          },
+          effects: { hidden: false },
+          elseEffects: { hidden: true },
+          enabled: true,
+          id: 'rule_dynamic',
+          targetField: 'input_1',
+        },
+      ];
+      await nextTick();
+      expect(pageManager.reactiveStateMap['default:input_1']?.hidden).toBe(
+        true,
+      );
+
+      // 停用规则后残留状态必须清除
+      pageManager.pageSchema.reactiveRules[0].enabled = false;
+      await nextTick();
+      expect(pageManager.reactiveStateMap['default:input_1']).toBeUndefined();
+    });
+
+    it('退出试运行 setInteractiveMode(false) 清空临时交互表单数据', async () => {
+      const pageManager = createPageManager();
+      pageManager.setDesignMode(true);
+      pageManager.setInteractiveMode(true);
+      pageManager.pageFormData.select_1 = '选项1';
+
+      pageManager.setInteractiveMode(false);
+      expect(pageManager.pageFormData.select_1).toBeUndefined();
+    });
+
+    it('具名表单、多表单与页面级字段共存时，SET_VALUE 与条件求值精准读写各自所属容器', async () => {
+      const pageManager = createPageManager();
+      const orderForm = pageManager.setFormData({ amount: 0 }, 'orderForm');
+      const userForm = pageManager.setFormData({ vip: false }, 'userForm');
+
+      pageManager.setPageSchema({
+        reactiveRules: [
+          {
+            condition: {
+              items: [{ field: 'vip', operator: '==', value: true }],
+              logic: 'AND',
+            },
+            effects: { computedValue: 99 },
+            id: 'rule_named_form_set',
+            targetField: 'amount_input',
+          },
+          {
+            condition: {
+              items: [{ field: 'vip', operator: '==', value: true }],
+              logic: 'AND',
+            },
+            effects: { computedValue: 'VIP用户' },
+            id: 'rule_page_level_set',
+            targetField: 'note_input',
+          },
+        ],
+        schemas: [
+          {
+            children: [
+              {
+                children: [
+                  {
+                    field: 'amount',
+                    id: 'amount_input',
+                    input: true,
+                    type: 'number',
+                  },
+                ],
+                id: 'form_order',
+                props: { name: 'orderForm' },
+                type: 'form',
+              },
+              {
+                children: [
+                  {
+                    field: 'vip',
+                    id: 'vip_switch',
+                    input: true,
+                    type: 'switch',
+                  },
+                ],
+                id: 'form_user',
+                props: { name: 'userForm' },
+                type: 'form',
+              },
+              {
+                field: 'note',
+                id: 'note_input',
+                input: true,
+                type: 'input',
+              },
+            ],
+            id: 'root',
+            type: 'page',
+          },
+        ],
+      });
+
+      userForm.vip = true;
+      await nextTick();
+
+      // 位于 orderForm 内的字段写入 orderForm，而不是 pageFormData
+      expect(orderForm.amount).toBe(99);
+      expect(pageManager.pageFormData.amount).toBeUndefined();
+      // 位于表单外的页面级字段写入 pageFormData，而不是 orderForm/userForm
+      expect(pageManager.pageFormData.note).toBe('VIP用户');
+      expect((orderForm as Record<string, unknown>).note).toBeUndefined();
+    });
   });
 });

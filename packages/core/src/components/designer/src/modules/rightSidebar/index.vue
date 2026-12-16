@@ -63,10 +63,15 @@ function handleToggleAllExpanded() {
   styleAllExpanded.value = !styleAllExpanded.value;
 }
 
-// 同步外部激活的右侧边栏 ID（如从画布气泡或角标跳转）
+// 同步外部激活的右侧边栏 ID（如从画布气泡或角标跳转）；
+// 联合监听 rightSidebarActivateNonce，确保面板收起后重复跳转到同一 ID 也能重新展开
 watch(
-  () => pluginManager.panel.activeRightSidebarId?.value,
-  (id) => {
+  () =>
+    [
+      pluginManager.panel.activeRightSidebarId?.value,
+      pluginManager.panel.rightSidebarActivateNonce?.value,
+    ] as const,
+  ([id]) => {
     if (!id) return;
     const index = rightSidebars.value.findIndex((item) => item.id === id);
     if (index !== -1) {

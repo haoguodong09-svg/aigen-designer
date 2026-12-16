@@ -83,7 +83,22 @@ describe('ruleHelper in utils', () => {
     expect(rule).not.toBeNull();
     expect(rule?.id).toBe('rule_1');
     expect(rule?.targetField).toBe('input1');
+    expect(rule?.effects).toEqual({ hidden: false });
+    expect(rule?.elseEffects).toEqual({ hidden: true });
     expect(inferRuleBehavior(rule as ReactiveRule)).toBe('SHOW');
+
+    // 条件 ENABLE / EDIT 自动生成反向默认效应；无条件 always 不生成 elseEffects
+    draft.behavior = 'ENABLE';
+    expect(buildReactiveRule(draft, 'rule_2')?.elseEffects).toEqual({
+      disabled: true,
+    });
+    draft.behavior = 'EDIT';
+    expect(buildReactiveRule(draft, 'rule_3')?.elseEffects).toEqual({
+      readonly: true,
+    });
+    draft.operator = 'always';
+    draft.behavior = 'SHOW';
+    expect(buildReactiveRule(draft, 'rule_4')?.elseEffects).toBeUndefined();
   });
 
   it('findRelatedReactiveRules matches target and source', () => {

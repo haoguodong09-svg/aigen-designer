@@ -127,6 +127,7 @@ defineExpose({
   clearValidate,
   form,
   getData,
+  reset: resetData,
   resetData,
   setData,
   validate,

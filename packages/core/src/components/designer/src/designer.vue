@@ -66,7 +66,7 @@ const previewMounted = ref(false);
 const pendingOpenPreview = ref(false);
 
 watch(previewRef, (instance) => {
-  if (instance && pendingOpenPreview.value) {
+  if (typeof instance?.handleOpen === 'function' && pendingOpenPreview.value) {
     pendingOpenPreview.value = false;
     instance.handleOpen();
   }
@@ -320,7 +320,7 @@ function handleImported(data: PageSchema) {
  */
 function handlePreview() {
   previewMounted.value = true;
-  if (previewRef.value) {
+  if (typeof previewRef.value?.handleOpen === 'function') {
     previewRef.value.handleOpen();
   } else {
     pendingOpenPreview.value = true;

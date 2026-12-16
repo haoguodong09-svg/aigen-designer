@@ -297,7 +297,7 @@ function getSchemaForLinkPick(aigenId: string) {
 }
 
 function setHoverNode(event: Event) {
-  if (linkMode.isActive.value) return;
+  if (interactiveMode.value || linkMode.isActive.value) return;
   const schema = getNodeSchema(event.target as HTMLElement | null);
   event.stopPropagation();
   designer.setHoverNode(schema);

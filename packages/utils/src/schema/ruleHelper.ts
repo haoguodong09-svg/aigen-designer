@@ -249,6 +249,27 @@ export function buildRuleCondition(
   return { logic: 'AND', items: [item] };
 }
 
+/** 根据行为构造条件未命中时的反向默认效应（仅正向解除类条件规则需要） */
+export function buildRuleElseEffects(
+  draft: RuleDraft,
+): ReactiveRule['elseEffects'] | undefined {
+  if (draft.operator === 'always' || !draft.sourceField) return undefined;
+  switch (draft.behavior) {
+    case 'EDIT': {
+      return { readonly: true };
+    }
+    case 'ENABLE': {
+      return { disabled: true };
+    }
+    case 'SHOW': {
+      return { hidden: true };
+    }
+    default: {
+      return undefined;
+    }
+  }
+}
+
 /** 根据草稿构造 ReactiveRule */
 export function buildReactiveRule(
   draft: RuleDraft,
@@ -257,10 +278,12 @@ export function buildReactiveRule(
   const effects = buildRuleEffects(draft);
   if (!effects) return null;
   const condition = buildRuleCondition(draft);
+  const elseEffects = condition ? buildRuleElseEffects(draft) : undefined;
   return {
     condition,
     description: getBehaviorLabel(draft.behavior),
     effects,
+    ...(elseEffects ? { elseEffects } : {}),
     enabled: true,
     id: editingId || getUUID(),
     targetField: draft.targetId,

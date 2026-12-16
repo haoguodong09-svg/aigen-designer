@@ -33,7 +33,10 @@ const previewJsonMounted = ref(false);
 const pendingOpenPreviewJson = ref(false);
 
 watch(previewJson, (instance) => {
-  if (instance && pendingOpenPreviewJson.value) {
+  if (
+    typeof instance?.handleOpen === 'function' &&
+    pendingOpenPreviewJson.value
+  ) {
     pendingOpenPreviewJson.value = false;
     instance.handleOpen();
   }
@@ -234,7 +237,7 @@ function handleRedo() {
 // 预览数据（按需挂载 JSON 弹窗，避免首屏触发 MonacoEditor 与 Modal）
 function handlePreviewJSON() {
   previewJsonMounted.value = true;
-  if (previewJson.value) {
+  if (typeof previewJson.value?.handleOpen === 'function') {
     previewJson.value.handleOpen();
   } else {
     pendingOpenPreviewJson.value = true;

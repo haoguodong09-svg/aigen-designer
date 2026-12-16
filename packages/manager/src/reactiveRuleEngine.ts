@@ -42,10 +42,13 @@ export function createReactiveEngine(
   const reactiveStateMap = reactive<Record<string, ComponentDerivedState>>({});
   const scope = effectScope();
 
-  // 记录每个规则上一次是否命中及其生效的属性集合，用于条件反转时准确复位。
+  // 记录规则曾写入过的派生属性键集合，用于精确复位（不误删命令式 setAttr 写入的其他属性）
+  let managedStateKeys = new Map<string, Set<keyof ComponentDerivedState>>();
+
+  // 记录当前激活的 computedValue 规则及其原始值：
   // assignedOriginal：常量 computedValue 首次写入前捕获的目标字段原值，
-  // 条件失效时用于「撤销赋值、物归原主」。
-  const activeRuleEffectsMap = new Map<
+  // 条件失效/规则停用或删除时用于「撤销赋值、物归原主」。
+  const activeComputedMap = new Map<
     string,
     {
       assignedOriginal?: {
@@ -53,16 +56,52 @@ export function createReactiveEngine(
         targetField: string;
         value: unknown;
       };
-      keys: (keyof ComponentDerivedState)[];
-      targetKeys: string[];
+      rule: ReactiveRule;
+      scopeName: string;
     }
   >();
 
   let isEvaluating = false;
   let hasPendingEvaluation = false;
 
+  const DERIVED_EFFECT_KEYS: (keyof ComponentDerivedState)[] = [
+    'hidden',
+    'disabled',
+    'readonly',
+    'required',
+    'options',
+  ];
+
   function getScopeKeys(targetField: string, scopeName = 'default'): string[] {
     return [`${scopeName}:${targetField}`, targetField];
+  }
+
+  /**
+   * 推断未命中条件时的反向默认效应（elseEffects）：
+   * 1. 优先使用规则显式声明的 rule.elseEffects；
+   * 2. 向后兼容存量已保存的单效应条件规则（仅含 hidden:false / disabled:false / readonly:false），
+   *    避免目标组件默认本就可见/可用/可编辑导致「选某项时显示/启用/可编辑」沦为空操作。
+   */
+  function resolveFallbackEffects(
+    rule: ReactiveRule,
+  ): null | ReactiveRule['elseEffects'] {
+    if (!rule.condition) return null;
+    if (rule.elseEffects) return rule.elseEffects;
+    const effectEntries = Object.entries(rule.effects ?? {}).filter(
+      ([, v]) => v !== undefined,
+    );
+    if (effectEntries.length !== 1) return null;
+    const [onlyKey, onlyValue] = effectEntries[0];
+    if (onlyKey === 'hidden' && onlyValue === false) {
+      return { hidden: true };
+    }
+    if (onlyKey === 'disabled' && onlyValue === false) {
+      return { disabled: true };
+    }
+    if (onlyKey === 'readonly' && onlyValue === false) {
+      return { readonly: true };
+    }
+    return null;
   }
 
   function resolveValue(value: any, context: Record<string, unknown>): any {
@@ -166,114 +205,166 @@ export function createReactiveEngine(
     isEvaluating = true;
     try {
       const rules: ReactiveRule[] = pageSchema.reactiveRules ?? [];
+      const enabledRules = rules.filter((r) => r && r.enabled !== false);
+      const formData = getFormDataSnapshot();
+      const context = {
+        $formData: formData,
+        $vars: varsRef?.value ?? {},
+        formData,
+        vars: varsRef?.value ?? {},
+      };
 
-      for (const rule of rules) {
-        if (rule.enabled === false) {
-          continue;
-        }
-
+      const desiredState = new Map<string, Partial<ComponentDerivedState>>();
+      const evaluated = enabledRules.map((rule) => {
         const scopeName = rule.scopeName || 'default';
-        const targetKeys = getScopeKeys(rule.targetField, scopeName);
-
-        const formData = getFormDataSnapshot();
-
-        const context = {
-          $formData: formData,
-          $vars: varsRef?.value ?? {},
-          formData,
-          vars: varsRef?.value ?? {},
-        };
-
-        // 1. 判定先验条件是否命中
         const isMatched = rule.condition
           ? evaluateCondition(rule.condition, context)
           : true;
+        return {
+          isMatched,
+          rule,
+          scopeName,
+          targetKeys: getScopeKeys(rule.targetField, scopeName),
+        };
+      });
 
-        if (!isMatched) {
-          // 状态复位自愈逻辑: 若之前命中过该规则，现条件失效，必须主动清除派生状态！
-          const previousActivation = activeRuleEffectsMap.get(rule.id);
-          if (previousActivation) {
-            for (const tKey of previousActivation.targetKeys) {
-              const currentDerived = reactiveStateMap[tKey];
-              if (currentDerived) {
-                for (const effectKey of previousActivation.keys) {
-                  delete (currentDerived as any)[effectKey];
-                }
-                if (Object.keys(currentDerived).length === 0) {
-                  delete reactiveStateMap[tKey];
-                }
-              }
+      const writeDesiredEffects = (
+        targetKeys: string[],
+        effectsObj: ReactiveRule['effects'] | ReactiveRule['elseEffects'],
+      ) => {
+        if (!effectsObj) return;
+        for (const key of DERIVED_EFFECT_KEYS) {
+          const rawVal = effectsObj[key];
+          if (rawVal === undefined) continue;
+          const resolvedVal = resolveValue(rawVal, context);
+          for (const tKey of targetKeys) {
+            let bucket = desiredState.get(tKey);
+            if (!bucket) {
+              bucket = {};
+              desiredState.set(tKey, bucket);
             }
-            // 条件赋值规则自愈：命中→失效的瞬间不能让目标值冻结在旧结果——
-            // 表达式赋值：以当前数据重算一次（公式的 else 分支生效，如 IF(开关,'123','456') 失效时算出 '456'）；
-            // 常量赋值：撤销赋值，恢复写入前的原值（与 hidden/disabled 的复位自愈对称）
-            if (rule.effects.computedValue !== undefined) {
-              const { getValue, setValue } = resolveFieldAccessor();
-              if (isExpressionValue(rule.effects.computedValue)) {
-                applyComputedValue(rule, context, scopeName, formData);
-              } else if (previousActivation.assignedOriginal) {
-                const original = previousActivation.assignedOriginal;
-                const currentVal = getValue
-                  ? getValue(original.targetField, original.scopeName)
-                  : formData?.[original.targetField];
-                if (!deepEqual(currentVal, original.value)) {
-                  if (setValue) {
-                    setValue(
-                      original.targetField,
-                      original.value,
-                      original.scopeName,
-                    );
-                  } else if (formData && original.targetField in formData) {
-                    formData[original.targetField] = original.value;
-                  }
-                }
-              }
-            }
-            activeRuleEffectsMap.delete(rule.id);
+            (bucket as any)[key] = resolvedVal;
           }
+        }
+      };
+
+      // Pass 1：先施加未命中条件规则的反向默认效应（elseEffects，低优先级）
+      for (const item of evaluated) {
+        if (item.isMatched) continue;
+        const fallback = resolveFallbackEffects(item.rule);
+        if (fallback) {
+          writeDesiredEffects(item.targetKeys, fallback);
+        }
+      }
+
+      // Pass 2：再施加已命中条件规则的主效应（高优先级，覆盖同目标未命中规则的 elseEffects）
+      for (const item of evaluated) {
+        if (!item.isMatched) continue;
+        writeDesiredEffects(item.targetKeys, item.rule.effects);
+      }
+
+      // 调和 reactiveStateMap：先清除已失效/被删除/被停用规则留下的旧键，再脏检查写入新值
+      for (const [tKey, prevKeys] of managedStateKeys.entries()) {
+        const currentDerived = reactiveStateMap[tKey];
+        if (!currentDerived) continue;
+        const nextBucket = desiredState.get(tKey);
+        for (const propKey of prevKeys) {
+          if (!nextBucket || nextBucket[propKey] === undefined) {
+            delete (currentDerived as any)[propKey];
+          }
+        }
+        if (Object.keys(currentDerived).length === 0) {
+          delete reactiveStateMap[tKey];
+        }
+      }
+
+      const nextManagedKeys = new Map<
+        string,
+        Set<keyof ComponentDerivedState>
+      >();
+      for (const [tKey, bucket] of desiredState.entries()) {
+        const targetState = (reactiveStateMap[tKey] ??= {});
+        const keySet = new Set<keyof ComponentDerivedState>();
+        for (const key of DERIVED_EFFECT_KEYS) {
+          const nextVal = bucket[key];
+          if (nextVal === undefined) continue;
+          keySet.add(key);
+          if (!deepEqual((targetState as any)[key], nextVal)) {
+            (targetState as any)[key] = nextVal;
+          }
+        }
+        if (keySet.size > 0) {
+          nextManagedKeys.set(tKey, keySet);
+        }
+      }
+      managedStateKeys = nextManagedKeys;
+
+      // 3. 派生值计算 (computedValue) 及条件反转 / 规则删除停用时的自愈复位
+      const activeMatchedRuleIds = new Set<string>();
+      const enabledRuleById = new Map<string, (typeof evaluated)[number]>();
+      for (const item of evaluated) {
+        enabledRuleById.set(item.rule.id, item);
+        if (item.isMatched && item.rule.effects.computedValue !== undefined) {
+          activeMatchedRuleIds.add(item.rule.id);
+        }
+      }
+
+      for (const [ruleId, prevActivation] of Array.from(
+        activeComputedMap.entries(),
+      )) {
+        if (activeMatchedRuleIds.has(ruleId)) continue;
+        const currentEntry = enabledRuleById.get(ruleId);
+        const { getValue, setValue } = resolveFieldAccessor();
+        if (
+          currentEntry &&
+          isExpressionValue(currentEntry.rule.effects.computedValue)
+        ) {
+          // 表达式赋值：以当前数据重算一次（公式 else 分支生效，如 IF(开关,'123','456') 失效时算出 '456'）
+          applyComputedValue(
+            currentEntry.rule,
+            context,
+            currentEntry.scopeName,
+            formData,
+          );
+        } else if (prevActivation.assignedOriginal) {
+          // 常量赋值：撤销赋值，恢复写入前的原值（条件反转 / 规则停用或删除均对称恢复）
+          const original = prevActivation.assignedOriginal;
+          const currentVal = getValue
+            ? getValue(original.targetField, original.scopeName)
+            : formData?.[original.targetField];
+          if (!deepEqual(currentVal, original.value)) {
+            if (setValue) {
+              setValue(
+                original.targetField,
+                original.value,
+                original.scopeName,
+              );
+            } else if (formData && original.targetField in formData) {
+              formData[original.targetField] = original.value;
+            }
+          }
+        }
+        activeComputedMap.delete(ruleId);
+      }
+
+      for (const item of evaluated) {
+        if (!item.isMatched || item.rule.effects.computedValue === undefined) {
           continue;
         }
-
-        // 2. 条件命中，计算派生效应
-        const appliedKeys: (keyof ComponentDerivedState)[] = [];
-
-        for (const tKey of targetKeys) {
-          const targetState = (reactiveStateMap[tKey] ??= {});
-
-          if (rule.effects.hidden !== undefined) {
-            targetState.hidden = resolveValue(rule.effects.hidden, context);
-            if (!appliedKeys.includes('hidden')) appliedKeys.push('hidden');
-          }
-          if (rule.effects.disabled !== undefined) {
-            targetState.disabled = resolveValue(rule.effects.disabled, context);
-            if (!appliedKeys.includes('disabled')) appliedKeys.push('disabled');
-          }
-          if (rule.effects.readonly !== undefined) {
-            targetState.readonly = resolveValue(rule.effects.readonly, context);
-            if (!appliedKeys.includes('readonly')) appliedKeys.push('readonly');
-          }
-          if (rule.effects.required !== undefined) {
-            targetState.required = resolveValue(rule.effects.required, context);
-            if (!appliedKeys.includes('required')) appliedKeys.push('required');
-          }
-          if (rule.effects.options !== undefined) {
-            targetState.options = resolveValue(rule.effects.options, context);
-            if (!appliedKeys.includes('options')) appliedKeys.push('options');
-          }
-        }
-
-        // 记录本规则施加的派生属性，供后续条件失效时精准复位。
-        // assignedOriginal 跨评估轮次保留：常量赋值只在首次写入时捕获一次原值
-        const previous = activeRuleEffectsMap.get(rule.id);
+        const previous = activeComputedMap.get(item.rule.id);
         const activation = {
           assignedOriginal: previous?.assignedOriginal,
-          keys: appliedKeys,
-          targetKeys,
+          rule: item.rule,
+          scopeName: item.scopeName,
         };
-        activeRuleEffectsMap.set(rule.id, activation);
-
-        // 3. 派生值计算 (computedValue) 并带严格脏检查
-        applyComputedValue(rule, context, scopeName, formData, activation);
+        activeComputedMap.set(item.rule.id, activation);
+        applyComputedValue(
+          item.rule,
+          context,
+          item.scopeName,
+          formData,
+          activation,
+        );
       }
     } finally {
       isEvaluating = false;
@@ -285,11 +376,16 @@ export function createReactiveEngine(
   }
 
   scope.run(() => {
-    // 监听全表单数据、页面级共享表单数据与全局变量，immediate: true 确保首屏同步执行计算。
+    // 监听全表单数据、页面级共享表单数据、全局变量与规则列表，immediate: true 确保首屏同步执行计算。
     // 注意：依赖必须以显式注入的 ref/对象为准——pageManager 组装完成前其属性尚不存在，
     // 直接读 pageManager.forms 会得到 undefined，导致后续数据变化完全不被追踪。
     watch(
-      [() => formsRef?.value, () => pageFormData, () => varsRef?.value],
+      [
+        () => formsRef?.value,
+        () => pageFormData,
+        () => varsRef?.value,
+        () => pageSchema.reactiveRules,
+      ],
       () => {
         if (isEvaluating) {
           hasPendingEvaluation = true;

@@ -13,6 +13,8 @@ export function convertLegacyLinkToReactiveRule(
 ): ReactiveRule {
   const effects: ReactiveRule['effects'] = {};
 
+  let elseEffects: ReactiveRule['elseEffects'] | undefined;
+
   switch (link.behavior) {
     case 'CLEAR': {
       effects.computedValue = '';
@@ -36,6 +38,9 @@ export function convertLegacyLinkToReactiveRule(
     }
     case 'SHOW': {
       effects.hidden = false;
+      if (link.when) {
+        elseEffects = { hidden: true };
+      }
       break;
     }
   }
@@ -44,6 +49,7 @@ export function convertLegacyLinkToReactiveRule(
     condition: link.when,
     description: `Converted from link of ${sourceField}`,
     effects,
+    ...(elseEffects ? { elseEffects } : {}),
     enabled: link.enabled !== false,
     id:
       link.id || `rule_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,

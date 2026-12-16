@@ -112,8 +112,13 @@ function resolveSmartInitialTarget(
   return modalTargets[0] ?? null;
 }
 
-/** 打开：新增模式（默认操作组件，并智能预选目标组件） */
-function handleOpen() {
+interface ActionDrawerOpenOptions {
+  componentId?: string;
+  methodName?: string;
+}
+
+/** 打开：新增模式（默认操作组件，支持按 options 预填目标与方法，否则智能预选目标组件） */
+function handleOpen(options?: ActionDrawerOpenOptions) {
   visible.value = true;
   isAdd.value = true;
   saveError.value = '';
@@ -121,6 +126,21 @@ function handleOpen() {
   Object.assign(state.actionItem, createEmptyDraft());
   state.actionItem.type = 'component';
   state.cacheData = {};
+
+  if (options?.componentId) {
+    const presetTarget = findSchemaById(
+      pageSchema.schemas,
+      options.componentId,
+    );
+    if (presetTarget && presetTarget.id) {
+      componentSchema.value = presetTarget;
+      state.actionItem.componentId = presetTarget.id;
+      if (options.methodName) {
+        state.actionItem.methodName = options.methodName;
+      }
+      return;
+    }
+  }
 
   const initialTarget = resolveSmartInitialTarget(designer.state.selectedNode);
   if (initialTarget && initialTarget.id) {

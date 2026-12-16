@@ -1,5 +1,14 @@
 <script lang="ts" setup>
-import { computed, PropType, ref, toRaw, watch } from 'vue';
+import {
+  computed,
+  nextTick,
+  onMounted,
+  PropType,
+  ref,
+  shallowRef,
+  toRaw,
+  watch,
+} from 'vue';
 
 import {
   AigenCollapse,
@@ -29,9 +38,60 @@ const { pageSchema } = useDesignerContext();
 
 // WP2 提供的动作配置向导抽屉（注册名 aigenActionDrawer，API 与旧 aigenActionModal 一致：
 // expose handleOpen/handleOpenEdit，emit add/edit，payload 为动作对象）
-const aigenActionDrawer = pluginManager.component.get('aigenActionDrawer');
+type PendingDrawerTask = { action: any; mode: 'edit' } | { mode: 'add' };
+
+const ActionDrawerComp = shallowRef<any>(
+  pluginManager.component.getResolved?.('aigenActionDrawer') ??
+    pluginManager.component.get('aigenActionDrawer'),
+);
 
 const aigenActionDrawerRef = ref<any>(null);
+const drawerMounted = ref(false);
+const pendingDrawerTask = ref<null | PendingDrawerTask>(null);
+
+function preloadActionDrawer() {
+  if (!ActionDrawerComp.value) {
+    ActionDrawerComp.value =
+      pluginManager.component.getResolved?.('aigenActionDrawer') ??
+      pluginManager.component.get('aigenActionDrawer');
+  }
+  const preloadPromise = pluginManager.component.preload?.('aigenActionDrawer');
+  if (preloadPromise && typeof preloadPromise.then === 'function') {
+    void preloadPromise.then((resolved) => {
+      if (resolved && !drawerMounted.value) {
+        ActionDrawerComp.value = resolved;
+      }
+    });
+  }
+}
+
+function flushPendingDrawerTask(): boolean {
+  const task = pendingDrawerTask.value;
+  const instance = aigenActionDrawerRef.value;
+  if (!task || !instance) return false;
+  if (task.mode === 'add') {
+    if (typeof instance.handleOpen !== 'function') return false;
+    pendingDrawerTask.value = null;
+    instance.handleOpen();
+    return true;
+  }
+  if (typeof instance.handleOpenEdit !== 'function') return false;
+  pendingDrawerTask.value = null;
+  instance.handleOpenEdit(task.action);
+  return true;
+}
+
+watch(
+  aigenActionDrawerRef,
+  () => {
+    flushPendingDrawerTask();
+  },
+  { flush: 'post' },
+);
+
+onMounted(() => {
+  preloadActionDrawer();
+});
 let editIndex = 0;
 const modelValueComputed = computed({
   get() {
@@ -146,8 +206,21 @@ let currentType: string = '';
  * @param type 事件类型
  */
 function handleOpen(type: string) {
-  aigenActionDrawerRef.value?.handleOpen();
   currentType = type;
+  preloadActionDrawer();
+  if (
+    drawerMounted.value &&
+    typeof aigenActionDrawerRef.value?.handleOpen === 'function'
+  ) {
+    pendingDrawerTask.value = null;
+    aigenActionDrawerRef.value.handleOpen();
+    return;
+  }
+  pendingDrawerTask.value = { mode: 'add' };
+  drawerMounted.value = true;
+  nextTick(() => {
+    flushPendingDrawerTask();
+  });
 }
 
 /**
@@ -157,9 +230,22 @@ function handleOpen(type: string) {
  * @param action 要编辑的动作
  */
 function handleOpenEdit(index: number, type: string, action: any) {
-  aigenActionDrawerRef.value?.handleOpenEdit(action);
   editIndex = index;
   currentType = type;
+  preloadActionDrawer();
+  if (
+    drawerMounted.value &&
+    typeof aigenActionDrawerRef.value?.handleOpenEdit === 'function'
+  ) {
+    pendingDrawerTask.value = null;
+    aigenActionDrawerRef.value.handleOpenEdit(action);
+    return;
+  }
+  pendingDrawerTask.value = { action, mode: 'edit' };
+  drawerMounted.value = true;
+  nextTick(() => {
+    flushPendingDrawerTask();
+  });
 }
 
 /**
@@ -264,7 +350,9 @@ defineExpose({
         </div>
       </AigenCollapsePanel>
     </AigenCollapse>
-    <aigenActionDrawer
+    <component
+      :is="ActionDrawerComp"
+      v-if="drawerMounted && ActionDrawerComp"
       ref="aigenActionDrawerRef"
       @add="handleAdd"
       @edit="handleEdit"

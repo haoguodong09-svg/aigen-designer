@@ -78,6 +78,20 @@ function setNewFnEditorValue(nextCode: string) {
   });
 }
 
+watch(
+  newFnEditorRef,
+  (editor) => {
+    if (!createOpen.value || !editor || typeof editor.setValue !== 'function') {
+      return;
+    }
+    nextTick(() => {
+      editor.setValue(newFnCode.value);
+      editor.getEditor?.()?.layout?.();
+    });
+  },
+  { flush: 'post' },
+);
+
 watch([newFnName, newFnParams], ([name, params]) => {
   if (!createOpen.value) return;
   const nextCode = syncFunctionHeaderInCode(newFnCode.value, name, params);
@@ -115,6 +129,7 @@ const methodOptions = computed<MethodOption[]>(() => {
       if (value === 'setAttr') description = '修改目标元素的某个属性';
       if (value === 'setValue') description = '设置目标元素的值';
       if (value === 'getValue') description = '获取目标元素的值';
+      if (value === 'reset') description = '将目标元素重置为默认值或空值';
       return {
         description,
         label: item.describe ?? item.description ?? item.type,

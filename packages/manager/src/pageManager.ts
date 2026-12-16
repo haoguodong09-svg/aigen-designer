@@ -29,6 +29,7 @@ import {
   deepClone,
   findSchemas,
   FormulaEngine,
+  getMatchedById,
   getValueByPath,
   isJSExpressionVar,
   isStateAccessorVar,
@@ -428,6 +429,22 @@ export function createPageManager() {
 
   function setInteractiveMode(interactive: boolean = true): void {
     isInteractiveMode.value = interactive;
+    if (interactive) {
+      reactiveEngine.evaluateAllRules();
+      return;
+    }
+    // 退出试运行模式：清空临时交互表单数据并重算规则状态，避免演练残留影响设计态
+    Object.keys(pageFormData).forEach((key) => {
+      delete pageFormData[key];
+    });
+    Object.values(forms.value).forEach((formObj) => {
+      if (formObj && typeof formObj === 'object') {
+        Object.keys(formObj as Record<string, unknown>).forEach((key) => {
+          delete (formObj as Record<string, unknown>)[key];
+        });
+      }
+    });
+    reactiveEngine.evaluateAllRules();
   }
 
   function __DEBUG_PIPELINE__() {
@@ -487,6 +504,41 @@ export function createPageManager() {
   }
 
   /**
+   * 定位目标字段（按 id 或 field）所属的表单数据容器：
+   * - 目标节点嵌套在某个 <form> 内 → 使用该表单对应的 forms.value[formName]；
+   * - 目标节点在页面顶层/非表单容器内 → 使用页面级共享数据 pageFormData；
+   * - Schema 中未命中节点（如单测或纯数据场景） → 回退至 forms.value[scopeName] ?? pageFormData。
+   */
+  function resolveTargetFormData(
+    target: string,
+    scopeName = DEFAULT_SCOPE,
+  ): Record<string, unknown> {
+    if (target && pageSchema.schemas?.length) {
+      const matched = findSchemas(
+        pageSchema.schemas,
+        (schema) => schema.id === target || schema.field === target,
+        true,
+      ) as ComponentSchema | false;
+      if (matched && matched.id) {
+        const ancestors = getMatchedById(pageSchema.schemas, matched.id);
+        for (let i = ancestors.length - 2; i >= 0; i--) {
+          const ancestor = ancestors[i];
+          if (ancestor?.type === 'form') {
+            const formName = String(
+              ancestor.props?.name ?? ancestor.name ?? DEFAULT_SCOPE,
+            );
+            return (
+              (forms.value[formName] as Record<string, unknown>) ?? pageFormData
+            );
+          }
+        }
+        return pageFormData;
+      }
+    }
+    return getScopeFormData(scopeName);
+  }
+
+  /**
    * 获取合并后的表单数据快照（页面级字段 + 所有表单字段）。
    * 用于动作条件、公式 $formData 上下文与联动规则求值。
    * 注意：返回新对象，避免引擎/表达式意外改写内部响应式容器。
@@ -500,21 +552,28 @@ export function createPageManager() {
         ...(forms.value[formNames[0]] as Record<string, unknown>),
       };
     }
-    return { ...pageFormData, ...forms.value };
+    const merged: Record<string, unknown> = { ...pageFormData };
+    for (const name of formNames) {
+      const formObj = forms.value[name];
+      if (formObj && typeof formObj === 'object') {
+        Object.assign(merged, formObj);
+      }
+    }
+    return { ...merged, ...forms.value };
   }
 
   /**
-   * 读取字段值（支持传组件 id，自动解析为 field）
+   * 读取字段值（支持传组件 id，自动解析为所属表单域与 field）
    */
   function getFieldValue(target: string, scopeName = DEFAULT_SCOPE): unknown {
     return getValueByPath(
-      getScopeFormData(scopeName),
+      resolveTargetFormData(target, scopeName),
       resolveFieldName(target),
     );
   }
 
   /**
-   * 写入字段值（支持传组件 id，自动解析为 field）
+   * 写入字段值（支持传组件 id，自动解析为所属表单域与 field）
    */
   function setFieldValue(
     target: string,
@@ -522,7 +581,7 @@ export function createPageManager() {
     scopeName = DEFAULT_SCOPE,
   ): void {
     setValueByPath(
-      getScopeFormData(scopeName),
+      resolveTargetFormData(target, scopeName),
       resolveFieldName(target),
       value,
     );

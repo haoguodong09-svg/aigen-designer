@@ -353,7 +353,10 @@ watch(
     if (isExpressionValue(value)) {
       eventPayloadMode.value = 'expression';
       eventPayloadText.value = value.content;
-    } else if (value !== undefined) {
+    } else if (value === undefined) {
+      eventPayloadMode.value = 'constant';
+      eventPayloadText.value = '';
+    } else {
       eventPayloadMode.value = 'constant';
       eventPayloadText.value =
         typeof value === 'string' ? value : JSON.stringify(value);
@@ -607,7 +610,12 @@ watch(
         <div class="aigen-step-args-row-input">
           <div class="aigen-step-args-mode">
             <label class="aigen-radio">
-              <input v-model="eventPayloadMode" type="radio" value="constant" />
+              <input
+                v-model="eventPayloadMode"
+                type="radio"
+                value="constant"
+                @change="commitEventPayload"
+              />
               常量 / JSON
             </label>
             <label class="aigen-radio">
@@ -615,6 +623,7 @@ watch(
                 v-model="eventPayloadMode"
                 type="radio"
                 value="expression"
+                @change="commitEventPayload"
               />
               公式
             </label>

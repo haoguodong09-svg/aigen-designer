@@ -7,6 +7,7 @@ import {
   isDescendantSchema,
   resolveDefaultTriggerEvent,
   resolveQuickLinkDefaultMode,
+  resolveSourceOptions,
   resolveTargetMethodOptions,
   resolveTriggerEventOptions,
 } from './quickLinkHelper';
@@ -113,5 +114,58 @@ describe('quickLinkHelper', () => {
       label: '关闭标签时 (close)',
       value: 'close',
     });
+  });
+
+  it('resolveSourceOptions 优先读取 props.options 并兼容旧版 componentProps.options', () => {
+    const selectNode: ComponentSchema = {
+      id: 'sel_1',
+      input: true,
+      props: {
+        options: [
+          { label: '通过', value: 'pass' },
+          { label: '驳回', value: 'reject' },
+        ],
+      },
+      type: 'select',
+    };
+    expect(resolveSourceOptions(selectNode)).toEqual([
+      { label: '通过', value: 'pass' },
+      { label: '驳回', value: 'reject' },
+    ]);
+
+    const legacyRadioNode: ComponentSchema = {
+      componentProps: {
+        options: ['A', 'B'],
+      },
+      id: 'rad_1',
+      input: true,
+      type: 'radio',
+    };
+    expect(resolveSourceOptions(legacyRadioNode)).toEqual([
+      { label: 'A', value: 'A' },
+      { label: 'B', value: 'B' },
+    ]);
+
+    const checkboxWithOptions: ComponentSchema = {
+      id: 'chk_1',
+      input: true,
+      props: {
+        options: [{ label: '选项1', value: 'opt1' }],
+      },
+      type: 'checkbox',
+    };
+    expect(resolveSourceOptions(checkboxWithOptions)).toEqual([
+      { label: '选项1', value: 'opt1' },
+    ]);
+
+    const booleanSwitch: ComponentSchema = {
+      id: 'sw_1',
+      input: true,
+      type: 'switch',
+    };
+    expect(resolveSourceOptions(booleanSwitch)).toEqual([
+      { label: '开启 / 选中 (true)', value: true },
+      { label: '关闭 / 未选 (false)', value: false },
+    ]);
   });
 });

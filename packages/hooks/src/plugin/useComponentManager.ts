@@ -413,6 +413,10 @@ export function useComponentManager() {
             description: '获取值',
             type: 'getValue',
           },
+          {
+            description: '重置值',
+            type: 'reset',
+          },
         );
       }
     }

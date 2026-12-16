@@ -296,6 +296,14 @@ export interface ReactiveRule {
     readonly?: boolean | { __isExpression__: boolean; content: string };
     required?: boolean | { __isExpression__: boolean; content: string };
   };
+  /** 条件未命中时的反向默认效应（如条件显示 SHOW 未命中时默认隐藏 hidden: true） */
+  elseEffects?: {
+    disabled?: boolean | { __isExpression__: boolean; content: string };
+    hidden?: boolean | { __isExpression__: boolean; content: string };
+    options?: unknown[] | { __isExpression__: boolean; content: string };
+    readonly?: boolean | { __isExpression__: boolean; content: string };
+    required?: boolean | { __isExpression__: boolean; content: string };
+  };
   /** 是否启用 */
   enabled?: boolean;
   /** 规则唯一 ID */

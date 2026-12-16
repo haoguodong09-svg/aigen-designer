@@ -195,3 +195,36 @@ export function buildModalSmartPresets(options: {
     ? [closePreset, openPreset, togglePreset]
     : [openPreset, closePreset, togglePreset];
 }
+
+export interface SourceOptionItem {
+  label: string;
+  value: any;
+}
+
+/**
+ * 解析源组件的可选项列表，优先读取 props.options 并向后兼容旧版 componentProps.options
+ */
+export function resolveSourceOptions(
+  source: ComponentSchema | null | undefined,
+): SourceOptionItem[] {
+  if (!source) return [];
+  const options = source.props?.options ?? source.componentProps?.options;
+  if (Array.isArray(options)) {
+    return options.map((opt: any) => {
+      if (typeof opt === 'string' || typeof opt === 'number') {
+        return { label: String(opt), value: opt };
+      }
+      return {
+        label: String(opt?.label ?? opt?.value ?? ''),
+        value: opt?.value ?? opt?.label,
+      };
+    });
+  }
+  if (source.type === 'switch' || source.type === 'checkbox') {
+    return [
+      { label: '开启 / 选中 (true)', value: true },
+      { label: '关闭 / 未选 (false)', value: false },
+    ];
+  }
+  return [];
+}

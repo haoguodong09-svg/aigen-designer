@@ -16,6 +16,10 @@ export default {
         description: '校验表单',
         type: 'validate',
       },
+      {
+        description: '重置表单',
+        type: 'reset',
+      },
     ],
     attribute: [
       {

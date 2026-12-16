@@ -7,6 +7,7 @@ import { AigenIcon } from '@aigen-designer/base-ui';
 import {
   useDesignerContext,
   useLinkMode,
+  usePageManager,
   useStore,
 } from '@aigen-designer/hooks';
 import { findRelatedReactiveRules } from '@aigen-designer/utils';
@@ -34,8 +35,12 @@ interface OverlayEntry {
 }
 
 const designer = useDesignerContext();
+const pageManager = usePageManager();
 const linkMode = useLinkMode();
 const { canvasScale, disabledZoom } = useStore();
+const isInteractiveMode = computed(
+  () => pageManager.isInteractiveMode?.value === true,
+);
 
 const entries = ref<OverlayEntry[]>([]);
 
@@ -255,7 +260,11 @@ onUnmounted(cleanupObservers);
 </script>
 
 <template>
-  <div class="aigen-canvas-node-overlay" aria-hidden="true">
+  <div
+    v-if="!isInteractiveMode"
+    class="aigen-canvas-node-overlay"
+    aria-hidden="true"
+  >
     <div
       v-for="item in entries"
       :key="item.id"
@@ -298,7 +307,8 @@ onUnmounted(cleanupObservers);
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 40;
+  /* 需高于 .aigen-node-leaf::before (z-index: 999)，避免角标被节点点击遮罩覆盖 */
+  z-index: 1000;
 }
 
 .aigen-overlay-node-box {

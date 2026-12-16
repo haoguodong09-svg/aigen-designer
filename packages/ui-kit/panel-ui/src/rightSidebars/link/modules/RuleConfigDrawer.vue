@@ -110,7 +110,10 @@ const sourceSchema = computed(
 const conditionValueKind = computed<'boolean' | 'number' | 'options' | 'text'>(
   () => {
     const type = sourceSchema.value?.type ?? '';
-    const hasOptions = Array.isArray(sourceSchema.value?.props?.options);
+    const hasOptions = Array.isArray(
+      sourceSchema.value?.props?.options ??
+        sourceSchema.value?.componentProps?.options,
+    );
     if (
       hasOptions &&
       ['cascader', 'checkbox', 'radio', 'select'].includes(type)
@@ -126,7 +129,9 @@ const conditionValueKind = computed<'boolean' | 'number' | 'options' | 'text'>(
 );
 
 const conditionValueOptions = computed(() => {
-  const options = sourceSchema.value?.props?.options;
+  const options =
+    sourceSchema.value?.props?.options ??
+    sourceSchema.value?.componentProps?.options;
   if (!Array.isArray(options)) return [];
   return options.map((item: any) =>
     typeof item === 'object'
@@ -170,9 +175,10 @@ function getTargetLabel(targetId: string): string {
 
 function resetDraftForCreate() {
   const selected = designer.state.selectedNode;
-  const defaultSource = selected?.field
-    ? String(selected.field)
-    : (inputSchemas.value[0]?.field ?? '');
+  const defaultSource =
+    selected?.input && selected?.field
+      ? String(selected.field)
+      : (inputSchemas.value[0]?.field ?? '');
 
   Object.assign(draft, createEmptyRuleDraft(), {
     sourceField: defaultSource,

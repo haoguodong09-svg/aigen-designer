@@ -435,7 +435,9 @@ function setHoverStyle() {
     return;
   }
 
-  const editOffset = cachedEditRangeOffset.value ?? readEditRangeOffset();
+  const editOffset =
+    (canvasDrag.dragState.isDragging ? cachedEditRangeOffset.value : null) ??
+    readEditRangeOffset();
   if (!editOffset) return;
 
   let rect = element.getBoundingClientRect?.();
@@ -469,7 +471,9 @@ const dropIndicatorStyle = computed(() => {
     return { display: 'none' };
   }
 
-  const editOffset = cachedEditRangeOffset.value ?? readEditRangeOffset();
+  const editOffset =
+    (canvasDrag.dragState.isDragging ? cachedEditRangeOffset.value : null) ??
+    readEditRangeOffset();
   if (!editOffset) {
     return { display: 'none' };
   }
@@ -576,35 +580,62 @@ function initObserve(
   };
 }
 
-/**
- * 判断是否存在可向上选择的父级节点
- */
-const hasParentNode = computed(() => {
-  const matched = designer.state.matched;
-  return matched.length > 1;
-});
+function isNodeLocked(schema: ComponentSchema | null | undefined): boolean {
+  if (!schema) return false;
+  return Boolean(
+    schema.status?.lock || pluginManager.component.getLocked(schema.type),
+  );
+}
 
 /**
- * 选择父节点（对标 TinyEngine selectParent）
+ * 解析当前选中节点可向上选中的最近非根（且未锁定）父级容器节点
  */
-function handleSelectParentNode() {
-  const currentId = designer.state.selectedNode?.id ?? 'root';
+const selectableParentNode = computed<ComponentSchema | null>(() => {
+  const rootId = pageSchema.schemas[0]?.id ?? 'root';
+  const currentId = designer.state.selectedNode?.id;
+  if (!currentId || currentId === rootId) return null;
+
   const matched = designer.state.matched;
   const currentIndex = matched.findIndex((item: any) => item.id === currentId);
   if (currentIndex > 0) {
-    const parentNode = matched[currentIndex - 1];
-    if (parentNode && parentNode.id !== 'root') {
-      designer.setSelectedNode(parentNode);
-      return true;
+    for (let i = currentIndex - 1; i >= 0; i--) {
+      const candidate = matched[i];
+      if (!candidate || candidate.id === rootId) continue;
+      if (!isNodeLocked(candidate)) {
+        return candidate;
+      }
     }
+    return null;
   }
 
-  const data = findSchemaInfoById(pageSchema.schemas, currentId);
-  if (!data) {
+  try {
+    const data = findSchemaInfoById(pageSchema.schemas, currentId);
+    const parent = data?.parentSchema;
+    if (parent && parent.id && parent.id !== rootId && !isNodeLocked(parent)) {
+      return parent;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+});
+
+/**
+ * 判断是否存在可向上选择的非根父级容器节点（直属页面 root 的顶层组件不展示此按钮）
+ */
+const hasParentNode = computed(() => Boolean(selectableParentNode.value));
+
+/**
+ * 选择父节点（对标 TinyEngine selectParent）：
+ * 仅向上选择真实非根父容器，并清空悬停状态避免浮动栏消失后误高亮相邻兄弟组件
+ */
+function handleSelectParentNode() {
+  const parentNode = selectableParentNode.value;
+  if (!parentNode) {
     return false;
   }
-  const { parentSchema } = data;
-  designer.setSelectedNode(parentSchema);
+  designer.setHoverNode(null);
+  designer.setSelectedNode(parentNode);
   return true;
 }
 
@@ -714,7 +745,8 @@ defineExpose({
     v-show="
       showSelector &&
       designer.state.selectedNode?.id !== 'root' &&
-      !linkMode.isActive.value
+      !linkMode.isActive.value &&
+      !pageManager.isInteractiveMode?.value
     "
     ref="selectorRef"
     class="aigen-selected-widget z-999 pointer-events-none absolute"
@@ -723,7 +755,7 @@ defineExpose({
       hasSelectedOnce ? (flashParity ? 'is-flash-a' : 'is-flash-b') : '',
     ]"
   >
-    <div ref="actionBoxRef" class="aigen-widget-action-box">
+    <div ref="actionBoxRef" class="aigen-widget-action-box" @click.stop>
       <div class="aigen-widget-action-item whitespace-nowrap">
         {{ selectedNodeLabel }}
       </div>
@@ -741,21 +773,21 @@ defineExpose({
           v-if="hasParentNode && !isSelectedModal"
           title="选择父节点 (Esc / Alt+↑)"
           class="aigen-widget-action-item pointer-events-auto"
-          @click="handleSelectParentNode"
+          @click.stop="handleSelectParentNode"
         >
           <AigenIcon name="icon--aigen--upward" />
         </div>
         <div
           title="复制"
           class="aigen-widget-action-item pointer-events-auto"
-          @click="designer.handleDuplicate"
+          @click.stop="designer.handleDuplicate"
         >
           <AigenIcon name="icon--aigen--copy-all-outline-rounded" />
         </div>
         <div
           title="删除"
           class="aigen-widget-action-item pointer-events-auto"
-          @click="designer.handleDelete"
+          @click.stop="designer.handleDelete"
         >
           <AigenIcon name="icon--aigen--delete-outline-rounded" />
         </div>
@@ -770,7 +802,8 @@ defineExpose({
       designer.state.hoverNode &&
       getHoverComponentElement &&
       designer.state.selectedNode?.id !== designer.state.hoverNode?.id &&
-      !linkMode.isActive.value
+      !linkMode.isActive.value &&
+      !pageManager.isInteractiveMode?.value
     "
     ref="hoverWidgetRef"
     class="aigen-hover-widget z-998 pointer-events-none absolute"

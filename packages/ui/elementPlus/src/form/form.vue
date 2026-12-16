@@ -107,6 +107,7 @@ const children = computed(() => {
 defineExpose({
   form,
   getData,
+  reset: resetData,
   resetData,
   setData,
   validate,

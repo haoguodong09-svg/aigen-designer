@@ -234,6 +234,8 @@ if (Object.keys(attrs).length > 0) {
 
 // 定义组件及组件props字段
 const componentRef = shallowRef<any>(null);
+const innerComponentRef = shallowRef<any>(null);
+let mountedComponentVNode: null | VNode = null;
 const checkPayload = ref<null | { message?: string; result?: boolean }>(null);
 
 const fieldStateType = ref<FieldStateType | null>(null);
@@ -294,6 +296,13 @@ if (!isPropMode) {
 const derivedState = isPropMode
   ? computed(() => undefined)
   : computed(() => {
+      // 设计态非试运行模式下不应用响应式规则派生状态，避免条件未命中时的反向禁用/只读/隐藏干扰画布编辑
+      if (
+        pageManager.isDesignMode.value &&
+        pageManager.isInteractiveMode?.value !== true
+      ) {
+        return undefined;
+      }
       const map = pageManager.reactiveStateMap;
       if (!map) return undefined;
       const sn = scopeName.value || 'default';
@@ -353,14 +362,16 @@ const getFormItemProps = isPropMode
   ? computed<ComponentSchema>(() => props.componentSchema)
   : computed<ComponentSchema>(() => {
       const schema = innerSchema!;
+      const derivedRequired = derivedState.value?.required;
       let rules =
         show.value &&
         schema.rules?.map((rule) => {
           const processedRule = { ...rule };
 
           if (processedRule.required !== undefined) {
-            // 必填项优先级：fieldState.required > props.required > rules.required
+            // 必填项优先级：derivedState.required > fieldState.required > props.required > rules.required
             processedRule.required =
+              derivedRequired ??
               fieldRequired.value ??
               schema.props?.required ??
               processedRule.required;
@@ -375,7 +386,6 @@ const getFormItemProps = isPropMode
           return processedRule;
         });
 
-      const derivedRequired = derivedState.value?.required;
       const needsRequired =
         derivedRequired === undefined
           ? fieldRequired.value === true || schema.props?.required
@@ -389,7 +399,6 @@ const getFormItemProps = isPropMode
           message: '必填项',
           required: true,
           trigger: ['change', 'blur'],
-          type: 'string',
         };
         if (rules) {
           rules.push(rule);
@@ -629,9 +638,31 @@ function handleCheck(payload: { message?: string; result?: boolean }) {
   checkPayload.value = payload;
 }
 
+// 解析真实组件实例（穿透 AsyncComponentWrapper 获取已解析的子组件实例）
+function resolveTargetComponentInstance(
+  vNode?: null | VNode,
+): AigenNodeInstance {
+  let comp: any = vNode?.component ?? null;
+  if (comp?.type?.name === 'AsyncComponentWrapper') {
+    const inner = comp.subTree?.component;
+    if (
+      inner &&
+      inner.type?.name !== 'AigenControlSkeleton' &&
+      inner.type?.name !== 'AigenBaseLoader' &&
+      inner.type?.name !== 'AigenPanelSkeleton'
+    ) {
+      comp = inner;
+    }
+  }
+  return (comp ?? nodeInstance) as AigenNodeInstance;
+}
+
 // 添加组件实例
 function handleAddComponentInstance(vNode?: VNode) {
   if (isPropMode || !innerSchema) return;
+  if (vNode) {
+    mountedComponentVNode = vNode;
+  }
   if (show.value) {
     // 组件实例不存在时，标记成待加载项，存在时，移除待加载项
     (vNode ? pageManager.mountMonitor.pop : pageManager.mountMonitor.push)(
@@ -639,7 +670,7 @@ function handleAddComponentInstance(vNode?: VNode) {
     );
   }
 
-  const instance = (vNode?.component ?? nodeInstance) as AigenNodeInstance;
+  const instance = resolveTargetComponentInstance(vNode);
   if (!innerSchema.id || !instance) {
     return;
   }
@@ -647,10 +678,21 @@ function handleAddComponentInstance(vNode?: VNode) {
   // 确保 instance.exposed 对象存在
   instance.exposed ??= {};
 
-  // 输入组件则添加setValue方法
+  // 输入组件统一注入 setValue / getValue / reset / clear 方法
   if (innerSchema.input) {
     instance.exposed.setValue = handleUpdate;
     instance.exposed.getValue = getBindValue;
+    if (typeof instance.exposed.reset !== 'function') {
+      instance.exposed.reset = () => {
+        const defaultVal = innerSchema.props?.defaultValue;
+        handleUpdate(
+          defaultVal === undefined ? undefined : deepClone(defaultVal),
+        );
+      };
+    }
+    instance.exposed.clear = () => {
+      handleUpdate(undefined);
+    };
   }
 
   instance.exposed.schema = innerSchema;
@@ -695,10 +737,23 @@ function handleAddComponentInstance(vNode?: VNode) {
   pageManager.addComponentInstance(innerSchema.id, instance, scopeName.value);
 }
 
+// 异步组件首次加载解析完成后，Vue 会将 ref 转发到真实子组件，此处同步重注册真实实例以保留其 defineExpose 方法（如 open/focus/validate）
+if (!isPropMode) {
+  watch(
+    innerComponentRef,
+    (exposed) => {
+      if (!exposed || !mountedComponentVNode) return;
+      handleAddComponentInstance(mountedComponentVNode);
+    },
+    { flush: 'post' },
+  );
+}
+
 /**
  * 移除组件实例
  */
 function handleVnodeUnmounted() {
+  mountedComponentVNode = null;
   if (isPropMode || !innerSchema) return;
   if (innerSchema.id) {
     // 移除实例 及 formItem实例
@@ -860,6 +915,7 @@ if (!isPropMode) {
   >
     <component
       :is="componentRef"
+      ref="innerComponentRef"
       :data-aigen-id="
         hasFormItem && innerSchema?.noFormItem !== true
           ? undefined

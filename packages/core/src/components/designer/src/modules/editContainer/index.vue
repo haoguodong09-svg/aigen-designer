@@ -141,14 +141,19 @@ function handleRangeDragLeave(event: DragEvent) {
 }
 
 function handleEditRangeClick(event: MouseEvent) {
-  // 关联模式期间不触发普通节点选中操作，避免常规编辑工具栏遮挡关联界面
-  if (linkMode.isActive.value) return;
+  // 关联模式或试运行交互演练期间不触发普通节点选中操作，避免拦截真实组件交互或遮挡界面
+  if (
+    linkMode.isActive.value ||
+    pageManager.isInteractiveMode?.value === true
+  ) {
+    return;
+  }
 
   const target = event.target as HTMLElement | null;
   if (!target) return;
 
-  // 如果是点击操作栏或选中框控制柄，不重复处理
-  if (target.closest('.aigen-selected-widget')) {
+  // 如果是点击操作栏、选中框控制柄或事件/联动角标，不重复处理
+  if (target.closest('.aigen-selected-widget, .aigen-event-badge')) {
     return;
   }
 

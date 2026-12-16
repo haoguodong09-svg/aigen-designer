@@ -210,7 +210,10 @@ function handleBadgeClick(event: MouseEvent) {
             <span class="aigen-event-badge-tip-footer-stat">
               {{ tooltipContent.footer }}
             </span>
-            <span class="aigen-event-badge-tip-footer-action">
+            <span
+              class="aigen-event-badge-tip-footer-action"
+              @click="handleBadgeClick"
+            >
               点击打开行为面板
             </span>
           </div>
