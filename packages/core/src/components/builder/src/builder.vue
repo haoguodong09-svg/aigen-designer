@@ -101,6 +101,10 @@ watch(
     adaptLegacySchema(newSchema);
 
     deepCompareAndModify(pageManager.pageSchema, newSchema);
+    // 先同步编译页面脚本（pageSchema.script），确保后续 vars getter 与首屏规则求值可直接调用 funcs 中的自定义函数
+    if (typeof newSchema.script === 'string' && newSchema.script.trim()) {
+      pageManager.setMethods(newSchema.script, true);
+    }
     // 预览/运行态加载或切换 pageSchema 时同步解析页面变量初值、JSExpression 及 getter/setter 访问器
     pageManager.applyVarsSchema(newSchema.vars);
     // schema 应用完成后立即求值一次：首屏联动（数据回填）无需等待用户交互即可生效

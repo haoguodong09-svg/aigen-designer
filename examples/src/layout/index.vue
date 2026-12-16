@@ -1,4 +1,7 @@
 <script lang="ts" setup>
+import { computed } from 'vue';
+import { useRoute } from 'vue-router';
+
 import { useTheme } from '@aigen-designer/hooks';
 import { ConfigProvider, Layout, LayoutContent, theme } from 'ant-design-vue';
 
@@ -6,6 +9,8 @@ import AigenHeader from './components/Header/index.vue';
 import Main from './components/Main/index.vue';
 
 const { isDark } = useTheme();
+const route = useRoute();
+const isStandalone = computed(() => Boolean(route.meta?.standalone));
 </script>
 <template>
   <ConfigProvider
@@ -13,7 +18,8 @@ const { isDark } = useTheme();
       algorithm: isDark ? theme.darkAlgorithm : theme.defaultAlgorithm,
     }"
   >
-    <Layout class="maximize aigen-scoped">
+    <router-view v-if="isStandalone" />
+    <Layout v-else class="maximize aigen-scoped">
       <AigenHeader />
       <Layout>
         <LayoutContent>

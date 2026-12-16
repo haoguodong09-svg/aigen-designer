@@ -242,6 +242,9 @@ importers:
       '@aigen-designer/panel-ui':
         specifier: workspace:*
         version: link:packages/ui-kit/panel-ui
+      '@aigen-designer/preview':
+        specifier: workspace:*
+        version: link:packages/preview
       '@aigen-designer/scripts':
         specifier: workspace:*
         version: link:scripts
@@ -372,6 +375,9 @@ importers:
       '@aigen-designer/panel-ui':
         specifier: workspace:*
         version: link:../packages/ui-kit/panel-ui
+      '@aigen-designer/preview':
+        specifier: workspace:*
+        version: link:../packages/preview
       '@aigen-designer/types':
         specifier: workspace:*
         version: link:../packages/types
@@ -565,6 +571,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@aigen-designer/preview':
+        specifier: workspace:*
+        version: link:../preview
       '@vueuse/core':
         specifier: 'catalog:'
         version: 12.8.2(typescript@5.9.3)
@@ -602,6 +611,21 @@ importers:
       rollup-plugin-node-externals:
         specifier: 'catalog:'
         version: 8.1.2(rollup@4.52.5)
+
+  packages/preview:
+    dependencies:
+      '@aigen-designer/hooks':
+        specifier: workspace:*
+        version: link:../hooks
+      '@aigen-designer/types':
+        specifier: workspace:*
+        version: link:../types
+      '@aigen-designer/utils':
+        specifier: workspace:*
+        version: link:../utils
+      '@vueuse/core':
+        specifier: 'catalog:'
+        version: 12.8.2(typescript@5.9.3)
 
   packages/types: {}
 
@@ -6087,6 +6111,7 @@ packages:
         integrity: sha512-6TDAlDPZxUFCv+fuOkIoXT/V/f3Qbq8e37p+YOiYrUv3v9cc3/6x78VdfPgFVaB9dZYeLUfKgHRebpkm/oP2VQ==,
       }
     engines: { node: '>=0.10.0' }
+    deprecated: Please migrate to image-size@2.x
     hasBin: true
 
   import-cwd@3.0.0:

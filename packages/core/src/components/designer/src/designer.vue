@@ -13,9 +13,18 @@ import {
   providePageManager,
   setLinkModeToggleNotifier,
   useStore,
+  useTheme,
 } from '@aigen-designer/hooks';
 import { pluginManager, prewarmSchemaWorker } from '@aigen-designer/manager';
 import { setupPanel } from '@aigen-designer/panel-ui';
+import {
+  buildPreviewUrl,
+  cleanupExpiredPreviewSnapshots,
+  createPreviewSessionId,
+  normalizePreviewViewport,
+  publishPreviewUpdate,
+  scheduleIdleTask,
+} from '@aigen-designer/preview';
 import {
   deepClone,
   findSchemaById,
@@ -30,17 +39,25 @@ import AigenActivityBar from './modules/activityBar/index.vue';
 import AigenHeader from './modules/header/index.vue';
 import AigenRightSidebar from './modules/rightSidebar/index.vue';
 
-const props = withDefaults(defineProps<DesignerProps>(), {
-  canvasMode: 'desktop',
-  canvasPadding: 16,
-  disabledZoom: false,
-  draggable: true,
-  formMode: false,
-  hiddenHeader: false,
-  lockDefaultSchemaEdit: false,
-  showHiddenItems: true,
-  title: 'AigenDesigner默认项目',
-});
+const props = withDefaults(
+  defineProps<
+    DesignerProps & {
+      previewUrl?: string;
+    }
+  >(),
+  {
+    canvasMode: 'desktop',
+    canvasPadding: 16,
+    disabledZoom: false,
+    draggable: true,
+    formMode: false,
+    hiddenHeader: false,
+    lockDefaultSchemaEdit: false,
+    previewUrl: undefined,
+    showHiddenItems: true,
+    title: 'AigenDesigner默认项目',
+  },
+);
 const emit = defineEmits([
   'ready',
   'save',
@@ -64,6 +81,7 @@ const AigenDesignerSlot = pluginManager.component.get('aigenDesignerSlot');
 const previewRef = ref<null | { handleOpen: () => void }>(null);
 const previewMounted = ref(false);
 const pendingOpenPreview = ref(false);
+const { isDark } = useTheme();
 
 watch(previewRef, (instance) => {
   if (typeof instance?.handleOpen === 'function' && pendingOpenPreview.value) {
@@ -295,10 +313,58 @@ function getData(): PageSchema {
   return deepClone(pageSchema);
 }
 
+// 独立预览新标签页会话状态（在同步点击手势内拉起 window.open，避免异步加载导致浏览器拦截弹窗）
+let previewSessionId = '';
+let lastPreviewBaseUrl = '';
+let previewWindowRef: null | Window = null;
+let stopPreviewSyncWatch: (() => void) | null = null;
+let previewSyncTimer: null | number = null;
+let cancelPreviewIdleSync: (() => void) | null = null;
+let cancelPreviewIdleCleanup: (() => void) | null = null;
+
+function stopPreviewLiveSync() {
+  stopPreviewSyncWatch?.();
+  stopPreviewSyncWatch = null;
+  if (previewSyncTimer !== null) {
+    window.clearTimeout(previewSyncTimer);
+    previewSyncTimer = null;
+  }
+  cancelPreviewIdleSync?.();
+  cancelPreviewIdleSync = null;
+}
+
+function buildStandalonePreviewPayload() {
+  return {
+    canvasMode: normalizePreviewViewport(
+      pageSchema.canvas?.mode ?? props.canvasMode,
+    ),
+    canvasPadding: props.canvasPadding,
+    hideConfirm: props.hidePreviewConfirm,
+    schema: pageSchema,
+    theme: (isDark.value ? 'dark' : 'light') as 'dark' | 'light',
+    title: props.title || '页面预览',
+    updatedAt: Date.now(),
+  };
+}
+
+function flushStandalonePreviewSync() {
+  if (!previewSessionId) return;
+  if (previewSyncTimer !== null) {
+    window.clearTimeout(previewSyncTimer);
+    previewSyncTimer = null;
+  }
+  cancelPreviewIdleSync?.();
+  cancelPreviewIdleSync = null;
+  if (!previewWindowRef || !previewWindowRef.closed) {
+    publishPreviewUpdate(previewSessionId, buildStandalonePreviewPayload());
+  }
+}
+
 /**
  * 保存数据
  */
 function handleSave() {
+  flushStandalonePreviewSync();
   emit('save', getData());
 }
 
@@ -316,9 +382,107 @@ function handleImported(data: PageSchema) {
 }
 
 /**
- * 预览（按需挂载预览弹窗，避免首屏加载 AigenBuilder 与 Modal）
+ * 4x CPU 友好热同步：仅在独立预览标签页存活期间监听 O(1) 浅层 revoke 信号，
+ * 通过 240ms 防抖 + 空闲宏任务合并序列化与 BroadcastChannel 推送，零阻塞拖拽与输入帧。
+ */
+function ensurePreviewLiveSync() {
+  if (stopPreviewSyncWatch) return;
+  stopPreviewSyncWatch = watch(
+    [
+      () => revoke.currentRecord.value,
+      () => revoke.recordList.value.length,
+      () => revoke.undoList.value.length,
+      () => isDark.value,
+      () => pageSchema.css,
+      () => pageSchema.script,
+      () => pageSchema.canvas?.mode,
+    ],
+    () => {
+      if (!previewSessionId) return;
+      if (previewWindowRef && previewWindowRef.closed) {
+        previewWindowRef = null;
+        stopPreviewLiveSync();
+        return;
+      }
+
+      if (previewSyncTimer !== null) {
+        window.clearTimeout(previewSyncTimer);
+      }
+      cancelPreviewIdleSync?.();
+
+      previewSyncTimer = window.setTimeout(() => {
+        previewSyncTimer = null;
+        cancelPreviewIdleSync = scheduleIdleTask(() => {
+          cancelPreviewIdleSync = null;
+          if (previewWindowRef && previewWindowRef.closed) {
+            previewWindowRef = null;
+            stopPreviewLiveSync();
+            return;
+          }
+          publishPreviewUpdate(
+            previewSessionId,
+            buildStandalonePreviewPayload(),
+          );
+        }, 400);
+      }, 240);
+    },
+  );
+}
+
+function openStandalonePreviewSync(baseUrl: string): boolean {
+  if (typeof window === 'undefined') return false;
+  if (!previewSessionId) {
+    previewSessionId = createPreviewSessionId();
+  }
+
+  const payload = buildStandalonePreviewPayload();
+  publishPreviewUpdate(previewSessionId, payload);
+
+  cancelPreviewIdleCleanup?.();
+  cancelPreviewIdleCleanup = scheduleIdleTask(() => {
+    cancelPreviewIdleCleanup = null;
+    cleanupExpiredPreviewSnapshots(previewSessionId);
+  });
+
+  const targetUrl = buildPreviewUrl(baseUrl, {
+    sessionId: previewSessionId,
+    theme: payload.theme,
+  });
+  const windowName = `aigen_preview_${previewSessionId}`;
+
+  if (
+    previewWindowRef &&
+    !previewWindowRef.closed &&
+    lastPreviewBaseUrl === baseUrl
+  ) {
+    try {
+      previewWindowRef.focus();
+      ensurePreviewLiveSync();
+      return true;
+    } catch {
+      // 句柄失效时回退重新打开
+    }
+  }
+
+  // 部分浏览器/内置 Webview 在隔离安全策略下成功打开新标签页但会返回 null（类似 noopener），
+  // 配置了 previewUrl 时严格保持独立标签页语义，绝不在原设计器标签页叠加打开同页预览。
+  const opened = window.open(targetUrl, windowName);
+  lastPreviewBaseUrl = baseUrl;
+  previewWindowRef = opened ?? null;
+  ensurePreviewLiveSync();
+  return true;
+}
+
+/**
+ * 预览：
+ * 1. 若配置了 previewUrl，在当前同步点击手势内打开独立新标签页（设计器原标签页保持干净编辑态，零预览组件开销）；
+ * 2. 未配置 previewUrl 时，按需挂载同页全视口纯净工作台。
  */
 function handlePreview() {
+  const configuredUrl = props.previewUrl?.trim();
+  if (configuredUrl && openStandalonePreviewSync(configuredUrl)) {
+    return;
+  }
   previewMounted.value = true;
   if (typeof previewRef.value?.handleOpen === 'function') {
     previewRef.value.handleOpen();
@@ -353,6 +517,9 @@ watchEffect(() => {
 });
 
 onUnmounted(() => {
+  stopPreviewLiveSync();
+  cancelPreviewIdleCleanup?.();
+  cancelPreviewIdleCleanup = null;
   if (stopModalSchemaWatch) {
     stopModalSchemaWatch();
     stopModalSchemaWatch = null;

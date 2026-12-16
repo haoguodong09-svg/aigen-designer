@@ -1,0 +1,694 @@
+// AigenDesigner 企业级独立运行态预览工作台样式
+// 对标 OpenTiny TinyEngine preview.html 极简美学，100% 基于 --aigen-* OKLCH 语义令牌
+
+.aigen-preview-overlay-root {
+  position: fixed;
+  inset: 0;
+  // 严格低于 Antd (1000+) / ElementPlus (2000+) / NaiveUI (2000+) 运行时弹层与消息提示
+  z-index: 999;
+  outline: none;
+}
+
+.aigen-preview-workspace {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  background: var(--aigen-background, #ffffff);
+  color: var(--aigen-text-main, #1f2937);
+  font-size: var(--aigen-text-md, 14px);
+  box-sizing: border-box;
+  overflow: hidden;
+
+  &.is-resizing {
+    cursor: col-resize;
+    user-select: none;
+
+    .aigen-preview-stage-scroll {
+      pointer-events: none;
+    }
+  }
+}
+
+// 40px 极简顶栏（左胶囊 | 中留白 | 右调试模式开关）
+.aigen-preview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 14px;
+  background: var(--aigen-background, #ffffff);
+  border-bottom: 1px solid var(--aigen-border, #e5e7eb);
+  box-sizing: border-box;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.aigen-preview-toolbar__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aigen-preview-toolbar__center {
+  flex: 1;
+  min-width: 0;
+}
+
+.aigen-preview-toolbar__right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.aigen-preview-back-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--aigen-text-secondary, #4b5563);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 0.15s cubic-bezier(0.2, 0, 0, 1),
+    color 0.15s cubic-bezier(0.2, 0, 0, 1);
+
+  &:hover {
+    background: var(--aigen-muted, #f3f4f6);
+    color: var(--aigen-text-main, #111827);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary, #1677ff);
+    outline-offset: 1px;
+  }
+}
+
+// TinyEngine 同款极简浅灰胶囊面包屑
+.aigen-preview-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  max-width: 320px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 4px;
+  background: var(--aigen-muted, #f2f3f5);
+  color: var(--aigen-text-secondary, #374151);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.aigen-preview-breadcrumb__prefix {
+  color: var(--aigen-text-helper, #6b7280);
+  flex-shrink: 0;
+}
+
+.aigen-preview-breadcrumb__title {
+  color: var(--aigen-text-main, #1f2937);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aigen-preview-sync-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--aigen-text-helper, #6b7280);
+  white-space: nowrap;
+}
+
+.aigen-preview-sync-hint__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+}
+
+// 原生轻量开关（对标 TinyEngine 调试模式 Switch）
+.aigen-preview-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.aigen-preview-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 30px;
+  height: 17px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(
+    in srgb,
+    var(--aigen-muted-foreground, #9ca3af) 42%,
+    var(--aigen-background, #ffffff)
+  );
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color 0.16s cubic-bezier(0.2, 0, 0, 1);
+
+  &.is-checked {
+    background: var(--aigen-primary, #1677ff);
+
+    .aigen-preview-switch__thumb {
+      transform: translateX(13px);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary, #1677ff);
+    outline-offset: 2px;
+  }
+}
+
+.aigen-preview-switch__thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px oklch(0 0 0 / 18%);
+  transition: transform 0.16s cubic-bezier(0.2, 0, 0, 1);
+}
+
+.aigen-preview-switch-text {
+  font-size: 12px;
+  color: var(--aigen-text-secondary, #4b5563);
+  line-height: 1;
+}
+
+// 分屏主区域
+.aigen-preview-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+// 左侧调试面板（仅调试态渲染）
+.aigen-preview-debug-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 260px;
+  max-width: 65%;
+  height: 100%;
+  background: var(--aigen-sidebar, #fafafa);
+  border-right: 1px solid var(--aigen-border, #e5e7eb);
+  box-sizing: border-box;
+  contain: layout style;
+}
+
+// 36px 二级细线栏（左侧 Tab / 右侧 PREVIEW 栏共用节奏）
+.aigen-preview-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  background: var(--aigen-background, #ffffff);
+  border-bottom: 1px solid var(--aigen-border, #e5e7eb);
+  box-sizing: border-box;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.aigen-preview-subbar__title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--aigen-text-helper, #6b7280);
+}
+
+.aigen-preview-subbar__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.aigen-preview-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+}
+
+.aigen-preview-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--aigen-text-helper, #6b7280);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+
+  &:hover {
+    color: var(--aigen-text-main, #111827);
+  }
+
+  &.is-active {
+    color: var(--aigen-primary, #1677ff);
+
+    &::after {
+      content: '';
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: 0;
+      height: 2px;
+      border-radius: 1px;
+      background: var(--aigen-primary, #1677ff);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary, #1677ff);
+    outline-offset: -2px;
+  }
+}
+
+.aigen-preview-micro-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--aigen-border, #e5e7eb);
+  border-radius: 4px;
+  background: var(--aigen-background, #ffffff);
+  color: var(--aigen-text-secondary, #374151);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+
+  &:hover {
+    background: var(--aigen-muted, #f3f4f6);
+    color: var(--aigen-text-main, #111827);
+  }
+
+  &.is-primary {
+    border-color: color-mix(
+      in oklch,
+      var(--aigen-primary, #1677ff) 32%,
+      var(--aigen-border, #e5e7eb)
+    );
+    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.06));
+    color: var(--aigen-primary, #1677ff);
+
+    &:hover {
+      background: color-mix(
+        in oklch,
+        var(--aigen-primary, #1677ff) 12%,
+        transparent
+      );
+    }
+  }
+
+  &.is-active {
+    border-color: var(--aigen-primary, #1677ff);
+    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.06));
+    color: var(--aigen-primary, #1677ff);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary, #1677ff);
+    outline-offset: 1px;
+  }
+}
+
+.aigen-preview-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  border-bottom: 1px solid var(--aigen-border, #e5e7eb);
+
+  &.is-success {
+    background: color-mix(in srgb, #10b981 10%, var(--aigen-background, #fff));
+    color: #047857;
+
+    .aigen-preview-status-bar__dot {
+      background: #10b981;
+    }
+  }
+
+  &.is-error {
+    background: color-mix(
+      in srgb,
+      var(--aigen-destructive, #ef4444) 10%,
+      var(--aigen-background, #fff)
+    );
+    color: var(--aigen-destructive, #dc2626);
+
+    .aigen-preview-status-bar__dot {
+      background: var(--aigen-destructive, #ef4444);
+    }
+  }
+}
+
+.aigen-preview-status-bar__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.aigen-preview-code-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  box-sizing: border-box;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: color-mix(
+      in srgb,
+      var(--aigen-foreground, #111827) 18%,
+      transparent
+    );
+    border-radius: 3px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+.aigen-preview-code {
+  margin: 0;
+  font-family:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono',
+    monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  color: var(--aigen-text-main, #1f2937);
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+
+// 4px 可拖拽分隔柄
+.aigen-preview-resizer {
+  position: relative;
+  width: 5px;
+  margin-left: -2px;
+  margin-right: -3px;
+  cursor: col-resize;
+  z-index: 4;
+  flex-shrink: 0;
+
+  &::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 2px;
+    width: 2px;
+    background: transparent;
+    transition: background-color 0.15s ease;
+  }
+
+  &:hover::after {
+    background: var(--aigen-primary, #1677ff);
+  }
+}
+
+// 右侧预览舞台区域
+.aigen-preview-stage-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: var(--aigen-background, #ffffff);
+  contain: layout style;
+}
+
+.aigen-preview-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 5px;
+  background: var(--aigen-muted, #f3f4f6);
+  gap: 2px;
+}
+
+.aigen-preview-segmented__btn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--aigen-text-helper, #6b7280);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+
+  &:hover {
+    color: var(--aigen-text-main, #111827);
+  }
+
+  &.is-active {
+    background: var(--aigen-background, #ffffff);
+    color: var(--aigen-text-main, #111827);
+    box-shadow: 0 1px 2px oklch(0 0 0 / 8%);
+  }
+}
+
+.aigen-preview-width-readout {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--aigen-text-helper, #6b7280);
+  min-width: 38px;
+  text-align: right;
+}
+
+.aigen-preview-vdivider {
+  width: 1px;
+  height: 14px;
+  background: var(--aigen-border, #e5e7eb);
+  flex-shrink: 0;
+}
+
+.aigen-preview-stage-scroll {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: auto;
+  background: var(--aigen-background, #ffffff);
+  box-sizing: border-box;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: color-mix(
+      in srgb,
+      var(--aigen-foreground, #111827) 18%,
+      transparent
+    );
+    border-radius: 3px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  &.is-framed {
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 20px 16px;
+    background: var(--aigen-canvas-container-background, #f5f7fa);
+  }
+}
+
+.aigen-preview-surface {
+  width: 100%;
+  min-height: 100%;
+  background: var(--aigen-background, #ffffff);
+  box-sizing: border-box;
+
+  &.is-framed {
+    max-width: 100%;
+    min-height: calc(100% - 4px);
+    border: 1px solid var(--aigen-border, #e5e7eb);
+    border-radius: var(--aigen-radius, 6px);
+    box-shadow: 0 4px 16px oklch(0 0 0 / 6%);
+    overflow-x: auto;
+
+    // 窄视口（390px 手机端）下宽表格允许局部横向滚动，避免列内容被硬裁切
+    .ant-table-wrapper,
+    .ant-table-container,
+    .el-table,
+    .n-data-table {
+      max-width: 100%;
+      overflow-x: auto;
+    }
+  }
+}
+
+.aigen-preview-surface__inner {
+  width: 100%;
+  min-height: 100%;
+  box-sizing: border-box;
+}
+
+// 极简企业级空态
+.aigen-preview-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: 40px 24px;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.aigen-preview-empty__icon {
+  color: var(--aigen-muted-foreground, #9ca3af);
+  opacity: 0.7;
+  margin-bottom: 12px;
+}
+
+.aigen-preview-empty__title {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--aigen-text-main, #1f2937);
+}
+
+.aigen-preview-empty__desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--aigen-text-helper, #6b7280);
+  max-width: 360px;
+  line-height: 1.6;
+}
+
+.aigen-preview-empty__action {
+  margin-top: 16px;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--aigen-border, #e5e7eb);
+  border-radius: var(--aigen-radius, 6px);
+  background: var(--aigen-background, #ffffff);
+  color: var(--aigen-text-main, #1f2937);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+
+  &:hover {
+    background: var(--aigen-muted, #f3f4f6);
+  }
+}
+
+// 过渡动效
+.aigen-preview-fade-enter-active,
+.aigen-preview-fade-leave-active {
+  transition: opacity 0.15s cubic-bezier(0.2, 0, 0, 1);
+}
+
+.aigen-preview-fade-enter-from,
+.aigen-preview-fade-leave-to {
+  opacity: 0;
+}
+
+.aigen-preview-sync-fade-enter-active,
+.aigen-preview-sync-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.aigen-preview-sync-fade-enter-from,
+.aigen-preview-sync-fade-leave-to {
+  opacity: 0;
+}
+
+.dark {
+  .aigen-preview-status-bar.is-success {
+    color: #34d399;
+  }
+}
+
+@media (max-width: 820px) {
+  .aigen-preview-split {
+    flex-direction: column;
+  }
+
+  .aigen-preview-debug-pane {
+    flex-basis: 42% !important;
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--aigen-border, #e5e7eb);
+  }
+
+  .aigen-preview-resizer,
+  .aigen-preview-width-readout {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aigen-preview-fade-enter-active,
+  .aigen-preview-fade-leave-active,
+  .aigen-preview-sync-fade-enter-active,
+  .aigen-preview-sync-fade-leave-active,
+  .aigen-preview-switch,
+  .aigen-preview-switch__thumb,
+  .aigen-preview-back-btn,
+  .aigen-preview-micro-btn {
+    transition: none;
+  }
+}

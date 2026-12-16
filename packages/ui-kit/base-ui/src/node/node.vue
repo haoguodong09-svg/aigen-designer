@@ -536,8 +536,14 @@ const getProps = isPropMode
           Object.keys(schema.on).forEach((item) => {
             onEvent[`on${capitalizeFirstLetter(item)}`] = (
               ...args: unknown[]
-            ) =>
-              pageManager.doActions(schema.on![item], scopeName.value, ...args);
+            ) => {
+              const rowCtx = tableRowScope?.value;
+              return pageManager.doActions(
+                schema.on![item],
+                scopeName.value,
+                ...(rowCtx ? [...args, rowCtx] : args),
+              );
+            };
           });
       }
 

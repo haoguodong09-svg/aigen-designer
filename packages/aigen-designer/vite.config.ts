@@ -19,6 +19,7 @@ const INTERNAL_ALIAS_PACKAGES = [
   '@aigen-designer/hooks',
   '@aigen-designer/manager',
   '@aigen-designer/panel-ui',
+  '@aigen-designer/preview',
   '@aigen-designer/types',
   '@aigen-designer/utils',
 ];
@@ -159,6 +160,10 @@ export default defineConfig({
       '@aigen-designer/panel-ui': path.resolve(
         __dirname,
         '../ui-kit/panel-ui/src/index',
+      ),
+      '@aigen-designer/preview': path.resolve(
+        __dirname,
+        '../preview/src/index',
       ),
       '@aigen-designer/types': path.resolve(__dirname, '../types/src/index'),
       // '@aigen-designer/ui': path.resolve(__dirname, '../ui/'),

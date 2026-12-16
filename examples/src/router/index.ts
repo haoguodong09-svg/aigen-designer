@@ -128,6 +128,15 @@ const routes = [
     path: '/',
     redirect: '/ant-designe-vue/designer/basic',
   },
+  {
+    component: () => import('@/views/preview/index.vue'),
+    meta: {
+      standalone: true,
+      title: '页面预览',
+    },
+    name: 'standalonePreview',
+    path: '/:ui/preview',
+  },
   ...frameworkRoutes,
   // Resolve refresh page, route warnings
   {

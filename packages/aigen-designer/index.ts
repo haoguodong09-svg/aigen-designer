@@ -8,6 +8,8 @@ export * from '@aigen-designer/hooks';
 
 export * from '@aigen-designer/manager';
 
+export * from '@aigen-designer/preview';
+
 export * from '@aigen-designer/types';
 
 export * from '@aigen-designer/utils';

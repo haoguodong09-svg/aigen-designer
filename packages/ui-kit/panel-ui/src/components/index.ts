@@ -19,13 +19,32 @@ import BuiltinVideo from './Builtin/video';
 import MonacoEditor from './MonacoEditor';
 import Page from './Page';
 
+const RUNTIME_BUILTIN_COMPONENTS = [
+  Page,
+  BuiltinDiv,
+  BuiltinFlexBox,
+  BuiltinP,
+  BuiltinSpan,
+  BuiltinText,
+  BuiltinHeading,
+  BuiltinA,
+  BuiltinHr,
+  BuiltinImg,
+  BuiltinIcon,
+  BuiltinVideo,
+  BuiltinSlot,
+];
+
 /**
- * 初始化页面组件
+ * 初始化页面及运行态基础内置组件（div / span / flex-box / text 等）
+ * 确保独立预览页（AigenPreviewPage）与 AigenBuilder 在不加载设计器面板时也能完整渲染全部基础容器
  * @param pluginManager
  * @returns {void}
  */
 export function setupPage(pluginManager: PluginManager): void {
-  pluginManager.component.register(Page);
+  RUNTIME_BUILTIN_COMPONENTS.forEach((item) => {
+    pluginManager.component.register(item);
+  });
 }
 
 /**
@@ -90,22 +109,7 @@ export function setupComponent(pluginManager: PluginManager): void {
 
   pluginManager.component.add('AigenNode', AigenNode);
 
-  const componentArray = [
-    MonacoEditor,
-    AigenField,
-    BuiltinDiv,
-    BuiltinFlexBox,
-    BuiltinP,
-    BuiltinSpan,
-    BuiltinText,
-    BuiltinHeading,
-    BuiltinA,
-    BuiltinHr,
-    BuiltinImg,
-    BuiltinIcon,
-    BuiltinVideo,
-    BuiltinSlot,
-  ];
+  const componentArray = [MonacoEditor, AigenField];
 
   setupPage(pluginManager);
 

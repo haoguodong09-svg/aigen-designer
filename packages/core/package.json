@@ -27,6 +27,7 @@
   },
   "main": "src/index.ts",
   "dependencies": {
+    "@aigen-designer/preview": "workspace:*",
     "@vueuse/core": "catalog:",
     "monaco-editor": "catalog:",
     "vue-draggable-plus": "catalog:"
