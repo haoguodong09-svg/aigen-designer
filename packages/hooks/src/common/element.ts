@@ -157,27 +157,52 @@ export function useElementZoom(draggableElRef: Ref<HTMLDivElement | null>) {
 }
 
 /**
- * 创建定时任务hooks
+ * 创建定时任务hooks（使用 rAF 驱动，避免 setInterval 在高负载下堆积重排）
  * @param handler 任务函数
- * @param timeout 任务间隔
+ * @param timeout 无 rAF 环境降级间隔
  */
 export function useTimedQuery(handler: () => void, timeout = 16.66) {
+  let rafId: number | undefined;
   let timer: number | undefined;
+  let running = false;
+
+  function scheduleNext() {
+    if (!running) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        if (!running) return;
+        handler();
+        scheduleNext();
+      });
+    } else {
+      timer = window.setTimeout(() => {
+        if (!running) return;
+        handler();
+        scheduleNext();
+      }, timeout);
+    }
+  }
 
   /**
    * 开始任务执行
    */
   function startTimedQuery() {
     stopTimedQuery();
-    timer = window.setInterval(handler, timeout);
+    running = true;
+    scheduleNext();
   }
 
   /**
    * 结束任务执行
    */
   function stopTimedQuery() {
+    running = false;
+    if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = undefined;
+    }
     if (timer !== undefined) {
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       timer = undefined;
     }
   }

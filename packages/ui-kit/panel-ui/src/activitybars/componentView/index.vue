@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { ComponentSchema } from '@aigen-designer/types';
 
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
 import {
   AigenCollapse,
@@ -116,10 +116,85 @@ function handleClick(schema: ComponentSchema) {
 }
 const canvasDrag = useCanvasDrag();
 
+const preloadedTypes = new Set<string>();
+
+/**
+ * 预加载物料组件及其常用表单/编辑器伴随依赖，消除松手后冷启动延迟
+ */
+function preloadItem(schema: ComponentSchema) {
+  if (!schema?.type || preloadedTypes.has(schema.type)) return;
+  preloadedTypes.add(schema.type);
+  void pluginManager.component.preload?.(schema.type);
+  const config = pluginManager.component.getConfigByType(schema.type);
+  if (schema.input || config?.defaultSchema?.input) {
+    void pluginManager.component.preload?.('form-item');
+  }
+  const attrs = config?.config?.attribute;
+  if (Array.isArray(attrs)) {
+    for (const attr of attrs) {
+      if (attr?.type) {
+        void pluginManager.component.preload?.(attr.type);
+      }
+    }
+  }
+}
+
+const IDLE_WARMUP_BATCHES = [
+  ['form-item', 'div', 'flex-box', 'button', 'input'],
+  ['select', 'row', 'col', 'date', 'switch'],
+  ['AigenRuleEditor', 'AigenOptionsEditor', 'AigenInputSize', 'card'],
+];
+
+let warmupTimer: number | undefined;
+let warmupIdleId: number | undefined;
+let warmupDisposed = false;
+
+function scheduleIdleWarmup(batchIndex = 0) {
+  if (warmupDisposed || batchIndex >= IDLE_WARMUP_BATCHES.length) return;
+  const runBatch = () => {
+    if (warmupDisposed) return;
+    for (const type of IDLE_WARMUP_BATCHES[batchIndex]) {
+      void pluginManager.component.preload?.(type);
+    }
+    scheduleIdleWarmup(batchIndex + 1);
+  };
+
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.requestIdleCallback === 'function'
+  ) {
+    warmupIdleId = window.requestIdleCallback(runBatch, { timeout: 1500 });
+  } else {
+    warmupTimer = window.setTimeout(runBatch, 120);
+  }
+}
+
+onMounted(() => {
+  warmupDisposed = false;
+  warmupTimer = window.setTimeout(() => scheduleIdleWarmup(0), 200);
+});
+
+onUnmounted(() => {
+  warmupDisposed = true;
+  if (warmupTimer !== undefined) {
+    window.clearTimeout(warmupTimer);
+    warmupTimer = undefined;
+  }
+  if (
+    warmupIdleId !== undefined &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelIdleCallback === 'function'
+  ) {
+    window.cancelIdleCallback(warmupIdleId);
+    warmupIdleId = undefined;
+  }
+});
+
 /**
  * 物料拖拽发起（完全解耦 DOM，直接向全局画布拖拽状态机分发）
  */
 function handleDragStart(schema: ComponentSchema, event: DragEvent) {
+  preloadItem(schema);
   if (event.dataTransfer) {
     event.dataTransfer.setData('application/json', JSON.stringify(schema));
     event.dataTransfer.effectAllowed = 'copy';
@@ -175,6 +250,7 @@ function handleDragEnd() {
                 :key="item.type"
                 class="aigen-component-item flex cursor-grab items-center truncate"
                 draggable="true"
+                @pointerenter="preloadItem(item)"
                 @dragstart="handleDragStart(item, $event)"
                 @dragend="handleDragEnd"
                 @click="handleClick(item)"

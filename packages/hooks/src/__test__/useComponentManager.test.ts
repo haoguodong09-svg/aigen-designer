@@ -3,7 +3,8 @@ import type {
   ComponentSchema,
 } from '@aigen-designer/types';
 
-import { describe, expect, it } from 'vitest';
+import { defineComponent, h } from 'vue';
+import { describe, expect, it, vi } from 'vitest';
 
 // 先触发 @aigen-designer/manager 侧求值（hooks ↔ utils ↔ base-ui ↔ manager 存在
 // 循环依赖，先导入 manager 可让循环按应用内的求值顺序完整走完，避免 useComponentManager 未定义）
@@ -134,5 +135,44 @@ describe('useComponentManager', () => {
     // 重新注册同 type 时优先级不会残留
     manager.registerComponent(createConfig('input', '表单', true));
     expect(manager.getComponent('input')).toBeDefined();
+  });
+
+  it('preloadComponent 并发去重、缓存同步直出与 removeComponent 清理', async () => {
+    const manager = useComponentManager();
+    const AsyncComp = defineComponent({
+      name: 'PreloadTarget',
+      setup() {
+        return () => h('div', 'ok');
+      },
+    });
+    const loader = vi.fn(async () => ({ default: AsyncComp }));
+
+    manager.addComponent('async-target', loader);
+    expect(manager.getResolvedComponent('async-target')).toBeNull();
+
+    // 并发多次 preload 仅触发一次底层 loader
+    const p1 = manager.preloadComponent('async-target');
+    const p2 = manager.preloadComponent('async-target');
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(r1).toBe(AsyncComp);
+    expect(r2).toBe(AsyncComp);
+    expect(manager.getResolvedComponent('async-target')).toBe(AsyncComp);
+    expect(manager.getComponent('async-target')).toBe(AsyncComp);
+
+    // 再次 preload 直接命中缓存
+    const r3 = await manager.preloadComponent('async-target');
+    expect(r3).toBe(AsyncComp);
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    // removeComponent 清理缓存与 loader
+    manager.removeComponent('async-target');
+    expect(manager.getResolvedComponent('async-target')).toBeNull();
+    expect(await manager.preloadComponent('async-target')).toBeNull();
+
+    // 同步注册的对象组件可直接同步命中 getResolvedComponent
+    manager.addComponent('sync-target', AsyncComp);
+    expect(manager.getResolvedComponent('sync-target')).toBe(AsyncComp);
   });
 });

@@ -430,3 +430,82 @@ export function commitCanvasDrop(
     }
   }
 }
+
+let sharedDragOverRafId: null | number = null;
+let sharedPendingDragOverTask: (() => void) | null = null;
+let lastSharedDragTarget: EventTarget | null = null;
+let lastSharedClientX = Number.NaN;
+let lastSharedClientY = Number.NaN;
+
+/**
+ * 判断 dragover 指针相对上次位置是否未实质移动（同目标且位移 <= 2px）
+ */
+export function shouldSkipDragOverEvent(event: DragEvent): boolean {
+  const target = event.target;
+  if (
+    target === lastSharedDragTarget &&
+    Math.abs(event.clientX - lastSharedClientX) <= 2 &&
+    Math.abs(event.clientY - lastSharedClientY) <= 2
+  ) {
+    return true;
+  }
+  lastSharedDragTarget = target;
+  lastSharedClientX = event.clientX;
+  lastSharedClientY = event.clientY;
+  return false;
+}
+
+/**
+ * 全画布统一的 rAF dragover 调度器：后触发的容器自动覆盖先前未执行帧，消除嵌套容器间 rAF 竞争
+ */
+export function scheduleCanvasDragOver(task: () => void): void {
+  sharedPendingDragOverTask = task;
+  if (sharedDragOverRafId !== null) return;
+  if (typeof requestAnimationFrame === 'function') {
+    sharedDragOverRafId = requestAnimationFrame(() => {
+      sharedDragOverRafId = null;
+      const run = sharedPendingDragOverTask;
+      sharedPendingDragOverTask = null;
+      run?.();
+    });
+  } else {
+    sharedPendingDragOverTask = null;
+    task();
+  }
+}
+
+/**
+ * 在 drop 时立即同步冲刷挂起的 dragover 计算，避免丢帧导致落点偏差
+ */
+export function flushCanvasDragOver(): void {
+  if (
+    sharedDragOverRafId !== null &&
+    typeof cancelAnimationFrame === 'function'
+  ) {
+    cancelAnimationFrame(sharedDragOverRafId);
+  }
+  sharedDragOverRafId = null;
+  const run = sharedPendingDragOverTask;
+  sharedPendingDragOverTask = null;
+  lastSharedDragTarget = null;
+  lastSharedClientX = Number.NaN;
+  lastSharedClientY = Number.NaN;
+  run?.();
+}
+
+/**
+ * 取消全画布挂起的 dragover 任务并重置指针去重状态
+ */
+export function cancelCanvasDragOver(): void {
+  if (
+    sharedDragOverRafId !== null &&
+    typeof cancelAnimationFrame === 'function'
+  ) {
+    cancelAnimationFrame(sharedDragOverRafId);
+  }
+  sharedDragOverRafId = null;
+  sharedPendingDragOverTask = null;
+  lastSharedDragTarget = null;
+  lastSharedClientX = Number.NaN;
+  lastSharedClientY = Number.NaN;
+}

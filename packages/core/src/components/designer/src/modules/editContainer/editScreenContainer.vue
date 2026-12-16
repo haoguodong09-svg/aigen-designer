@@ -3,6 +3,7 @@ import {
   computed,
   nextTick,
   onMounted,
+  onUnmounted,
   ref,
   shallowRef,
   watch,
@@ -22,6 +23,7 @@ import { useElementSize, useResizeObserver, watchOnce } from '@vueuse/core';
 
 import CanvasBreadcrumb from './CanvasBreadcrumb.vue';
 import CanvasModalDock from './CanvasModalDock.vue';
+import { cancelCanvasDragOver } from './dragDropHelper';
 import Toolbar from './toolbar.vue';
 
 const { pageSchema, props } = useDesignerContext();
@@ -38,48 +40,73 @@ const { canvasScale, handleZoom } = useElementZoom(draggableElRef);
 const AigenContextMenu = pluginManager.component.get('aigenContextMenu');
 const canvasDrag = useCanvasDrag();
 
+let cachedEditRangeEl: HTMLElement | null = null;
+let edgeScrollRafId: null | number = null;
+let pendingEdgeScrollClientY = 0;
+
+function cancelEdgeScrollCheck() {
+  if (edgeScrollRafId !== null) {
+    cancelAnimationFrame(edgeScrollRafId);
+    edgeScrollRafId = null;
+  }
+}
+
 /**
  * 获取画布实际承担纵向滚动的容器（仅当 .aigen-edit-range 自身存在纵向溢出时才允许滚动，
  * 避免回退到外层 editScreenContainerRef 导致拖拽组件时整个画布上下移动）
  */
 function getVerticalScrollTarget(): HTMLElement | null {
   if (!editScreenContainerRef.value) return null;
-  const editRange = editScreenContainerRef.value.querySelector(
-    '.aigen-edit-range',
-  ) as HTMLElement | null;
-  if (editRange && editRange.scrollHeight > editRange.clientHeight) {
-    return editRange;
+  if (!cachedEditRangeEl || !cachedEditRangeEl.isConnected) {
+    cachedEditRangeEl = editScreenContainerRef.value.querySelector(
+      '.aigen-edit-range',
+    ) as HTMLElement | null;
+  }
+  if (
+    cachedEditRangeEl &&
+    cachedEditRangeEl.scrollHeight > cachedEditRangeEl.clientHeight
+  ) {
+    return cachedEditRangeEl;
   }
   return null;
 }
 
 /**
- * 拖拽边缘自适应平滑滚动（对标 TinyEngine smoothScroll）
+ * 拖拽边缘自适应平滑滚动（对标 TinyEngine smoothScroll，合并至 rAF 节流）
  */
 function handleContainerDragOver(event: DragEvent) {
   if (!canvasDrag.isDragging.value) return;
-  const scrollTarget = getVerticalScrollTarget();
-  if (!scrollTarget) {
-    canvasDrag.stopSmoothScroll();
-    return;
-  }
+  pendingEdgeScrollClientY = event.clientY;
+  if (edgeScrollRafId !== null) return;
 
-  const rect = scrollTarget.getBoundingClientRect();
-  const y = event.clientY - rect.top;
-  const threshold = 40;
+  edgeScrollRafId = requestAnimationFrame(() => {
+    edgeScrollRafId = null;
+    if (!canvasDrag.isDragging.value) return;
+    const scrollTarget = getVerticalScrollTarget();
+    if (!scrollTarget) {
+      canvasDrag.stopSmoothScroll();
+      return;
+    }
 
-  if (y >= 0 && y < threshold) {
-    canvasDrag.startSmoothScroll(scrollTarget, 'up', 25);
-  } else if (y <= rect.height && rect.height - y < threshold) {
-    canvasDrag.startSmoothScroll(scrollTarget, 'down', 25);
-  } else {
-    canvasDrag.stopSmoothScroll();
-  }
+    const rect = scrollTarget.getBoundingClientRect();
+    const y = pendingEdgeScrollClientY - rect.top;
+    const threshold = 40;
+
+    if (y >= 0 && y < threshold) {
+      canvasDrag.startSmoothScroll(scrollTarget, 'up', 25);
+    } else if (y <= rect.height && rect.height - y < threshold) {
+      canvasDrag.startSmoothScroll(scrollTarget, 'down', 25);
+    } else {
+      canvasDrag.stopSmoothScroll();
+    }
+  });
 }
 
 function handleContainerDragLeave(event: DragEvent) {
   if (!editScreenContainerRef.value) return;
   if (isPointerOutsideElement(editScreenContainerRef.value, event)) {
+    cancelEdgeScrollCheck();
+    cancelCanvasDragOver();
     canvasDrag.stopSmoothScroll();
     canvasDrag.clearDragOver();
   }
@@ -145,6 +172,9 @@ watchEffect(updateSizeBoxStyle);
 
 // 监听 `sizeBoxStyle` 的变化，DOM 更新后调用 `updateCanvasAttribute` 函数。
 onMounted(() => {
+  cachedEditRangeEl = editScreenContainerRef.value?.querySelector(
+    '.aigen-edit-range',
+  ) as HTMLElement | null;
   watch(
     sizeBoxStyle,
     () => {
@@ -152,6 +182,11 @@ onMounted(() => {
     },
     { immediate: true },
   );
+});
+
+onUnmounted(() => {
+  cancelEdgeScrollCheck();
+  cachedEditRangeEl = null;
 });
 
 // 更新 `getCanvasAttribute`，将当前画布元素的大小赋值给它。

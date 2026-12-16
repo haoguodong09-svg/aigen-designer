@@ -7,9 +7,9 @@ import type {
   ComponentType,
 } from '@aigen-designer/types';
 
-import type { AsyncComponentLoader } from 'vue';
+import type { AsyncComponentLoader, Component } from 'vue';
 
-import { ref } from 'vue';
+import { markRaw, ref } from 'vue';
 
 import { loadAsyncComponent } from '@aigen-designer/utils';
 
@@ -25,6 +25,11 @@ export function useComponentManager() {
 
   // 组件对象字典，key 为组件type，value 为组件
   const components: Components = {};
+
+  // 保留原始异步 loader 及已解析组件缓存，支持提前预加载与同步直出
+  const rawLoaders = new Map<string, AsyncComponentLoader>();
+  const resolvedComponents = new Map<string, Component>();
+  const inFlightLoads = new Map<string, Promise<Component | null>>();
 
   const priorities = new Map<string, number>();
 
@@ -137,12 +142,89 @@ export function useComponentManager() {
       return;
     }
     priorities.set(componentType, priority);
+    inFlightLoads.delete(componentType);
 
     if (typeof component === 'function') {
-      component = loadAsyncComponent(component as AsyncComponentLoader);
+      const rawLoader = component as AsyncComponentLoader;
+      rawLoaders.set(componentType, rawLoader);
+      resolvedComponents.delete(componentType);
+      component = loadAsyncComponent(() =>
+        loadRawComponent(componentType, rawLoader),
+      );
+    } else if (
+      component &&
+      typeof component === 'object' &&
+      (component as { name?: string }).name !== 'AsyncComponentWrapper'
+    ) {
+      rawLoaders.delete(componentType);
+      resolvedComponents.set(componentType, markRaw(component as Component));
+    } else {
+      rawLoaders.delete(componentType);
+      resolvedComponents.delete(componentType);
     }
     // 注册组件
     components[componentType] = component;
+  }
+
+  /**
+   * 同步获取已解析缓存的组件实例（若仍为异步包装器则返回 null）
+   */
+  function getResolvedComponent(componentType: string): Component | null {
+    const cached = resolvedComponents.get(componentType);
+    if (cached) return cached;
+    const comp = components[componentType];
+    if (
+      comp &&
+      typeof comp === 'object' &&
+      (comp as { name?: string }).name !== 'AsyncComponentWrapper'
+    ) {
+      const rawComp = markRaw(comp as Component);
+      resolvedComponents.set(componentType, rawComp);
+      return rawComp;
+    }
+    return null;
+  }
+
+  function loadRawComponent(
+    componentType: string,
+    loader: AsyncComponentLoader,
+  ): Promise<Component> {
+    const cached = getResolvedComponent(componentType);
+    if (cached) return Promise.resolve(cached);
+
+    let pending = inFlightLoads.get(componentType);
+    if (!pending) {
+      pending = Promise.resolve(loader())
+        .then((mod) => {
+          const comp = markRaw(
+            ((mod as { default?: Component })?.default ?? mod) as Component,
+          );
+          if (rawLoaders.get(componentType) === loader) {
+            resolvedComponents.set(componentType, comp);
+            components[componentType] = comp;
+          }
+          return comp;
+        })
+        .finally(() => {
+          inFlightLoads.delete(componentType);
+        });
+      inFlightLoads.set(componentType, pending);
+    }
+    return pending as Promise<Component>;
+  }
+
+  /**
+   * 预加载异步组件，解析完成后替换 components 字典引用并缓存，消除 drop 后冷启动等待
+   */
+  async function preloadComponent(
+    componentType: string,
+  ): Promise<Component | null> {
+    const cached = getResolvedComponent(componentType);
+    if (cached) return cached;
+    const loader = rawLoaders.get(componentType);
+    if (!loader) return null;
+
+    return loadRawComponent(componentType, loader).catch(() => null);
   }
 
   /**
@@ -429,6 +511,9 @@ export function useComponentManager() {
     // 在数组中查找要移除的组件类型的索引
     delete componentConfigs[componentType];
     delete components[componentType];
+    rawLoaders.delete(componentType);
+    resolvedComponents.delete(componentType);
+    inFlightLoads.delete(componentType);
     // 同步清理优先级记录，避免残留影响重新注册（修复 4.10）
     priorities.delete(componentType);
     // 移除后重算组件分组
@@ -472,10 +557,12 @@ export function useComponentManager() {
     getIcon,
     getLabel,
     getLocked,
+    getResolvedComponent,
     hiddenComponents,
 
     // 组件显示控制
     hideComponent,
+    preloadComponent,
 
     // 组件注册
     registerComponent,

@@ -16,12 +16,23 @@ const props = withDefaults(
 );
 
 const expanded = ref(props.defaultExpanded);
+const hasBeenExpanded = ref(props.defaultExpanded);
 watch(
   () => props.defaultExpanded,
   (val) => {
     expanded.value = val;
+    if (val) {
+      hasBeenExpanded.value = true;
+    }
   },
 );
+
+function handleToggle() {
+  expanded.value = !expanded.value;
+  if (expanded.value) {
+    hasBeenExpanded.value = true;
+  }
+}
 </script>
 <template>
   <div class="aigen-attr-group">
@@ -29,7 +40,7 @@ watch(
       type="button"
       class="aigen-attr-group__header"
       :aria-expanded="expanded"
-      @click="expanded = !expanded"
+      @click="handleToggle"
     >
       <span class="aigen-attr-group__title">
         <span>{{ props.title }}</span>
@@ -43,7 +54,11 @@ watch(
         :class="{ 'is-expanded': expanded }"
       />
     </button>
-    <div v-show="expanded" class="aigen-attr-group__body">
+    <div
+      v-if="hasBeenExpanded"
+      v-show="expanded"
+      class="aigen-attr-group__body"
+    >
       <slot></slot>
     </div>
   </div>

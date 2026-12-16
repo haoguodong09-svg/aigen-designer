@@ -104,6 +104,20 @@ export function postToWorker<T = any>(type: string, payload: any): Promise<T> {
 }
 
 /**
+ * 空闲期预热单例 Schema Worker，避免首次拖放组件时才触发脚本请求与解析
+ */
+export function prewarmSchemaWorker(): void {
+  if (typeof Worker === 'undefined' || workerBroken || worker) {
+    return;
+  }
+  try {
+    getWorker();
+  } catch {
+    // 容错忽略：不支持 Worker 或路径不可用时由调用方走同步降级
+  }
+}
+
+/**
  * 终止 Worker 并清理未完成请求（组件卸载 / 测试重置时使用）。
  * 调用后再次 postToWorker 会重新创建 Worker（降级标记一并重置）。
  */

@@ -18,7 +18,11 @@ import {
 
 import AigenCanvasNodeOverlay from './CanvasNodeOverlay.vue';
 import {
+  cancelCanvasDragOver,
   commitCanvasDrop,
+  flushCanvasDragOver,
+  scheduleCanvasDragOver,
+  shouldSkipDragOverEvent,
   updateContainerFallbackDragOver,
 } from './dragDropHelper';
 import AigenEditScreenContainer from './editScreenContainer.vue';
@@ -89,16 +93,26 @@ function handleRangeDragOver(event: DragEvent) {
     event.dataTransfer.dropEffect =
       canvasDrag.dragState.dragType === 'new' ? 'copy' : 'move';
   }
-  const rootDraggableRange = aigenEditRangeRef.value.querySelector(
-    '[data-container-id="root"]',
-  ) as HTMLElement | null;
-  updateContainerFallbackDragOver({
-    canvasDrag,
-    clientX: event.clientX,
-    clientY: event.clientY,
-    containerEl: rootDraggableRange || aigenEditRangeRef.value,
-    containerSchema: rootSchema.value,
-    pageSchemas: pageSchema.schemas,
+  if (shouldSkipDragOverEvent(event)) {
+    return;
+  }
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  const rangeEl = aigenEditRangeRef.value;
+  const root = rootSchema.value;
+  scheduleCanvasDragOver(() => {
+    if (!canvasDrag.dragState.isDragging || !rangeEl) return;
+    const rootDraggableRange = rangeEl.querySelector(
+      '[data-container-id="root"]',
+    ) as HTMLElement | null;
+    updateContainerFallbackDragOver({
+      canvasDrag,
+      clientX,
+      clientY,
+      containerEl: rootDraggableRange || rangeEl,
+      containerSchema: root,
+      pageSchemas: pageSchema.schemas,
+    });
   });
 }
 
@@ -109,6 +123,7 @@ function handleRangeDrop(event: DragEvent) {
   if (!canvasDrag.dragState.isDragging) return;
   event.preventDefault();
   event.stopPropagation();
+  flushCanvasDragOver();
   commitCanvasDrop(canvasDrag, designer);
 }
 
@@ -118,6 +133,7 @@ function handleRangeDrop(event: DragEvent) {
 function handleRangeDragLeave(event: DragEvent) {
   if (!canvasDrag.isDragging.value || !aigenEditRangeRef.value) return;
   if (isPointerOutsideElement(aigenEditRangeRef.value, event)) {
+    cancelCanvasDragOver();
     canvasDrag.clearDragOver();
   }
 }

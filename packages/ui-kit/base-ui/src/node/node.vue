@@ -76,6 +76,8 @@ const emit = defineEmits(['update:modelValue', 'change']);
 
 const nodeInstance = getCurrentInstance();
 
+const isPropMode = props.isProperty;
+
 // 表单formData数据
 const { formData } = useFormItem();
 
@@ -94,9 +96,13 @@ const scopeName = computed(() => {
   return 'default';
 });
 
-// 内部schema数据
-const innerSchema = reactive<ComponentSchema>(
-  deepClone(props.componentSchema, !props.isProperty),
+// 内部schema数据：属性面板轻量模式跳过 deepClone 与 reactive 深层代理
+const innerSchema = isPropMode
+  ? null
+  : reactive<ComponentSchema>(deepClone(props.componentSchema, true));
+
+const activeSchema = computed<ComponentSchema>(() =>
+  isPropMode ? props.componentSchema : (innerSchema as ComponentSchema),
 );
 
 // 双向绑定Value
@@ -105,7 +111,9 @@ const innerValue = computed({
   set: handleUpdate,
 });
 // 设计模式模式下，添加字段后缀
-syncDesignModeField();
+if (!isPropMode) {
+  syncDesignModeField();
+}
 
 // 记录上一次触发组件重建的关键字段，用于判断是否需要重新初始化组件
 let prevInitKey = '';
@@ -117,6 +125,9 @@ let prevInitKey = '';
  */
 function getInitKey() {
   const schema = props.componentSchema;
+  if (isPropMode) {
+    return `${schema?.type ?? ''}|${schema?.slotName ?? ''}`;
+  }
   let defaultValueKey = '';
   const defaultValue = schema?.props?.defaultValue;
   if (typeof defaultValue === 'object' && defaultValue !== null) {
@@ -138,59 +149,57 @@ function maybeReinitComponent() {
   initComponent();
 }
 
-// 监听 props.componentSchema 自身字段的变化，并同步更新内部schema数据。
-// 采用 targeted watch（仅监听当前节点自身字段），避免任意子节点变化时
-// 所有 AigenNode 实例同时触发 deepEqual + deepClone + deepCompareAndModify（O(n²×m)）；
-// children 的变化由递归模板（edit-node 插槽）自然处理，无需在此监听。
-watch(
-  () => [
-    props.componentSchema?.type,
-    props.componentSchema?.field,
-    props.componentSchema?.label,
-    props.componentSchema?.props,
-    props.componentSchema?.rules,
-    props.componentSchema?.show,
-    props.componentSchema?.on,
-    props.componentSchema?.noFormItem,
-    props.componentSchema?.slotName,
-    props.componentSchema?.input,
-    props.componentSchema?.slots
-      ? Object.keys(props.componentSchema.slots).join(',')
-      : '',
-  ],
-  () => {
-    const componentSchema = props.componentSchema;
-    // 深度比较对象属性值是否变更, 忽略 children 节点
-    if (deepEqual(innerSchema, componentSchema, ['children'])) {
+if (isPropMode) {
+  watch(getInitKey, maybeReinitComponent);
+} else {
+  // 监听 props.componentSchema 自身字段的变化，并同步更新内部schema数据。
+  // 采用 targeted watch（仅监听当前节点自身字段），避免任意子节点变化时
+  // 所有 AigenNode 实例同时触发 deepEqual + deepClone + deepCompareAndModify（O(n²×m)）；
+  // children 的变化由递归模板（edit-node 插槽）自然处理，无需在此监听。
+  watch(
+    () => [
+      props.componentSchema?.type,
+      props.componentSchema?.field,
+      props.componentSchema?.label,
+      props.componentSchema?.props,
+      props.componentSchema?.rules,
+      props.componentSchema?.show,
+      props.componentSchema?.on,
+      props.componentSchema?.noFormItem,
+      props.componentSchema?.slotName,
+      props.componentSchema?.input,
+      props.componentSchema?.slots
+        ? Object.keys(props.componentSchema.slots).join(',')
+        : '',
+    ],
+    () => {
+      const componentSchema = props.componentSchema;
+      // 深度比较对象属性值是否变更, 忽略 children 节点
+      if (deepEqual(innerSchema!, componentSchema, ['children'])) {
+        maybeReinitComponent();
+        return;
+      }
+      deepCompareAndModify(innerSchema!, deepClone(componentSchema, false));
+      syncDesignModeField();
       maybeReinitComponent();
-      return;
-    }
-    deepCompareAndModify(innerSchema, deepClone(componentSchema, false));
-    syncDesignModeField();
-    maybeReinitComponent();
-  },
-  {
-    // 深度遍历限定在当前节点自身字段（props 对象等），而非整个 schema 子树
-    deep: true,
-  },
-);
+    },
+    {
+      // 深度遍历限定在当前节点自身字段（props 对象等），而非整个 schema 子树
+      deep: true,
+    },
+  );
+}
 
 /**
  * 获取表单项 数据
  */
 function getBindValue() {
-  return props.modelValue ?? getValueByPath(formData, innerSchema.field ?? '');
+  if (isPropMode) {
+    return props.modelValue;
+  }
+  return props.modelValue ?? getValueByPath(formData, innerSchema!.field ?? '');
 }
 
-/**
- * 在设计模式下为innerSchema.field添加特殊后缀。
- * 此函数用于标识在设计模式下使用的字段，通过添加'-design-mode'后缀，
- * 可以区分运行时和设计时的数据字段，以便在设计工具中进行特殊处理。
- *
- * @remarks
- * 此函数仅在pageManager的isDesignMode为true时执行，确保只在设计模式下影响字段命名。
- * 如果innerSchema.field已经是字符串类型，则直接追加后缀，否则不进行处理。
- */
 /**
  * 同步设计态字段后缀。
  * - 设计态（非交互演练）：field 追加 `-design-mode`，避免污染运行时数据；
@@ -198,7 +207,7 @@ function getBindValue() {
  * 采用「先剥离再按需追加」的方式，支持设计态与演练模式来回切换。
  */
 function syncDesignModeField() {
-  if (typeof innerSchema.field !== 'string') return;
+  if (!innerSchema || typeof innerSchema.field !== 'string') return;
   const baseField = innerSchema.field.replace(/-design-mode$/, '');
   const needSuffix =
     pageManager.isDesignMode.value &&
@@ -206,11 +215,16 @@ function syncDesignModeField() {
   innerSchema.field = needSuffix ? `${baseField}-design-mode` : baseField;
 }
 
-// 交互演练开关变化时，切换字段命名，保证联动规则读到同一份表单数据
-watch(
-  () => [pageManager.isDesignMode.value, pageManager.isInteractiveMode?.value],
-  () => syncDesignModeField(),
-);
+if (!isPropMode) {
+  // 交互演练开关变化时，切换字段命名，保证联动规则读到同一份表单数据
+  watch(
+    () => [
+      pageManager.isDesignMode.value,
+      pageManager.isInteractiveMode?.value,
+    ],
+    () => syncDesignModeField(),
+  );
+}
 
 // 传递额外的attrs
 const attrs = useAttrs();
@@ -225,217 +239,232 @@ const checkPayload = ref<null | { message?: string; result?: boolean }>(null);
 const fieldStateType = ref<FieldStateType | null>(null);
 const fieldRequired = ref<boolean | null | undefined>(null);
 
-// 字段状态变化时更新 fieldStateType/fieldRequired。
-// 仅按当前节点自身字段 watch，fieldStateMap 重建但本节点状态对象未变时不触发，
-// 避免所有节点级联执行 condition（性能优化）。
-watch(
-  () => {
-    // 仅监听当前节点自身字段的状态对象；field 名变化时 getter 重新求值
+if (!isPropMode) {
+  // 字段状态变化时更新 fieldStateType/fieldRequired。
+  // 仅按当前节点自身字段 watch，fieldStateMap 重建但本节点状态对象未变时不触发，
+  // 避免所有节点级联执行 condition（性能优化）。
+  watch(
+    () => {
+      // 仅监听当前节点自身字段的状态对象；field 名变化时 getter 重新求值
+      const fieldName = innerSchema?.field;
+      return fieldName ? fieldStateMap.value?.[fieldName] : undefined;
+    },
+    (currentFieldState) => {
+      if (!currentFieldState) {
+        fieldStateType.value = null;
+        fieldRequired.value = null;
+        return;
+      }
+
+      const { condition, required, state } = currentFieldState;
+      if (typeof condition === 'function') {
+        // 条件型字段状态：值随表单数据变化，由下方 watchEffect 实时求值
+        const matched = condition(formData);
+        fieldStateType.value = matched ? state : null;
+        fieldRequired.value = matched ? required : null;
+      } else {
+        fieldStateType.value = state;
+        fieldRequired.value = required;
+      }
+    },
+    {
+      immediate: true,
+    },
+  );
+
+  // 条件型字段状态依赖表单数据：仅存在 condition 的节点订阅 formData 变化，
+  // 无规则节点不订阅数据变化，避免级联执行 condition（性能优化）。
+  watchEffect(() => {
     const fieldName = innerSchema?.field;
-    return fieldName ? fieldStateMap.value?.[fieldName] : undefined;
-  },
-  (currentFieldState) => {
-    if (!currentFieldState) {
-      fieldStateType.value = null;
-      fieldRequired.value = null;
+    const currentFieldState = fieldName && fieldStateMap.value?.[fieldName];
+    if (
+      !currentFieldState ||
+      typeof currentFieldState.condition !== 'function'
+    ) {
       return;
     }
 
-    const { condition, required, state } = currentFieldState;
-    if (typeof condition === 'function') {
-      // 条件型字段状态：值随表单数据变化，由下方 watchEffect 实时求值
-      const matched = condition(formData);
-      fieldStateType.value = matched ? state : null;
-      fieldRequired.value = matched ? required : null;
-    } else {
-      fieldStateType.value = state;
-      fieldRequired.value = required;
-    }
-  },
-  {
-    immediate: true,
-  },
-);
-
-// 条件型字段状态依赖表单数据：仅存在 condition 的节点订阅 formData 变化，
-// 无规则节点不订阅数据变化，避免级联执行 condition（性能优化）。
-watchEffect(() => {
-  const fieldName = innerSchema?.field;
-  const currentFieldState = fieldName && fieldStateMap.value?.[fieldName];
-  if (!currentFieldState || typeof currentFieldState.condition !== 'function') {
-    return;
-  }
-
-  const matched = currentFieldState.condition(formData);
-  fieldStateType.value = matched ? currentFieldState.state : null;
-  fieldRequired.value = matched ? currentFieldState.required : null;
-});
+    const matched = currentFieldState.condition(formData);
+    fieldStateType.value = matched ? currentFieldState.state : null;
+    fieldRequired.value = matched ? currentFieldState.required : null;
+  });
+}
 
 // 新一代响应式规则派生状态（ReactiveRuleEngine）
-const derivedState = computed(() => {
-  const map = pageManager.reactiveStateMap;
-  if (!map) return undefined;
-  const sn = scopeName.value || 'default';
-  return (
-    (innerSchema.field ? map[`${sn}:${innerSchema.field}`] : undefined) ??
-    (innerSchema.id ? map[`${sn}:${innerSchema.id}`] : undefined) ??
-    (innerSchema.field ? map[innerSchema.field] : undefined) ??
-    (innerSchema.id ? map[innerSchema.id] : undefined)
-  );
-});
-
-const show = computed(() => {
-  // 交互演练模式：呈现真实联动结果，隐藏即隐藏，否则无法验证显隐规则
-  if (pageManager.isInteractiveMode?.value === true) {
-    if (derivedState.value?.hidden !== undefined) {
-      return !derivedState.value.hidden;
-    }
-  } else if (props.showHiddenItems && pageManager.isDesignMode.value) {
-    // 设计模式且 showHiddenItems 为 true 时显示隐藏组件，提供查看隐藏元素的能力
-    return true;
-  }
-
-  // 新架构响应式规则派生状态优先（显隐）
-  if (derivedState.value?.hidden !== undefined) {
-    return !derivedState.value.hidden;
-  }
-
-  // 解析 props.hidden（支持布尔值与 JSExpressionBinding）
-  const rawHidden = innerSchema.props?.hidden;
-  const resolvedHidden = isJSExpressionBinding(rawHidden)
-    ? Boolean(resolvePropBinding(rawHidden))
-    : Boolean(rawHidden);
-
-  // fieldStateType 属性优先级
-  if (fieldStateType.value === 'WRITE') {
-    return true;
-  } else if (resolvedHidden || fieldStateType.value === 'HIDE') {
-    return false;
-  }
-
-  // show 属性支持 JSExpressionBinding、boolean 或回调函数
-  if (isJSExpressionBinding(innerSchema.show)) {
-    return Boolean(resolvePropBinding(innerSchema.show));
-  }
-  if (typeof innerSchema.show === 'boolean') {
-    return innerSchema.show;
-  }
-
-  return innerSchema.show?.({ values: formData }) ?? true;
-});
-
-// 获取FormItemProps
-const getFormItemProps = computed<ComponentSchema>(() => {
-  let rules =
-    show.value &&
-    innerSchema.rules?.map((rule) => {
-      const processedRule = { ...rule };
-
-      if (processedRule.required !== undefined) {
-        // 必填项优先级：fieldState.required > props.required > rules.required
-        processedRule.required =
-          fieldRequired.value ??
-          innerSchema.props?.required ??
-          processedRule.required;
-      }
-
-      // 处理自定义验证器
-      if (rule.validator) {
-        processedRule.validator =
-          pageManager.funcs.value[rule.validator as string];
-      }
-
-      return processedRule;
+const derivedState = isPropMode
+  ? computed(() => undefined)
+  : computed(() => {
+      const map = pageManager.reactiveStateMap;
+      if (!map) return undefined;
+      const sn = scopeName.value || 'default';
+      return (
+        (innerSchema!.field ? map[`${sn}:${innerSchema!.field}`] : undefined) ??
+        (innerSchema!.id ? map[`${sn}:${innerSchema!.id}`] : undefined) ??
+        (innerSchema!.field ? map[innerSchema!.field] : undefined) ??
+        (innerSchema!.id ? map[innerSchema!.id] : undefined)
+      );
     });
 
-  const derivedRequired = derivedState.value?.required;
-  const needsRequired =
-    derivedRequired === undefined
-      ? fieldRequired.value === true || innerSchema.props?.required
-      : derivedRequired;
-  const hasRequiredRule =
-    Array.isArray(rules) && rules.some((rule) => rule.required !== undefined);
+const show = isPropMode
+  ? computed(() => props.componentSchema?.show !== false)
+  : computed(() => {
+      const schema = innerSchema!;
+      // 交互演练模式：呈现真实联动结果，隐藏即隐藏，否则无法验证显隐规则
+      if (pageManager.isInteractiveMode?.value === true) {
+        if (derivedState.value?.hidden !== undefined) {
+          return !derivedState.value.hidden;
+        }
+      } else if (props.showHiddenItems && pageManager.isDesignMode.value) {
+        // 设计模式且 showHiddenItems 为 true 时显示隐藏组件，提供查看隐藏元素的能力
+        return true;
+      }
 
-  if (needsRequired && !hasRequiredRule) {
-    const rule = {
-      message: '必填项',
-      required: true,
-      trigger: ['change', 'blur'],
-      type: 'string',
-    };
-    if (rules) {
-      rules.push(rule);
-    } else {
-      rules = [rule];
-    }
-  }
+      // 新架构响应式规则派生状态优先（显隐）
+      if (derivedState.value?.hidden !== undefined) {
+        return !derivedState.value.hidden;
+      }
 
-  // 获取校验字段
-  let model: string | string[] | undefined = innerSchema.field;
+      // 解析 props.hidden（支持布尔值与 JSExpressionBinding）
+      const rawHidden = schema.props?.hidden;
+      const resolvedHidden = isJSExpressionBinding(rawHidden)
+        ? Boolean(resolvePropBinding(rawHidden))
+        : Boolean(rawHidden);
 
-  if (props.ruleField && props.ruleField.length > 0) {
-    // 设置为父级传入的校验字段
-    model = props.ruleField;
-  } else if (fieldPathPrefix && innerSchema.field) {
-    // 添加校验字段前缀
-    model = deepClone(fieldPathPrefix) as [];
-    model.push(innerSchema.field);
-  }
+      // fieldStateType 属性优先级
+      if (fieldStateType.value === 'WRITE') {
+        return true;
+      } else if (resolvedHidden || fieldStateType.value === 'HIDE') {
+        return false;
+      }
 
-  const rawClassName = innerSchema.props?.className;
-  const resolvedClassName = isJSExpressionBinding(rawClassName)
-    ? resolvePropBinding(rawClassName)
-    : rawClassName;
-  const formItemClasses: unknown[] = [];
-  if (attrs.class) formItemClasses.push(attrs.class);
-  if (typeof resolvedClassName === 'string' && resolvedClassName.trim()) {
-    formItemClasses.push(resolvedClassName.trim());
-  }
+      // show 属性支持 JSExpressionBinding、boolean 或回调函数
+      if (isJSExpressionBinding(schema.show)) {
+        return Boolean(resolvePropBinding(schema.show));
+      }
+      if (typeof schema.show === 'boolean') {
+        return schema.show;
+      }
 
-  const rawHidden = innerSchema.props?.hidden;
-  const resolvedHidden = isJSExpressionBinding(rawHidden)
-    ? Boolean(resolvePropBinding(rawHidden))
-    : Boolean(rawHidden);
+      return schema.show?.({ values: formData }) ?? true;
+    });
 
-  const style = innerSchema.props?.style ?? {};
-  const resolvedLabel = isJSExpressionBinding(innerSchema.label)
-    ? resolvePropBinding(innerSchema.label)
-    : innerSchema.label;
-  const formItemProps = {
-    ...innerSchema,
-    ...attrs,
-    ...(formItemClasses.length > 0 ? { class: formItemClasses } : {}),
-    field: model,
-    label: resolvedLabel,
-    ...(innerSchema.props
-      ? { props: { ...innerSchema.props, hidden: resolvedHidden } }
-      : {}),
-    rule: rules,
-    rules,
-    style: {
-      ...style,
-    },
-  } as ComponentSchema;
+// 获取FormItemProps
+const getFormItemProps = isPropMode
+  ? computed<ComponentSchema>(() => props.componentSchema)
+  : computed<ComponentSchema>(() => {
+      const schema = innerSchema!;
+      let rules =
+        show.value &&
+        schema.rules?.map((rule) => {
+          const processedRule = { ...rule };
 
-  // 移除元素只读属性 children
-  if (formItemProps.children) {
-    delete formItemProps.children;
-  }
-  return formItemProps;
-});
+          if (processedRule.required !== undefined) {
+            // 必填项优先级：fieldState.required > props.required > rules.required
+            processedRule.required =
+              fieldRequired.value ??
+              schema.props?.required ??
+              processedRule.required;
+          }
+
+          // 处理自定义验证器
+          if (rule.validator) {
+            processedRule.validator =
+              pageManager.funcs.value[rule.validator as string];
+          }
+
+          return processedRule;
+        });
+
+      const derivedRequired = derivedState.value?.required;
+      const needsRequired =
+        derivedRequired === undefined
+          ? fieldRequired.value === true || schema.props?.required
+          : derivedRequired;
+      const hasRequiredRule =
+        Array.isArray(rules) &&
+        rules.some((rule) => rule.required !== undefined);
+
+      if (needsRequired && !hasRequiredRule) {
+        const rule = {
+          message: '必填项',
+          required: true,
+          trigger: ['change', 'blur'],
+          type: 'string',
+        };
+        if (rules) {
+          rules.push(rule);
+        } else {
+          rules = [rule];
+        }
+      }
+
+      // 获取校验字段
+      let model: string | string[] | undefined = schema.field;
+
+      if (props.ruleField && props.ruleField.length > 0) {
+        // 设置为父级传入的校验字段
+        model = props.ruleField;
+      } else if (fieldPathPrefix && schema.field) {
+        // 添加校验字段前缀
+        model = deepClone(fieldPathPrefix) as [];
+        model.push(schema.field);
+      }
+
+      const rawClassName = schema.props?.className;
+      const resolvedClassName = isJSExpressionBinding(rawClassName)
+        ? resolvePropBinding(rawClassName)
+        : rawClassName;
+      const formItemClasses: unknown[] = [];
+      if (attrs.class) formItemClasses.push(attrs.class);
+      if (typeof resolvedClassName === 'string' && resolvedClassName.trim()) {
+        formItemClasses.push(resolvedClassName.trim());
+      }
+
+      const rawHidden = schema.props?.hidden;
+      const resolvedHidden = isJSExpressionBinding(rawHidden)
+        ? Boolean(resolvePropBinding(rawHidden))
+        : Boolean(rawHidden);
+
+      const style = schema.props?.style ?? {};
+      const resolvedLabel = isJSExpressionBinding(schema.label)
+        ? resolvePropBinding(schema.label)
+        : schema.label;
+      const formItemProps = {
+        ...schema,
+        ...attrs,
+        ...(formItemClasses.length > 0 ? { class: formItemClasses } : {}),
+        field: model,
+        label: resolvedLabel,
+        ...(schema.props
+          ? { props: { ...schema.props, hidden: resolvedHidden } }
+          : {}),
+        rule: rules,
+        rules,
+        style: {
+          ...style,
+        },
+      } as ComponentSchema;
+
+      // 移除元素只读属性 children
+      if (formItemProps.children) {
+        delete formItemProps.children;
+      }
+      return formItemProps;
+    });
 
 // 获取组件原配置
 const getComponentConfig = computed(() => {
   const config = pluginManager.component.getComponentConfigByType(
-    innerSchema.type,
+    activeSchema.value.type,
   );
   // 组件配置为静态元数据（type/icon 等不可变字段），标记为 raw 避免不必要的响应式追踪
   return config ? markRaw(config) : null;
 });
 
 const hasFormItem = computed(() => {
+  if (isPropMode) return false;
   return (
-    innerSchema.noFormItem !== true &&
+    innerSchema!.noFormItem !== true &&
     getComponentConfig.value?.defaultSchema.input
   );
 });
@@ -458,114 +487,143 @@ function resolvePropBinding(val: unknown): unknown {
 }
 
 // 获取组件props数据
-const getProps = computed(() => {
-  const bindModel = getComponentConfig.value?.bindModel ?? 'modelValue';
-  const onEvent: { [type: string]: Function } = {};
-  if (!pageManager.isDesignMode.value || pageManager.isInteractiveMode?.value) {
-    // 渲染模式或交互演练模拟模式下挂载事件
-    innerSchema.on &&
-      Object.keys(innerSchema.on).forEach((item) => {
-        onEvent[`on${capitalizeFirstLetter(item)}`] = (...args: unknown[]) =>
-          pageManager.doActions(
-            innerSchema.on![item],
-            scopeName.value,
-            ...args,
-          );
-      });
-  }
-
-  // 解析属性中的 JSExpression 变量/表达式绑定（className 合并到 class，避免作为 DOM 属性覆盖 el.className）
-  const rawProps = innerSchema.props ?? {};
-  const resolvedProps: Record<string, any> = {};
-  let customClassName: string | undefined;
-  let hasBoundProp = false;
-  for (const key of Object.keys(rawProps)) {
-    const val = rawProps[key];
-    const isBound = isJSExpressionBinding(val);
-    if (isBound) {
-      hasBoundProp = true;
-    }
-    const resolved = isBound ? resolvePropBinding(val) : val;
-    if (key === 'className') {
-      if (typeof resolved === 'string' && resolved.trim()) {
-        customClassName = resolved.trim();
+const getProps = isPropMode
+  ? computed(() => {
+      const schema = activeSchema.value;
+      const bindModel = getComponentConfig.value?.bindModel ?? 'modelValue';
+      const rawProps = schema.props ?? {};
+      const { className: rawClassName, style, ...restProps } = rawProps;
+      const extraClasses: unknown[] = [];
+      if (attrs.class) extraClasses.push(attrs.class);
+      if (typeof rawClassName === 'string' && rawClassName.trim()) {
+        extraClasses.push(rawClassName.trim());
       }
-    } else {
-      resolvedProps[key] = resolved;
-    }
-  }
+      if (rawProps.hidden) extraClasses.push('aigen-hidden');
+      if (rawProps.readonly) extraClasses.push('aigen-readonly');
 
-  const hasBoundLabel = isJSExpressionBinding(innerSchema.label);
-  const resolvedSchemaLabel = hasBoundLabel
-    ? resolvePropBinding(innerSchema.label)
-    : innerSchema.label;
+      return {
+        ...props,
+        ...attrs,
+        ...restProps,
+        ...(extraClasses.length > 0 ? { class: extraClasses } : {}),
+        bindModel,
+        componentSchema: schema,
+        disabled: Boolean(rawProps.disabled ?? attrs.disabled),
+        hidden: !show.value,
+        readonly: Boolean(rawProps.readonly ?? attrs.readonly),
+        style: style ?? {},
+      };
+    })
+  : computed(() => {
+      const schema = innerSchema!;
+      const bindModel = getComponentConfig.value?.bindModel ?? 'modelValue';
+      const onEvent: { [type: string]: Function } = {};
+      if (
+        !pageManager.isDesignMode.value ||
+        pageManager.isInteractiveMode?.value
+      ) {
+        // 渲染模式或交互演练模拟模式下挂载事件
+        schema.on &&
+          Object.keys(schema.on).forEach((item) => {
+            onEvent[`on${capitalizeFirstLetter(item)}`] = (
+              ...args: unknown[]
+            ) =>
+              pageManager.doActions(schema.on![item], scopeName.value, ...args);
+          });
+      }
 
-  const resolvedComponentSchema =
-    hasBoundProp || hasBoundLabel
-      ? {
-          ...innerSchema,
-          ...(hasBoundLabel ? { label: resolvedSchemaLabel } : {}),
-          ...(hasBoundProp
-            ? {
-                props: {
-                  ...resolvedProps,
-                  ...(customClassName === undefined
-                    ? {}
-                    : { className: customClassName }),
-                },
-              }
-            : {}),
+      // 解析属性中的 JSExpression 变量/表达式绑定（className 合并到 class，避免作为 DOM 属性覆盖 el.className）
+      const rawProps = schema.props ?? {};
+      const resolvedProps: Record<string, any> = {};
+      let customClassName: string | undefined;
+      let hasBoundProp = false;
+      for (const key of Object.keys(rawProps)) {
+        const val = rawProps[key];
+        const isBound = isJSExpressionBinding(val);
+        if (isBound) {
+          hasBoundProp = true;
         }
-      : innerSchema;
+        const resolved = isBound ? resolvePropBinding(val) : val;
+        if (key === 'className') {
+          if (typeof resolved === 'string' && resolved.trim()) {
+            customClassName = resolved.trim();
+          }
+        } else {
+          resolvedProps[key] = resolved;
+        }
+      }
 
-  const useFormItemWrapper =
-    hasFormItem.value && innerSchema.noFormItem !== true;
-  const style = resolvedProps.style ?? {};
-  const finalStyle = useFormItemWrapper
-    ? Object.fromEntries(
-        (['height'] as const)
-          .filter((k) => style[k] !== undefined && style[k] !== null)
-          .map((k) => [k, style[k]]),
-      )
-    : style;
-  const resolvedReadonly =
-    fieldStateType.value !== 'WRITE' &&
-    (derivedState.value?.readonly === undefined
-      ? fieldStateType.value === 'READ' ||
-        readonly.value ||
-        resolvedProps.readonly
-      : derivedState.value.readonly);
+      const hasBoundLabel = isJSExpressionBinding(schema.label);
+      const resolvedSchemaLabel = hasBoundLabel
+        ? resolvePropBinding(schema.label)
+        : schema.label;
 
-  const extraClasses: unknown[] = [];
-  if (!useFormItemWrapper && attrs.class) extraClasses.push(attrs.class);
-  if (!useFormItemWrapper && customClassName)
-    extraClasses.push(customClassName);
-  if (resolvedProps.hidden) extraClasses.push('aigen-hidden');
-  if (resolvedReadonly) extraClasses.push('aigen-readonly');
+      const resolvedComponentSchema =
+        hasBoundProp || hasBoundLabel
+          ? {
+              ...schema,
+              ...(hasBoundLabel ? { label: resolvedSchemaLabel } : {}),
+              ...(hasBoundProp
+                ? {
+                    props: {
+                      ...resolvedProps,
+                      ...(customClassName === undefined
+                        ? {}
+                        : { className: customClassName }),
+                    },
+                  }
+                : {}),
+            }
+          : schema;
 
-  return {
-    ...props,
-    ...(useFormItemWrapper ? {} : attrs),
-    ...resolvedProps,
-    ...(extraClasses.length > 0 ? { class: extraClasses } : {}),
-    bindModel,
-    componentSchema: resolvedComponentSchema,
-    disabled:
-      fieldStateType.value !== 'WRITE' &&
-      (derivedState.value?.disabled === undefined
-        ? fieldStateType.value === 'DISABLED' ||
-          disabled.value ||
-          resolvedProps.disabled
-        : derivedState.value.disabled),
-    hidden: !show.value,
-    readonly: resolvedReadonly,
-    ...(derivedState.value?.options === undefined
-      ? {}
-      : { options: derivedState.value.options }),
-    style: finalStyle,
-    ...onEvent,
-  };
-});
+      const useFormItemWrapper =
+        hasFormItem.value && schema.noFormItem !== true;
+      const style = resolvedProps.style ?? {};
+      const finalStyle = useFormItemWrapper
+        ? Object.fromEntries(
+            (['height'] as const)
+              .filter((k) => style[k] !== undefined && style[k] !== null)
+              .map((k) => [k, style[k]]),
+          )
+        : style;
+      const resolvedReadonly =
+        fieldStateType.value !== 'WRITE' &&
+        (derivedState.value?.readonly === undefined
+          ? fieldStateType.value === 'READ' ||
+            readonly.value ||
+            resolvedProps.readonly
+          : derivedState.value.readonly);
+
+      const extraClasses: unknown[] = [];
+      if (!useFormItemWrapper && attrs.class) extraClasses.push(attrs.class);
+      if (!useFormItemWrapper && customClassName)
+        extraClasses.push(customClassName);
+      if (resolvedProps.hidden) extraClasses.push('aigen-hidden');
+      if (resolvedReadonly) extraClasses.push('aigen-readonly');
+
+      return {
+        ...props,
+        ...(useFormItemWrapper ? {} : attrs),
+        ...resolvedProps,
+        ...(extraClasses.length > 0 ? { class: extraClasses } : {}),
+        bindModel,
+        componentSchema: resolvedComponentSchema,
+        disabled:
+          fieldStateType.value !== 'WRITE' &&
+          (derivedState.value?.disabled === undefined
+            ? fieldStateType.value === 'DISABLED' ||
+              disabled.value ||
+              resolvedProps.disabled
+            : derivedState.value.disabled),
+        hidden: !show.value,
+        readonly: resolvedReadonly,
+        ...(derivedState.value?.options === undefined
+          ? {}
+          : { options: derivedState.value.options }),
+        style: finalStyle,
+        ...onEvent,
+      };
+    });
 
 function handleCheck(payload: { message?: string; result?: boolean }) {
   checkPayload.value = payload;
@@ -573,6 +631,7 @@ function handleCheck(payload: { message?: string; result?: boolean }) {
 
 // 添加组件实例
 function handleAddComponentInstance(vNode?: VNode) {
+  if (isPropMode || !innerSchema) return;
   if (show.value) {
     // 组件实例不存在时，标记成待加载项，存在时，移除待加载项
     (vNode ? pageManager.mountMonitor.pop : pageManager.mountMonitor.push)(
@@ -640,6 +699,7 @@ function handleAddComponentInstance(vNode?: VNode) {
  * 移除组件实例
  */
 function handleVnodeUnmounted() {
+  if (isPropMode || !innerSchema) return;
   if (innerSchema.id) {
     // 移除实例 及 formItem实例
     pageManager.removeComponentInstance(innerSchema.id, scopeName.value);
@@ -656,28 +716,33 @@ function handleVnodeUnmounted() {
  * 初始化组件
  */
 async function initComponent() {
-  // 如果存在默认值，则会在初始化之后赋值
-  if (innerSchema.props?.defaultValue !== undefined) {
-    const defaultValue = pageManager.isDesignMode.value
-      ? innerSchema.props?.defaultValue
-      : (getValueByPath(formData, innerSchema.field!) ??
-        innerSchema.props?.defaultValue);
+  const schema = activeSchema.value;
+  if (!isPropMode) {
+    // 如果存在默认值，则会在初始化之后赋值
+    if (schema.props?.defaultValue !== undefined) {
+      const defaultValue = pageManager.isDesignMode.value
+        ? schema.props?.defaultValue
+        : (getValueByPath(formData, schema.field!) ??
+          schema.props?.defaultValue);
 
-    handleUpdate(deepClone(defaultValue), true);
+      handleUpdate(deepClone(defaultValue), true);
+    }
+
+    if (pluginManager.hook.getCount('nodeRender') > 0) {
+      await pluginManager.hook.execute('nodeRender', schema);
+    }
   }
 
-  await pluginManager.hook.execute('nodeRender', innerSchema);
-
   // 组件为slot类型时
-  if (innerSchema.type === 'slot') {
-    const slotName = innerSchema.slotName || 'default';
+  if (schema.type === 'slot') {
+    const slotName = schema.slotName || 'default';
 
     componentRef.value = defineComponent({
       setup() {
         return () => {
           if (slots[slotName]) {
             return renderSlot(slots, slotName, {
-              componentSchema: innerSchema,
+              componentSchema: schema,
               model: formData,
             });
           }
@@ -693,12 +758,21 @@ async function initComponent() {
     return;
   }
 
+  // 优先同步命中预加载缓存，完全跳过 AsyncComponentWrapper 与 AigenBaseLoader
+  const resolved = pluginManager.component.getResolved?.(schema.type);
+  if (resolved) {
+    componentRef.value = resolved;
+    return;
+  }
+
   // 内置组件
-  const cmp = pluginManager.component.get(innerSchema.type);
+  const cmp = pluginManager.component.get(schema.type);
   // 内部不存在组件
   if (!cmp) {
-    console.error(`组件${innerSchema.type}未注册`);
-    pageManager.mountMonitor.pop(innerSchema.id as string);
+    console.error(`组件${schema.type}未注册`);
+    if (!isPropMode) {
+      pageManager.mountMonitor.pop(schema.id as string);
+    }
     return;
   }
 
@@ -723,7 +797,7 @@ function handleUpdate(value: any, isInit?: boolean) {
   if (value === oldValue) {
     return;
   }
-  if (innerSchema.field) {
+  if (!isPropMode && innerSchema?.field) {
     setValueByPath(formData, innerSchema.field, value);
     // 触发formChange钩子
     if (!isInit) {
@@ -746,27 +820,40 @@ function handleUpdate(value: any, isInit?: boolean) {
 maybeReinitComponent();
 
 // 添加组件实例
-handleAddComponentInstance();
+if (!isPropMode) {
+  handleAddComponentInstance();
+}
 
 // 过滤保留插槽名（避免与 node / edit-node 冲突），用于动态转发具名插槽
-const namedSlots = computed(() => {
-  const rawSlots = innerSchema.slots;
-  if (!rawSlots) return undefined;
-  const result: Record<string, ComponentSchema[]> = {};
-  for (const [key, val] of Object.entries(rawSlots)) {
-    if (key !== 'node' && key !== 'edit-node' && Array.isArray(val)) {
-      result[key] = val;
-    }
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
-});
+const namedSlots = isPropMode
+  ? computed(() => undefined)
+  : computed(() => {
+      const rawSlots = innerSchema?.slots;
+      if (!rawSlots) return undefined;
+      const result: Record<string, ComponentSchema[]> = {};
+      for (const [key, val] of Object.entries(rawSlots)) {
+        if (key !== 'node' && key !== 'edit-node' && Array.isArray(val)) {
+          result[key] = val;
+        }
+      }
+      return Object.keys(result).length > 0 ? result : undefined;
+    });
 
 // 组件卸载时移除组件实例
-onBeforeUnmount(handleVnodeUnmounted);
+if (!isPropMode) {
+  onBeforeUnmount(handleVnodeUnmounted);
+}
 </script>
 <template>
+  <component
+    v-if="props.isProperty && componentRef && show"
+    :is="componentRef"
+    v-bind="getProps"
+    v-model:[getProps.bindModel]="innerValue"
+    :model="formData"
+  />
   <dynamicFormItem
-    v-if="componentRef && show"
+    v-else-if="componentRef && show"
     :check-payload="checkPayload"
     :has-form-item="hasFormItem"
     :form-item-props="getFormItemProps"
@@ -774,7 +861,7 @@ onBeforeUnmount(handleVnodeUnmounted);
     <component
       :is="componentRef"
       :data-aigen-id="
-        hasFormItem && innerSchema.noFormItem !== true
+        hasFormItem && innerSchema?.noFormItem !== true
           ? undefined
           : props.componentSchema?.id
       "

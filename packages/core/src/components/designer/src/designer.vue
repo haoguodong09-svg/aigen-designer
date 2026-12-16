@@ -14,12 +14,11 @@ import {
   setLinkModeToggleNotifier,
   useStore,
 } from '@aigen-designer/hooks';
-import { pluginManager } from '@aigen-designer/manager';
+import { pluginManager, prewarmSchemaWorker } from '@aigen-designer/manager';
 import { setupPanel } from '@aigen-designer/panel-ui';
 import {
   deepClone,
   findSchemaById,
-  findSchemas,
   getMatchedById,
   loadAsyncComponent,
   migrateComponentProps,
@@ -175,22 +174,41 @@ watch(
   },
 );
 
-// 当弹窗节点被删除或撤销移除时，裁剪失效栈项
+// 当弹窗节点被删除或撤销移除时，仅在存在激活弹窗时启用监听并延迟校验裁剪失效栈项，避免平时每次编辑全树深监听与扫描
+let modalSyncTimer: null | number = null;
+let stopModalSchemaWatch: (() => void) | null = null;
+
+function scheduleModalSync() {
+  if (canvasModal.activeModalIds.value.length === 0) return;
+  if (modalSyncTimer !== null) return;
+  modalSyncTimer = window.setTimeout(() => {
+    modalSyncTimer = null;
+    if (canvasModal.activeModalIds.value.length === 0) return;
+    const validIds = canvasModal.activeModalIds.value.filter((id) => {
+      const node = findSchemaById(pageSchema.schemas, id);
+      return Boolean(node && isModalSchemaNode(node));
+    });
+    canvasModal.syncOpenModals(validIds);
+  }, 60);
+}
+
 watch(
-  () => {
-    const list = findSchemas(pageSchema.schemas, (node) =>
-      isModalSchemaNode(node),
-    );
-    return Array.isArray(list)
-      ? list.map((item) => item.id as string).join(',')
-      : list && list.id
-        ? list.id
-        : '';
+  () => canvasModal.activeModalIds.value.length > 0,
+  (hasOpenModals) => {
+    if (hasOpenModals && !stopModalSchemaWatch) {
+      stopModalSchemaWatch = watch(
+        () => pageSchema.schemas,
+        () => {
+          scheduleModalSync();
+        },
+        { deep: true },
+      );
+    } else if (!hasOpenModals && stopModalSchemaWatch) {
+      stopModalSchemaWatch();
+      stopModalSchemaWatch = null;
+    }
   },
-  (idsText) => {
-    const ids = idsText ? idsText.split(',') : [];
-    canvasModal.syncOpenModals(ids);
-  },
+  { immediate: true },
 );
 setLinkModeToggleNotifier((phase) => {
   if (phase === 'entered') {
@@ -200,6 +218,29 @@ setLinkModeToggleNotifier((phase) => {
   }
 });
 const designerRef = ref<HTMLElement | null>(null);
+
+let workerPrewarmTimer: null | number = null;
+let workerPrewarmIdleId: null | number = null;
+
+function scheduleWorkerPrewarm() {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.requestIdleCallback === 'function'
+  ) {
+    workerPrewarmIdleId = window.requestIdleCallback(
+      () => {
+        workerPrewarmIdleId = null;
+        prewarmSchemaWorker();
+      },
+      { timeout: 1000 },
+    );
+  } else if (typeof window !== 'undefined') {
+    workerPrewarmTimer = window.setTimeout(() => {
+      workerPrewarmTimer = null;
+      prewarmSchemaWorker();
+    }, 150);
+  }
+}
 
 /**
  * 组件（包含异步组件）加载完成后
@@ -212,6 +253,7 @@ function handleReady() {
     designerRef.value?.addEventListener('wheel', handleWheel, {
       passive: false,
     });
+    scheduleWorkerPrewarm();
     emit('ready', pageManager);
   });
 }
@@ -299,6 +341,26 @@ watchEffect(() => {
 });
 
 onUnmounted(() => {
+  if (stopModalSchemaWatch) {
+    stopModalSchemaWatch();
+    stopModalSchemaWatch = null;
+  }
+  if (modalSyncTimer !== null) {
+    window.clearTimeout(modalSyncTimer);
+    modalSyncTimer = null;
+  }
+  if (workerPrewarmTimer !== null) {
+    window.clearTimeout(workerPrewarmTimer);
+    workerPrewarmTimer = null;
+  }
+  if (
+    workerPrewarmIdleId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelIdleCallback === 'function'
+  ) {
+    window.cancelIdleCallback(workerPrewarmIdleId);
+    workerPrewarmIdleId = null;
+  }
   if (pageStyleEl) {
     pageStyleEl.remove();
     pageStyleEl = null;

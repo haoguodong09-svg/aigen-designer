@@ -99,10 +99,30 @@ const overlayTargets = computed(() => {
 
 let rafId: null | number = null;
 
+function isIgnoredOverlayMutation(target: Node | null): boolean {
+  if (!target) return false;
+  const el =
+    target instanceof HTMLElement ? target : (target.parentElement ?? null);
+  if (!el) return false;
+  return Boolean(
+    el.closest(
+      '.aigen-selected-widget, .aigen-hover-widget, .aigen-drop-indicator, .aigen-canvas-node-overlay',
+    ),
+  );
+}
+
 function updatePositions() {
+  if (overlayTargets.value.length === 0) {
+    if (entries.value.length > 0) {
+      entries.value = [];
+    }
+    return;
+  }
   const container = props.containerRef;
   if (!container) {
-    entries.value = [];
+    if (entries.value.length > 0) {
+      entries.value = [];
+    }
     return;
   }
   const containerRect = container.getBoundingClientRect();
@@ -139,11 +159,27 @@ function updatePositions() {
 }
 
 function scheduleUpdate() {
+  if (overlayTargets.value.length === 0) {
+    if (entries.value.length > 0) {
+      entries.value = [];
+    }
+    return;
+  }
   if (rafId !== null) return;
   rafId = requestAnimationFrame(() => {
     rafId = null;
     updatePositions();
   });
+}
+
+function handleMutations(mutations: MutationRecord[]) {
+  if (overlayTargets.value.length === 0) return;
+  for (const mutation of mutations) {
+    if (!isIgnoredOverlayMutation(mutation.target)) {
+      scheduleUpdate();
+      return;
+    }
+  }
 }
 
 let mutationObserver: MutationObserver | null = null;
@@ -165,26 +201,37 @@ function cleanupObservers() {
   }
 }
 
+function ensureObservers(container: HTMLElement) {
+  if (observedContainer === container && mutationObserver) return;
+  cleanupObservers();
+  observedContainer = container;
+  container.addEventListener('scroll', scheduleUpdate, { passive: true });
+  if (typeof MutationObserver !== 'undefined') {
+    mutationObserver = new MutationObserver(handleMutations);
+    mutationObserver.observe(container, {
+      attributeFilter: ['style', 'class'],
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(scheduleUpdate);
+    resizeObserver.observe(container);
+  }
+}
+
 watch(
-  () => props.containerRef,
-  (container) => {
-    cleanupObservers();
-    if (!container) return;
-    observedContainer = container;
-    container.addEventListener('scroll', scheduleUpdate, { passive: true });
-    if (typeof MutationObserver !== 'undefined') {
-      mutationObserver = new MutationObserver(scheduleUpdate);
-      mutationObserver.observe(container, {
-        attributeFilter: ['style', 'class'],
-        attributes: true,
-        childList: true,
-        subtree: true,
-      });
+  [() => props.containerRef, () => overlayTargets.value.length > 0],
+  ([container, hasTargets]) => {
+    if (!container || !hasTargets) {
+      cleanupObservers();
+      if (entries.value.length > 0) {
+        entries.value = [];
+      }
+      return;
     }
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(scheduleUpdate);
-      resizeObserver.observe(container);
-    }
+    ensureObservers(container);
     nextTick(updatePositions);
   },
   { immediate: true },
@@ -193,6 +240,12 @@ watch(
 watch(
   [overlayTargets, canvasScale, disabledZoom],
   () => {
+    if (overlayTargets.value.length === 0) {
+      if (entries.value.length > 0) {
+        entries.value = [];
+      }
+      return;
+    }
     nextTick(scheduleUpdate);
   },
   { deep: true },

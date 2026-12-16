@@ -3,6 +3,10 @@ import { onBeforeUnmount, ref, watch } from 'vue';
 
 import { pluginManager } from '@aigen-designer/manager';
 
+defineOptions({
+  inheritAttrs: false,
+});
+
 const props = withDefaults(
   defineProps<{
     language?: string;

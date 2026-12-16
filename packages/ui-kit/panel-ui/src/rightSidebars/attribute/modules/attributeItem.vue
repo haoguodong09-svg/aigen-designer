@@ -6,6 +6,7 @@ import type {
 
 import {
   computed,
+  inject,
   nextTick,
   onBeforeUnmount,
   ref,
@@ -22,7 +23,7 @@ import {
   setValueByPath,
 } from '@aigen-designer/utils';
 
-import VariableBindModal from './VariableBindModal.vue';
+import { ATTR_PANEL_CONTEXT_KEY } from '../context';
 
 const props = defineProps<{
   schema: ComponentSchema;
@@ -30,11 +31,14 @@ const props = defineProps<{
 const designer = useDesignerContext();
 const pageSchema = designer.pageSchema;
 const revoke = designer.revoke;
+const panelContext = inject(ATTR_PANEL_CONTEXT_KEY, null);
 
-const selectedNode = computed(() => {
-  return designer.state.selectedNode;
-});
-const tableMeta = useTableMeta(pluginManager);
+const selectedNode =
+  panelContext?.targetNode ??
+  computed(() => {
+    return designer.state.selectedNode;
+  });
+const tableMeta = panelContext?.tableMeta ?? useTableMeta(pluginManager);
 
 function isShow(item: ComponentSchema) {
   // show属性为boolean类型则直接返回
@@ -54,35 +58,37 @@ function isShow(item: ComponentSchema) {
 }
 const componentConfigs = pluginManager.component.getComponentConfigs();
 
-// 获取组件属性配置
-const componentAttributes = computed(() => {
-  if (!selectedNode.value || !selectedNode.value.type) {
-    return [];
-  }
+// 优先复用父级属性面板提供的共享 componentAttributes，避免每行重复构建计算属性
+const componentAttributes =
+  panelContext?.componentAttributes ??
+  computed(() => {
+    if (!selectedNode.value || !selectedNode.value.type) {
+      return [];
+    }
 
-  const baseAttributes =
-    componentConfigs[selectedNode.value.type]?.config?.attribute ?? [];
-  const allAttributes = [...baseAttributes];
+    const baseAttributes =
+      componentConfigs[selectedNode.value.type]?.config?.attribute ?? [];
+    const allAttributes = [...baseAttributes];
 
-  if (selectedNode.value.id === pageSchema.schemas[0]?.id) {
-    allAttributes.push(
-      {
-        editData: pageSchema,
-        field: 'canvas.width',
-        label: '画布宽度',
-        type: 'AigenInputSize',
-      },
-      {
-        editData: pageSchema,
-        field: 'canvas.height',
-        label: '画布高度',
-        type: 'AigenInputSize',
-      },
-    );
-  }
+    if (selectedNode.value.id === pageSchema.schemas[0]?.id) {
+      allAttributes.push(
+        {
+          editData: pageSchema,
+          field: 'canvas.width',
+          label: '画布宽度',
+          type: 'AigenInputSize',
+        },
+        {
+          editData: pageSchema,
+          field: 'canvas.height',
+          label: '画布高度',
+          type: 'AigenInputSize',
+        },
+      );
+    }
 
-  return allAttributes;
-});
+    return allAttributes;
+  });
 
 /**
  * 设置属性值
@@ -114,8 +120,33 @@ function handleSetValue(
 }
 
 const modelValue = ref();
-const bindModalOpen = ref(false);
 const helpPopoverOpen = ref(false);
+
+const propertyNodeSchema = computed<ComponentSchema>(() => ({
+  ...props.schema,
+  noFormItem: true,
+  props: {
+    ...props.schema.props,
+    ...(props.schema.field === 'props.defaultValue'
+      ? selectedNode.value?.props
+      : {}),
+    field: undefined,
+    hidden: false,
+    input: false,
+    placeholder: props.schema.props?.placeholder,
+  },
+  show: true,
+}));
+
+function handleOpenBindModal() {
+  panelContext?.openVariableBindModal({
+    fieldLabel: props.schema.label,
+    fieldName: props.schema.field,
+    modelValue: modelValue.value,
+    onConfirm: handleConfirmBinding,
+    onRemove: handleRemoveBinding,
+  });
+}
 
 const hasLabelHelp = computed(() =>
   Boolean(props.schema.field || props.schema.description),
@@ -210,10 +241,11 @@ onBeforeUnmount(() => {
 });
 
 watchEffect(() => {
-  modelValue.value = getValueByPath(
-    props.schema.editData ?? selectedNode.value!,
-    props.schema.field!,
-  );
+  const data = props.schema.editData ?? selectedNode.value;
+  modelValue.value =
+    data && props.schema.field
+      ? getValueByPath(data, props.schema.field)
+      : undefined;
 });
 </script>
 <template>
@@ -258,7 +290,7 @@ watchEffect(() => {
       <div
         v-if="isBound"
         class="aigen-attr-bound-pill"
-        @click="bindModalOpen = true"
+        @click="handleOpenBindModal"
       >
         <span class="aigen-attr-bound-text">
           已绑定：{{ boundExpressionValue }}
@@ -273,21 +305,7 @@ watchEffect(() => {
       <div v-else class="aigen-attr-control">
         <AigenNode
           is-property
-          :component-schema="{
-            ...props.schema,
-            props: {
-              ...props.schema.props,
-              ...(props.schema.field === 'props.defaultValue'
-                ? selectedNode?.props
-                : {}),
-              input: false,
-              field: undefined,
-              hidden: false,
-              placeholder: props.schema.props?.placeholder,
-            },
-            show: true,
-            noFormItem: true,
-          }"
+          :component-schema="propertyNodeSchema"
           v-model="modelValue"
           @update:model-value="
             handleSetValue(
@@ -305,19 +323,11 @@ watchEffect(() => {
         class="aigen-attr-bind-btn"
         :class="{ 'is-bound': isBound }"
         title="绑定变量 / JS表达式"
-        @click="bindModalOpen = true"
+        @click="handleOpenBindModal"
       >
         &gt;_
       </button>
     </div>
-    <VariableBindModal
-      v-model:open="bindModalOpen"
-      :model-value="modelValue"
-      :field-label="props.schema.label"
-      :field-name="props.schema.field"
-      @confirm="handleConfirmBinding"
-      @remove="handleRemoveBinding"
-    />
   </div>
 </template>
 <style lang="less" scoped>

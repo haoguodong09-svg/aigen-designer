@@ -13,10 +13,14 @@ import { pluginManager } from '@aigen-designer/manager';
 import { findSchemaById } from '@aigen-designer/utils';
 
 import {
+  cancelCanvasDragOver,
   commitCanvasDrop,
   findDirectChildNodeElFromTarget,
+  flushCanvasDragOver,
   isSchemaInline,
   resolveDropNestingValidation,
+  scheduleCanvasDragOver,
+  shouldSkipDragOverEvent,
   updateContainerFallbackDragOver,
 } from './dragDropHelper';
 import AigenNodeItem from './nodeItem.vue';
@@ -54,6 +58,14 @@ const modelSchemas = computed({
   set: (val) => emit('update:schemas', val.filter(Boolean)),
 });
 
+const childIds = computed(() => {
+  const ids = new Set<string>();
+  for (const item of modelSchemas.value) {
+    if (item.id) ids.add(item.id);
+  }
+  return ids;
+});
+
 /**
  * 判断节点是否支持被抓取拖拽移动
  */
@@ -88,42 +100,22 @@ function handleNodeDragStart(element: ComponentSchema, event: DragEvent) {
   );
 }
 
-function handleNodeDragEnd() {
-  canvasDrag.endDrag();
-}
-
-/**
- * 拖拽移动经过监听：几何碰撞判定与虚拟指示线更新（全盘对标 TinyEngine 容器判定与参照物定位）
- */
-function handleDragOver(event: DragEvent) {
-  if (interactiveMode.value || linkMode.isActive.value) return;
+function processDragOver(
+  target: HTMLElement,
+  currentContainerEl: HTMLElement | null,
+  clientX: number,
+  clientY: number,
+) {
   if (!canvasDrag.dragState.isDragging) return;
-
-  event.preventDefault();
-  event.stopPropagation();
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect =
-      canvasDrag.dragState.dragType === 'new' ? 'copy' : 'move';
-  }
-
-  const target = event.target as HTMLElement | null;
-  if (!target) return;
-
-  // 当前监听此事件的容器元素 (.aigen-draggable-range)
-  const currentContainerEl = event.currentTarget as HTMLElement | null;
 
   // 1. 优先命中当前容器内部的直接子节点真实 DOM（[data-aigen-id]）
   // 严格限定在当前容器 direct children 集合内，避免跨容器误命中祖先节点
   let childItemEl: HTMLElement | null = null;
   if (currentContainerEl && target !== currentContainerEl) {
-    const childIds = new Set<string>();
-    for (const item of modelSchemas.value) {
-      if (item.id) childIds.add(item.id);
-    }
     childItemEl = findDirectChildNodeElFromTarget(
       target,
       currentContainerEl,
-      childIds,
+      childIds.value,
     );
   }
 
@@ -157,7 +149,7 @@ function handleDragOver(event: DragEvent) {
         top: rect.top,
         width: rect.width,
       },
-      { x: event.clientX, y: event.clientY },
+      { x: clientX, y: clientY },
       {
         componentName:
           config?.defaultSchema?.label ||
@@ -200,14 +192,45 @@ function handleDragOver(event: DragEvent) {
 
     updateContainerFallbackDragOver({
       canvasDrag,
-      clientX: event.clientX,
-      clientY: event.clientY,
-      containerEl: containerEl || (event.currentTarget as HTMLElement),
+      clientX,
+      clientY,
+      containerEl: containerEl || currentContainerEl,
       containerSchema,
       pageSchemas: designer.pageSchema.schemas,
       slotName: props.slotName,
     });
   }
+}
+
+function handleNodeDragEnd() {
+  cancelCanvasDragOver();
+  canvasDrag.endDrag();
+}
+
+/**
+ * 拖拽移动经过监听：几何碰撞判定与虚拟指示线更新（全画布共享 rAF 节流 + 指针去重）
+ */
+function handleDragOver(event: DragEvent) {
+  if (interactiveMode.value || linkMode.isActive.value) return;
+  if (!canvasDrag.dragState.isDragging) return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect =
+      canvasDrag.dragState.dragType === 'new' ? 'copy' : 'move';
+  }
+
+  const target = event.target as HTMLElement | null;
+  if (!target || shouldSkipDragOverEvent(event)) return;
+
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  const currentContainerEl = event.currentTarget as HTMLElement | null;
+
+  scheduleCanvasDragOver(() => {
+    processDragOver(target, currentContainerEl, clientX, clientY);
+  });
 }
 
 /**
@@ -216,6 +239,7 @@ function handleDragOver(event: DragEvent) {
 function handleDrop(event: DragEvent) {
   event.preventDefault();
   event.stopPropagation();
+  flushCanvasDragOver();
   commitCanvasDrop(canvasDrag, designer);
 }
 
@@ -331,6 +355,9 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (!canvasDrag.dragState.isDragging) {
+    cancelCanvasDragOver();
+  }
   linkPickerCount--;
   if (linkPickerCount === 0) {
     document.removeEventListener('click', handleLinkModeClick, true);

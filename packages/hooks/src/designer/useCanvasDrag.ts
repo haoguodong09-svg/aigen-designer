@@ -154,7 +154,13 @@ export function createCanvasDrag(): CanvasDrag {
   ) {
     if (!dragState.isDragging) return;
 
-    dragState.mousePoint = { ...mousePos };
+    if (
+      dragState.mousePoint.x !== mousePos.x ||
+      dragState.mousePoint.y !== mousePos.y
+    ) {
+      dragState.mousePoint.x = mousePos.x;
+      dragState.mousePoint.y = mousePos.y;
+    }
 
     // 计算几何碰撞方位 (TOP / BOTTOM / LEFT / RIGHT / IN)
     const result = calculatePosLine(targetRect, mousePos, {
@@ -188,28 +194,51 @@ export function createCanvasDrag(): CanvasDrag {
       }
     }
 
-    lineState.id = targetId;
-    lineState.position = result.type;
-    lineState.rect = {
-      height: targetRect.height,
-      left: targetRect.left,
-      top: targetRect.top,
-      width: targetRect.width,
-    };
-    lineState.forbidden = forbidden;
-    lineState.forbiddenReason = forbiddenReason;
-    lineState.componentName = options.componentName ?? '';
-    lineState.slotName = resolvedSlotName;
+    // 脏检查：仅在值真正变化时写入并原地更新 rect 字段，保留对象引用避免无谓重算/重排
+    if (lineState.id !== targetId) {
+      lineState.id = targetId;
+    }
+    if (lineState.position !== result.type) {
+      lineState.position = result.type;
+    }
+    if (lineState.rect.height !== targetRect.height) {
+      lineState.rect.height = targetRect.height;
+    }
+    if (lineState.rect.left !== targetRect.left) {
+      lineState.rect.left = targetRect.left;
+    }
+    if (lineState.rect.top !== targetRect.top) {
+      lineState.rect.top = targetRect.top;
+    }
+    if (lineState.rect.width !== targetRect.width) {
+      lineState.rect.width = targetRect.width;
+    }
+    if (lineState.forbidden !== forbidden) {
+      lineState.forbidden = forbidden;
+    }
+    if (lineState.forbiddenReason !== forbiddenReason) {
+      lineState.forbiddenReason = forbiddenReason;
+    }
+    const nextComponentName = options.componentName ?? '';
+    if (lineState.componentName !== nextComponentName) {
+      lineState.componentName = nextComponentName;
+    }
+    if (lineState.slotName !== resolvedSlotName) {
+      lineState.slotName = resolvedSlotName;
+    }
   }
 
   function clearDragOver() {
-    lineState.id = '';
-    lineState.position = '';
-    lineState.rect = { height: 0, left: 0, top: 0, width: 0 };
-    lineState.forbidden = false;
-    lineState.forbiddenReason = '';
-    lineState.componentName = '';
-    lineState.slotName = '';
+    if (lineState.id !== '') lineState.id = '';
+    if (lineState.position !== '') lineState.position = '';
+    if (lineState.rect.height !== 0) lineState.rect.height = 0;
+    if (lineState.rect.left !== 0) lineState.rect.left = 0;
+    if (lineState.rect.top !== 0) lineState.rect.top = 0;
+    if (lineState.rect.width !== 0) lineState.rect.width = 0;
+    if (lineState.forbidden) lineState.forbidden = false;
+    if (lineState.forbiddenReason !== '') lineState.forbiddenReason = '';
+    if (lineState.componentName !== '') lineState.componentName = '';
+    if (lineState.slotName !== '') lineState.slotName = '';
   }
 
   function startSmoothScroll(
@@ -245,7 +274,7 @@ export function createCanvasDrag(): CanvasDrag {
     const result = {
       dragData: dragState.dragData,
       dragType: dragState.dragType,
-      lineState: { ...lineState },
+      lineState: { ...lineState, rect: { ...lineState.rect } },
     };
 
     dragState.isDragging = false;

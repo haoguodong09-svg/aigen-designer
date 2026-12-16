@@ -37,6 +37,43 @@ const selectorPosition = ref<'bottom' | 'center' | 'top'>('top');
 const { canvasScale, disabledZoom } = useStore();
 
 let aigenEditRange: HTMLDivElement | null = null;
+const cachedEditRangeOffset = ref<null | {
+  left: number;
+  scrollLeft: number;
+  scrollTop: number;
+  top: number;
+}>(null);
+
+function readEditRangeOffset() {
+  if (!aigenEditRange) {
+    return null;
+  }
+  const rect = aigenEditRange.getBoundingClientRect();
+  return {
+    left: rect.left,
+    scrollLeft: aigenEditRange.scrollLeft ?? 0,
+    scrollTop: aigenEditRange.scrollTop ?? 0,
+    top: rect.top,
+  };
+}
+
+function refreshEditRangeOffset() {
+  const next = readEditRangeOffset();
+  cachedEditRangeOffset.value = next;
+  return next;
+}
+
+watch(
+  () => canvasDrag.dragState.isDragging,
+  (dragging) => {
+    if (dragging) {
+      refreshEditRangeOffset();
+    } else {
+      cachedEditRangeOffset.value = null;
+    }
+  },
+  { flush: 'sync' },
+);
 
 // 记录选中元素挂载的拖拽监听，便于切换选中或卸载时移除，避免监听器堆积
 let dragListenerParent: HTMLElement | null = null;
@@ -147,8 +184,12 @@ const getHoverComponentElement = computed<HTMLElement | null>(() => {
   return getComponentElement(designer.state.hoverNode);
 });
 
-const { mutationObserver, observerConfig: DocumentObserverConfig } =
-  initObserve(setSeletorStyle);
+const {
+  cancelSchedule: cancelSelectorObserve,
+  mutationObserver,
+  observerConfig: DocumentObserverConfig,
+  schedule: scheduleSelectorStyle,
+} = initObserve(setSeletorStyle);
 
 const { startTimedQuery, stopTimedQuery } = useTimedQuery(setSeletorStyle);
 
@@ -179,10 +220,11 @@ watch(
         parentNode.addEventListener('dragstart', onDragStartHandler);
         parentNode.addEventListener('dragend', onDragEndHandler);
       }
-      setSeletorStyle();
+      scheduleSelectorStyle();
     } else {
       showSelector.value = false;
       // 取消选中时断开观察并清理监听
+      cancelSelectorObserve();
       mutationObserver.disconnect();
       clearDragListeners();
       stopTimedQuery();
@@ -191,8 +233,10 @@ watch(
 );
 
 const {
+  cancelSchedule: cancelHoverObserve,
   mutationObserver: hoverMutationObserver,
   observerConfig: hoverObserverConfig,
+  schedule: scheduleHoverStyle,
 } = initObserve(setHoverStyle);
 
 // 监听悬停DOM元素变化
@@ -204,10 +248,11 @@ watch(
       hoverMutationObserver.disconnect();
       // 监听DOM元素及子元素的变化
       hoverMutationObserver.observe(hoverComponentElement, hoverObserverConfig);
-      setHoverStyle();
+      scheduleHoverStyle();
     } else {
       // 悬停元素已不存在（如节点被删除），断开观察并清空虚线框，
       // 避免删除节点后悬停虚线框残留
+      cancelHoverObserve();
       hoverMutationObserver.disconnect();
       if (hoverWidgetRef.value) {
         hoverWidgetRef.value.style.width = '0px';
@@ -228,14 +273,15 @@ function setSeletorStyle() {
   const element = getSelectComponentElement.value;
   if (!element || !aigenEditRange) return;
 
-  const { left: offsetX, top: offsetY } =
-    aigenEditRange.getBoundingClientRect();
+  const editRangeRect = aigenEditRange.getBoundingClientRect();
+  const { left: offsetX, top: offsetY } = editRangeRect;
 
   let rect = element.getBoundingClientRect?.();
   if (!rect && element.nextElementSibling) {
     // 如果第一个元素是文本节点/注释节点，则获取第二个元素的位置信息
     rect = element.nextElementSibling.getBoundingClientRect();
   }
+  if (!rect) return;
   const { height, left, top, width } = rect;
 
   const scale = disabledZoom.value ? 1 : canvasScale.value;
@@ -251,7 +297,7 @@ function setSeletorStyle() {
     selectorRef.value.style.height = `${selectorRefHeight}px`;
     selectorRef.value.style.top = `${selectorTop / scale}px`;
     selectorRef.value.style.left = `${selectorLeft / scale}px`;
-    scrollIntoView(selectorTop, selectorLeft);
+    scrollIntoView(selectorTop, selectorLeft, editRangeRect, rect);
   }
 
   // 调整操作调位置 start
@@ -281,16 +327,17 @@ function setSeletorStyle() {
 }
 
 /**
- * 滚动进入可视区
+ * 滚动进入可视区（直接复用已测量的边界框，消除重复强制布局读取）
  */
-function scrollIntoView(selectorTop: number, selectorLeft: number) {
+function scrollIntoView(
+  selectorTop: number,
+  selectorLeft: number,
+  rect2: DOMRect,
+  elementRect: DOMRect,
+) {
   if (pageSchema.schemas[0].id === designer.state.selectedNode?.id) return;
-  // 自动滚动到元素可视区域 start
-  const element = getSelectComponentElement.value;
-  if (!aigenEditRange || !element) return;
-  // 获取两个元素的边界框信息
-  const rect2 = aigenEditRange.getBoundingClientRect();
-  const { height, width } = element.getBoundingClientRect();
+  if (!aigenEditRange) return;
+  const { height, width } = elementRect;
 
   const scale = disabledZoom.value ? 1 : canvasScale.value;
 
@@ -383,15 +430,16 @@ const dropIndicatorStyle = computed(() => {
     return { display: 'none' };
   }
 
-  const { left: offsetX, top: offsetY } =
-    aigenEditRange.getBoundingClientRect();
+  const editOffset = cachedEditRangeOffset.value ?? readEditRangeOffset();
+  if (!editOffset) {
+    return { display: 'none' };
+  }
+  const { left: offsetX, scrollLeft, scrollTop, top: offsetY } = editOffset;
   const scale = disabledZoom.value ? 1 : canvasScale.value;
   const rect = lineState.rect;
 
-  const baseTop =
-    (rect.top - offsetY + (aigenEditRange.scrollTop ?? 0) * scale) / scale;
-  const baseLeft =
-    (rect.left - offsetX + (aigenEditRange.scrollLeft ?? 0) * scale) / scale;
+  const baseTop = (rect.top - offsetY + scrollTop * scale) / scale;
+  const baseLeft = (rect.left - offsetX + scrollLeft * scale) / scale;
   const width = rect.width / scale;
   const height = rect.height / scale;
 
@@ -445,7 +493,7 @@ const dropIndicatorStyle = computed(() => {
 });
 
 /**
- * 实例化观察者对象
+ * 实例化观察者对象（rAF 合并多次微任务变更，避免每帧重复触发强制布局）
  */
 function initObserve(func: () => void) {
   const MutationObserver = window.MutationObserver;
@@ -456,12 +504,34 @@ function initObserve(func: () => void) {
     subtree: true,
   };
 
+  let rafId: null | number = null;
+  const schedule = () => {
+    if (rafId !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        func();
+      });
+    } else {
+      func();
+    }
+  };
+
+  const cancelSchedule = () => {
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
+
   // 初始化观察者实例
-  const mutationObserver = new MutationObserver(func);
+  const mutationObserver = new MutationObserver(schedule);
 
   return {
+    cancelSchedule,
     mutationObserver,
     observerConfig,
+    schedule,
   };
 }
 
@@ -497,21 +567,36 @@ function handleSelectParentNode() {
   return true;
 }
 
+function handleWindowResize() {
+  if (canvasDrag.dragState.isDragging) {
+    refreshEditRangeOffset();
+  }
+}
+
 // 初始化函数，传入一个指向 Aigen 编辑范围的引用
 function handleInit(aigenEditRangeRef: HTMLDivElement | null) {
   aigenEditRange = aigenEditRangeRef;
   scrollHandler = () => {
-    setSeletorStyle();
+    if (canvasDrag.dragState.isDragging) {
+      refreshEditRangeOffset();
+    }
+    scheduleSelectorStyle();
   };
   aigenEditRange?.addEventListener('scroll', scrollHandler);
+  window.addEventListener('resize', handleWindowResize, { passive: true });
 
-  // 监听选中元素视窗变化，立即更新高亮选框
-  useResizeObserver(getSelectComponentElement, setSeletorStyle);
+  useResizeObserver(aigenEditRangeRef, () => {
+    if (canvasDrag.dragState.isDragging) {
+      refreshEditRangeOffset();
+    }
+  });
+  // 监听选中元素视窗变化，合并到单帧 rAF 更新高亮选框
+  useResizeObserver(getSelectComponentElement, scheduleSelectorStyle);
   // 监听悬停元素视窗变化
-  useResizeObserver(getHoverComponentElement, setHoverStyle);
+  useResizeObserver(getHoverComponentElement, scheduleHoverStyle);
 }
 
-// 选中节点变化、模态框展开/收起或拖拽释放时，立即精准重算选框位置
+// 选中节点变化、模态框展开/收起或拖拽释放时，合并重算选框位置
 watch(
   () => [
     designer.state.selectedNode?.id,
@@ -521,10 +606,8 @@ watch(
     canvasDrag.dragState.isDragging,
   ],
   () => {
-    nextTick(() => {
-      domRevision.value++;
-      nextTick(setSeletorStyle);
-    });
+    domRevision.value++;
+    nextTick(scheduleSelectorStyle);
   },
 );
 
@@ -545,6 +628,8 @@ function handleHideModal() {
 
 onUnmounted(() => {
   // 统一清理观察者与事件监听，避免监听器泄漏
+  cancelSelectorObserve();
+  cancelHoverObserve();
   mutationObserver.disconnect();
   hoverMutationObserver.disconnect();
   clearDragListeners();
@@ -557,6 +642,7 @@ onUnmounted(() => {
     aigenEditRange?.removeEventListener('scroll', scrollHandler);
     scrollHandler = null;
   }
+  window.removeEventListener('resize', handleWindowResize);
   aigenEditRange = null;
 });
 

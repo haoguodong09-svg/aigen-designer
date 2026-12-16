@@ -317,6 +317,24 @@ export function useRevoke(
     pendingRedo = undefined;
   };
 
+  let prefetchTimer: null | ReturnType<typeof setTimeout> = null;
+  let prefetchIdleId: null | number = null;
+
+  const clearPendingPrefetch = (): void => {
+    if (prefetchTimer !== null) {
+      clearTimeout(prefetchTimer);
+      prefetchTimer = null;
+    }
+    if (
+      prefetchIdleId !== null &&
+      typeof window !== 'undefined' &&
+      typeof window.cancelIdleCallback === 'function'
+    ) {
+      window.cancelIdleCallback(prefetchIdleId);
+      prefetchIdleId = null;
+    }
+  };
+
   /**
    * 释放资源：取消挂起的防抖提交，并销毁 Schema Worker（W6 隐藏问题修复）
    * @description ⚠️ core 接入点：设计器组件 onUnmounted 时应调用本方法（W6-6.4），
@@ -325,6 +343,7 @@ export function useRevoke(
    */
   const dispose = (): void => {
     clearPendingDebounce();
+    clearPendingPrefetch();
     disposeSchemaWorker();
   };
 
@@ -499,6 +518,34 @@ export function useRevoke(
   };
 
   /**
+   * 空闲/延后调度预取，避免在 drop 后首帧内与渲染竞争 Worker 与主线程通信
+   */
+  const schedulePrefetchMaterialize = (record: RecordModel): void => {
+    if (!isWorkerAvailable()) {
+      return;
+    }
+    clearPendingPrefetch();
+    const seq = commitSeq;
+    const version = chainVersion;
+    const run = () => {
+      prefetchTimer = null;
+      prefetchIdleId = null;
+      if (seq !== commitSeq || version !== chainVersion) {
+        return;
+      }
+      prefetchMaterialize(record);
+    };
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestIdleCallback === 'function'
+    ) {
+      prefetchIdleId = window.requestIdleCallback(run, { timeout: 300 });
+    } else {
+      prefetchTimer = setTimeout(run, 50);
+    }
+  };
+
+  /**
    * 提交当前状态到历史记录
    * @description 将当前暂存的状态正式记录到历史记录中，并创建新的暂存记录
    * @param type - 操作类型描述
@@ -536,6 +583,9 @@ export function useRevoke(
       return;
     }
 
+    // 捕获时只做一次深克隆，兼作 Worker diff 输入与提交后下一帧差异基准（避免二次克隆）
+    const capturedState = cloneCurrentState(raw);
+
     // 差异计算的基准：进入差异提交分支后 prevState 已保证非空（基线分支已提前返回），
     // 提取为 const 以便在异步回调闭包中保留类型收窄
     const diffBaseline = prevState;
@@ -549,10 +599,9 @@ export function useRevoke(
       const pushedRecord = currentRecord.value as RecordModel;
       // 注意（W6-6.3）：diff 为预序列化字符串，createRecord 在 recordList.push 之前
       // 完成记录构建，避免 ops 无法序列化抛错时「链已 push 而状态未更新」的损坏场景
-      const nextPrev = cloneCurrentState(raw);
       const record = createRecord(
         type,
-        raw,
+        capturedState,
         diffResult.ops,
         diffResult.diff,
         undo,
@@ -560,11 +609,11 @@ export function useRevoke(
       );
       recordList.value.push(pushedRecord);
       currentRecord.value = record;
-      prevState = nextPrev;
+      prevState = capturedState;
 
-      // 链结构已变化：清空增量回放缓存，并异步预取被推入记录（下次 undo 目标）的还原状态
+      // 链结构已变化：清空增量回放缓存，并延后空闲预取被推入记录（下次 undo 目标）的还原状态
       stateCache.clear();
-      prefetchMaterialize(pushedRecord);
+      schedulePrefetchMaterialize(pushedRecord);
 
       // 限制历史记录数量，超出时移除最早记录并重编码链首基线
       if (recordList.value.length > MAX_RECORDS) {
@@ -574,13 +623,16 @@ export function useRevoke(
 
     if (isWorkerAvailable()) {
       // W16 Worker：diff 计算与序列化移入 Worker，响应后主线程合并
-      computeDiffAsync(diffBaseline, raw).then(applyCommit, (error) => {
-        console.warn('[revoke] Worker 计算差异失败，回退同步计算:', error);
-        applyCommit(computeDiffSync(diffBaseline, raw));
-      });
+      computeDiffAsync(diffBaseline, capturedState).then(
+        applyCommit,
+        (error) => {
+          console.warn('[revoke] Worker 计算差异失败，回退同步计算:', error);
+          applyCommit(computeDiffSync(diffBaseline, capturedState));
+        },
+      );
     } else {
       // 无 Worker 环境（jsdom 测试等）：同步计算，行为与旧实现一致
-      applyCommit(computeDiffSync(diffBaseline, raw));
+      applyCommit(computeDiffSync(diffBaseline, capturedState));
     }
   }
 
@@ -594,6 +646,7 @@ export function useRevoke(
       return false;
     }
     // 链即将变化：递增版本号，作废防抖窗口内挂起的过期提交
+    clearPendingPrefetch();
     chainVersion++;
 
     const previous = currentRecord.value;
@@ -629,6 +682,7 @@ export function useRevoke(
       return false;
     }
     // 链即将变化：递增版本号，作废防抖窗口内挂起的过期提交
+    clearPendingPrefetch();
     chainVersion++;
 
     const previous = currentRecord.value;
@@ -688,6 +742,7 @@ export function useRevoke(
     prevState = null;
     // 链已变化：取消挂起的防抖提交、递增版本号、清空增量回放缓存
     clearPendingDebounce();
+    clearPendingPrefetch();
     chainVersion++;
     stateCache.clear();
   }

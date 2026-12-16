@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { ComponentSchema } from '@aigen-designer/types';
 
-import { nextTick, ref, watch } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 
 import { AigenIcon } from '@aigen-designer/base-ui';
 import { useDesignerContext } from '@aigen-designer/hooks';
@@ -30,18 +30,52 @@ function handleSelect(schema: ComponentSchema) {
   designer.setSelectedNode(schema);
 }
 
-// 自动滚动到末尾最新选中的节点
+let scrollRafId: null | number = null;
+let scrollTimerId: null | number = null;
+
+function cancelScrollSync() {
+  if (
+    scrollRafId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(scrollRafId);
+    scrollRafId = null;
+  }
+  if (scrollTimerId !== null) {
+    window.clearTimeout(scrollTimerId);
+    scrollTimerId = null;
+  }
+}
+
+// 延后至首帧绘制后再同步滚动位置，避免在节点 drop/选中 flush 期间读取 scrollWidth 触发全页强制回流
 watch(
   () => designer.state.selectedNode?.id,
   () => {
-    nextTick(() => {
-      if (breadcrumbContainerRef.value) {
-        breadcrumbContainerRef.value.scrollLeft =
-          breadcrumbContainerRef.value.scrollWidth;
+    cancelScrollSync();
+    const syncScroll = () => {
+      scrollRafId = null;
+      scrollTimerId = null;
+      const el = breadcrumbContainerRef.value;
+      if (el && el.scrollWidth > el.clientWidth) {
+        el.scrollLeft = el.scrollWidth;
       }
-    });
+    };
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      scrollRafId = window.requestAnimationFrame(() => {
+        scrollRafId = null;
+        scrollTimerId = window.setTimeout(syncScroll, 0);
+      });
+    } else if (typeof window !== 'undefined') {
+      scrollTimerId = window.setTimeout(syncScroll, 0);
+    }
   },
 );
+
+onBeforeUnmount(cancelScrollSync);
 </script>
 
 <template>

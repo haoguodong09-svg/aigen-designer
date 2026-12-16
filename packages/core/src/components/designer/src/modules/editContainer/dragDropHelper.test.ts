@@ -455,4 +455,46 @@ describe('dragDropHelper 无壳直出碰撞与容器测量', () => {
     expect(selected[0]?.type).toBe('rate');
     expect(revokePush).toHaveBeenCalledTimes(1);
   });
+
+  it('commitCanvasDrop 在 endDrag 重置 lineState 后仍正确提交插槽/坐标，不因 rect 引用复用丢失落点信息', () => {
+    const canvasDrag = createCanvasDrag();
+    const initialRectRef = canvasDrag.lineState.rect;
+    const pageSchema = {
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [{ id: 'div_1', type: 'div', children: [] }],
+        },
+      ],
+    };
+    const selected: any[] = [];
+    const revokePush = vi.fn();
+
+    canvasDrag.startDrag({ label: '按钮', type: 'button' }, 'new');
+    canvasDrag.updateDragOver(
+      'div_1',
+      { bottom: 120, height: 100, left: 0, right: 200, top: 20, width: 200 },
+      { x: 100, y: 70 },
+      {
+        componentName: '盒子容器',
+        isContainer: true,
+        schemas: pageSchema.schemas,
+      },
+    );
+
+    commitCanvasDrop(canvasDrag, {
+      pageSchema,
+      revoke: { push: revokePush },
+      setSelectedNode: (n) => selected.push(n),
+    });
+
+    const divNode = pageSchema.schemas[0].children[0] as any;
+    expect(divNode.children).toHaveLength(1);
+    expect(divNode.children[0].type).toBe('button');
+    expect(selected[0]?.type).toBe('button');
+    expect(revokePush).toHaveBeenCalledWith('插入组件', true);
+    expect(canvasDrag.lineState.rect).toBe(initialRectRef);
+    expect(canvasDrag.lineState.id).toBe('');
+  });
 });

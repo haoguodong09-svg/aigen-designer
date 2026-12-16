@@ -131,4 +131,43 @@ describe('useCanvasDrag 状态机与平滑滚动', () => {
     vi.advanceTimersByTime(120);
     expect(el.scrollTop).toBe(110);
   });
+
+  it('相同或更新坐标下 updateDragOver / clearDragOver 始终保留 lineState.rect 引用', () => {
+    const canvasDrag = createCanvasDrag();
+    const initialRectRef = canvasDrag.lineState.rect;
+
+    canvasDrag.startDrag({ id: 'tpl', type: 'button' }, 'new');
+    canvasDrag.updateDragOver(
+      'input-1',
+      baseRect,
+      { x: 50, y: 10 },
+      { componentName: '输入框', isContainer: false, schemas: sampleSchemas },
+    );
+    expect(canvasDrag.lineState.rect).toBe(initialRectRef);
+    expect(canvasDrag.lineState.rect).toEqual({
+      height: 100,
+      left: 0,
+      top: 0,
+      width: 200,
+    });
+
+    // 连续同目标、同坐标、同 rect 调用不替换 rect 引用
+    canvasDrag.updateDragOver(
+      'input-1',
+      { ...baseRect },
+      { x: 50, y: 12 },
+      { componentName: '输入框', isContainer: false, schemas: sampleSchemas },
+    );
+    expect(canvasDrag.lineState.rect).toBe(initialRectRef);
+
+    // 清理后依然保留同一个 rect 对象引用
+    canvasDrag.clearDragOver();
+    expect(canvasDrag.lineState.rect).toBe(initialRectRef);
+    expect(canvasDrag.lineState.rect).toEqual({
+      height: 0,
+      left: 0,
+      top: 0,
+      width: 0,
+    });
+  });
 });

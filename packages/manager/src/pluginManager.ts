@@ -21,8 +21,10 @@ export interface PluginManager {
     getConfigByType: ReturnType<
       typeof useComponentManager
     >['getComponentConfigByType'];
+    getResolved: ReturnType<typeof useComponentManager>['getResolvedComponent'];
     hide: ReturnType<typeof useComponentManager>['hideComponent'];
     hideComponents: ReturnType<typeof useComponentManager>['setHideComponents'];
+    preload: ReturnType<typeof useComponentManager>['preloadComponent'];
     register: ReturnType<typeof useComponentManager>['registerComponent'];
     remove: ReturnType<typeof useComponentManager>['removeComponent'];
     setComponentGroupNameMap: ReturnType<
@@ -69,8 +71,10 @@ export function createPluginManager(): PluginManager {
     getIcon,
     getLabel,
     getLocked,
+    getResolvedComponent,
     hiddenComponents,
     hideComponent,
+    preloadComponent,
     registerComponent,
     removeBaseComponents,
     removeComponent,
@@ -144,10 +148,14 @@ export function createPluginManager(): PluginManager {
       getIcon,
       getLabel,
       getLocked,
+      getResolved: getResolvedComponent,
+      getResolvedComponent,
       hiddenComponents,
       hide: hideComponent,
       hideComponent,
       hideComponents: setHideComponents,
+      preload: preloadComponent,
+      preloadComponent,
       register: registerComponent,
       registerComponent,
       remove: removeComponent,
@@ -200,7 +208,9 @@ function createProxyWithWarnings(groupedReturn: any) {
     clearComponentGroupNameMap: 'clearGroupNameMap',
     getComponent: 'get',
     getComponentConfigByType: 'getConfigByType',
+    getResolvedComponent: 'getResolved',
     hideComponent: 'hide',
+    preloadComponent: 'preload',
     registerComponent: 'register',
     removeComponent: 'remove',
     removePublicMethod: 'remove',

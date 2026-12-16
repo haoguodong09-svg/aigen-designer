@@ -3,16 +3,29 @@ import type { ComponentSchema, SlotConfigModel } from '@aigen-designer/types';
 
 import type { Ref } from 'vue';
 
-import { computed, inject, ref, watchEffect } from 'vue';
+import type { VariableBindModalOptions } from './context';
+
+import {
+  computed,
+  inject,
+  onBeforeUnmount,
+  provide,
+  ref,
+  shallowRef,
+  watch,
+  watchEffect,
+} from 'vue';
 
 import { AigenIcon, useBindModel } from '@aigen-designer/base-ui';
 import { useDesignerContext, useTableMeta } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import { useClipboard } from '@vueuse/core';
 
+import { ATTR_PANEL_CONTEXT_KEY } from './context';
 import AttributeGroup from './modules/AttributeGroup.vue';
 import AigenAttributeItem from './modules/attributeItem.vue';
 import OtherAttrSection from './modules/OtherAttrSection.vue';
+import VariableBindModal from './modules/VariableBindModal.vue';
 
 const designer = useDesignerContext();
 const pageSchema = designer.pageSchema;
@@ -35,23 +48,101 @@ const selectedNode = computed(() => {
   return designer.state.selectedNode;
 });
 
+// 两阶段画布优先调度：同类型节点切换同步复用更新，跨类型切换推迟到下一帧，
+// 让画布节点与选框先完成首帧绘制，避免同帧抢占主线程
+const renderedNode = shallowRef<ComponentSchema | null | undefined>(
+  selectedNode.value,
+);
+let pendingFrameId: null | number = null;
+let pendingTimerId: null | number = null;
+
+function cancelScheduledNodeSwitch() {
+  if (
+    pendingFrameId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(pendingFrameId);
+    pendingFrameId = null;
+  }
+  if (pendingTimerId !== null) {
+    clearTimeout(pendingTimerId);
+    pendingTimerId = null;
+  }
+}
+
+const expandOverride = ref<boolean | null>(null);
+
+watch(
+  () => selectedNode.value,
+  (nextNode) => {
+    cancelScheduledNodeSwitch();
+    if (!nextNode) {
+      renderedNode.value = nextNode;
+      expandOverride.value = null;
+      return;
+    }
+
+    const prevType = renderedNode.value?.type;
+    if (prevType === nextNode.type) {
+      renderedNode.value = nextNode;
+      return;
+    }
+
+    const commitSwitch = () => {
+      pendingFrameId = null;
+      pendingTimerId = null;
+      renderedNode.value = nextNode;
+      expandOverride.value = null;
+    };
+
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      // rAF 在当前帧 Paint 之前执行，再切到下一宏任务更新重型属性面板，确保画布先完成首帧绘制
+      pendingFrameId = window.requestAnimationFrame(() => {
+        pendingFrameId = null;
+        pendingTimerId = window.setTimeout(commitSwitch, 0);
+      });
+    } else {
+      pendingTimerId = window.setTimeout(commitSwitch, 0);
+    }
+  },
+);
+
+watch(allExpanded, (val) => {
+  expandOverride.value = val;
+});
+
+onBeforeUnmount(cancelScheduledNodeSwitch);
+
+// 单例变量绑定弹窗：所有属性行共享同一个 Modal，仅点击 >_ 时才按需挂载
+const bindModalOpen = ref(false);
+const bindModalOptions = shallowRef<null | VariableBindModalOptions>(null);
+
+function openVariableBindModal(options: VariableBindModalOptions) {
+  bindModalOptions.value = options;
+  bindModalOpen.value = true;
+}
+
 const Switch = pluginManager.component.get('switch');
 const { bindModel: switchBindModel } = useBindModel('switch');
 const switchUpdateEvent = computed(() => `update:${switchBindModel.value}`);
 
 const tableMeta = useTableMeta(pluginManager);
 
-// 获取组件属性配置
+// 获取组件属性配置（基于延迟切帧后的 renderedNode，避免与画布首帧竞争）
 const componentAttributes = computed(() => {
-  if (!selectedNode.value || !selectedNode.value.type) {
+  const node = renderedNode.value;
+  if (!node || !node.type) {
     return [];
   }
 
-  const baseAttributes =
-    componentConfigs[selectedNode.value.type]?.config?.attribute ?? [];
+  const baseAttributes = componentConfigs[node.type]?.config?.attribute ?? [];
   const allAttributes = [...baseAttributes];
 
-  if (selectedNode.value.id === pageSchema.schemas[0]?.id) {
+  if (node.id === pageSchema.schemas[0]?.id) {
     allAttributes.push(
       {
         editData: pageSchema,
@@ -69,6 +160,13 @@ const componentAttributes = computed(() => {
   }
 
   return allAttributes;
+});
+
+provide(ATTR_PANEL_CONTEXT_KEY, {
+  componentAttributes,
+  openVariableBindModal,
+  tableMeta,
+  targetNode: computed(() => renderedNode.value),
 });
 
 /**
@@ -103,18 +201,45 @@ const groupedAttributes = computed(() => {
 
 // 获取组件声明的具名插槽配置
 const slotConfigs = computed<Record<string, SlotConfigModel>>(() => {
-  if (!selectedNode.value || !selectedNode.value.type) {
+  const node = renderedNode.value;
+  if (!node || !node.type) {
     return {};
   }
-  return componentConfigs[selectedNode.value.type]?.config?.slots ?? {};
+  return componentConfigs[node.type]?.config?.slots ?? {};
 });
 
 const hasSlotConfigs = computed(
   () => Object.keys(slotConfigs.value).length > 0,
 );
 
+// 超过 3 个分组时，仅默认展开前 2 个核心分组，其余收起并配合惰性挂载降低首次渲染耗时
+const hasManyGroups = computed(() => groupedAttributes.value.length > 3);
+
+function isGroupExpanded(groupIndex: number): boolean {
+  if (searchKeyword.value.trim()) {
+    return true;
+  }
+  if (expandOverride.value !== null) {
+    return expandOverride.value;
+  }
+  if (!allExpanded.value) {
+    return false;
+  }
+  return hasManyGroups.value ? groupIndex < 2 : true;
+}
+
+const secondarySectionExpanded = computed(() => {
+  if (expandOverride.value !== null) {
+    return expandOverride.value;
+  }
+  if (!allExpanded.value) {
+    return false;
+  }
+  return !hasManyGroups.value;
+});
+
 function isSlotEnabled(slotKey: string): boolean {
-  const node = selectedNode.value;
+  const node = renderedNode.value;
   return Boolean(node?.slots && slotKey in node.slots);
 }
 
@@ -122,7 +247,7 @@ function isSlotEnabled(slotKey: string): boolean {
  * 切换具名插槽启用状态并记录撤销栈
  */
 function handleToggleSlot(slotKey: string, enabled: boolean) {
-  const node = selectedNode.value;
+  const node = renderedNode.value;
   if (!node) {
     return;
   }
@@ -151,7 +276,7 @@ function handleCheckboxToggle(slotKey: string, event: Event) {
 }
 </script>
 <template>
-  <div :key="selectedNode?.id" class="aigen-attribute-view">
+  <div class="aigen-attribute-view">
     <!-- 顶部节点ID复制 + 快捷属性筛选 start -->
     <div
       class="aigen-attr-item mb-1 mt-2 flex h-8 cursor-pointer items-center px-3"
@@ -159,15 +284,13 @@ function handleCheckboxToggle(slotKey: string, event: Event) {
       <div
         class="bg-$aigen-secondary rounded-1 h-full flex-1 px-2 leading-8"
         title="点击复制节点 ID"
-        @click="copy(designer.state.selectedNode?.id ?? '')"
+        @click="copy(selectedNode?.id ?? '')"
       >
         <AigenIcon
           class="aigen-component-icon translate-y-2px mr-1"
-          :name="
-            pluginManager.component.getIcon(designer.state.selectedNode!.type)
-          "
+          :name="pluginManager.component.getIcon(selectedNode?.type ?? '')"
         />
-        {{ designer.state.selectedNode?.id }}
+        {{ selectedNode?.id }}
       </div>
     </div>
     <div class="aigen-attr-search-bar">
@@ -192,7 +315,7 @@ function handleCheckboxToggle(slotKey: string, event: Event) {
     <!-- 顶部节点ID复制 + 快捷属性筛选 end -->
     <!-- 数据表 start -->
     <div
-      v-if="tableMeta?.tableRemark && designer.state.selectedNode?.input"
+      v-if="tableMeta?.tableRemark && renderedNode?.input"
       class="aigen-attr-item mb-2 flex h-8 cursor-pointer items-center px-3"
     >
       <div class="aigen-attr-label">数据表</div>
@@ -202,15 +325,15 @@ function handleCheckboxToggle(slotKey: string, event: Event) {
     </div>
     <!-- 数据表 end -->
     <AttributeGroup
-      v-for="grp in groupedAttributes"
-      :key="grp.title"
+      v-for="(grp, groupIndex) in groupedAttributes"
+      :key="`${renderedNode?.type ?? ''}:${grp.title}`"
       :title="grp.title"
       :count="grp.items.length"
-      :default-expanded="allExpanded"
+      :default-expanded="isGroupExpanded(groupIndex)"
     >
       <AigenAttributeItem
         v-for="item in grp.items"
-        :key="item.field || item.label"
+        :key="`${renderedNode?.type ?? ''}:${item.field || item.label}`"
         :schema="item"
       />
     </AttributeGroup>
@@ -219,7 +342,7 @@ function handleCheckboxToggle(slotKey: string, event: Event) {
       v-if="hasSlotConfigs && !searchKeyword.trim()"
       title="插槽信息"
       :count="Object.keys(slotConfigs).length"
-      :default-expanded="allExpanded"
+      :default-expanded="secondarySectionExpanded"
     >
       <div
         v-for="(slotConfig, slotKey) in slotConfigs"
@@ -247,6 +370,18 @@ function handleCheckboxToggle(slotKey: string, event: Event) {
       </div>
     </AttributeGroup>
     <!-- 插槽信息 end -->
-    <OtherAttrSection v-if="!searchKeyword.trim()" />
+    <OtherAttrSection
+      v-if="!searchKeyword.trim()"
+      :default-expanded="secondarySectionExpanded"
+    />
+    <VariableBindModal
+      v-if="bindModalOpen && bindModalOptions"
+      v-model:open="bindModalOpen"
+      :model-value="bindModalOptions.modelValue"
+      :field-label="bindModalOptions.fieldLabel"
+      :field-name="bindModalOptions.fieldName"
+      @confirm="(binding) => bindModalOptions?.onConfirm(binding)"
+      @remove="() => bindModalOptions?.onRemove()"
+    />
   </div>
 </template>

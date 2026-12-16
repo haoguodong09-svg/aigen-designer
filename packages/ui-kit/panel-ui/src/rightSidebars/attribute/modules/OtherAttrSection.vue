@@ -7,17 +7,32 @@ import { useDesignerContext } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import { findSchemaById } from '@aigen-designer/utils';
 
+import { ATTR_PANEL_CONTEXT_KEY } from '../context';
 import AttributeGroup from './AttributeGroup.vue';
+
+const props = withDefaults(
+  defineProps<{
+    defaultExpanded?: boolean;
+  }>(),
+  {
+    defaultExpanded: undefined,
+  },
+);
 
 const designer = useDesignerContext();
 const pageSchema = designer.pageSchema;
+const panelContext = inject(ATTR_PANEL_CONTEXT_KEY, null);
 const injectedExpanded = inject<null | Ref<boolean>>(
   'aigen-attr-all-expanded',
   null,
 );
 const allExpanded = injectedExpanded ?? ref(true);
+const groupExpanded = computed(
+  () => props.defaultExpanded ?? allExpanded.value,
+);
 
-const selectedNode = computed(() => designer.state.selectedNode);
+const selectedNode =
+  panelContext?.targetNode ?? computed(() => designer.state.selectedNode);
 
 const isRootNode = computed(() =>
   Boolean(
@@ -95,7 +110,7 @@ function updateNodeProp(
 <template>
   <AttributeGroup
     v-if="selectedNode"
-    :default-expanded="allExpanded"
+    :default-expanded="groupExpanded"
     title="其他"
     :count="3"
   >
