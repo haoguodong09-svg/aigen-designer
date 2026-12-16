@@ -23,13 +23,19 @@ import BaseLoader from './baseLoader.vue';
         <div class="aigen-skeleton-form-item"></div>
         <div class="aigen-skeleton-form-item"></div>
       </div>
-      <div class="flex-1"></div>
-      <div class="aigen-skeleton-sidebar">
+      <div class="aigen-skeleton-canvas relative">
+        <BaseLoader class="absolute inset-0" />
+      </div>
+      <div class="aigen-skeleton-right-sidebar">
         <div class="aigen-skeleton-form-item"></div>
         <div class="aigen-skeleton-form-item"></div>
         <div class="aigen-skeleton-form-item"></div>
       </div>
+      <div class="aigen-skeleton-right-action-bar">
+        <div class="aigen-skeleton-activity-item"></div>
+        <div class="aigen-skeleton-activity-item"></div>
+        <div class="aigen-skeleton-activity-item"></div>
+      </div>
     </div>
-    <BaseLoader class="top-50/100 left-50/100 absolute" />
   </div>
 </template>

@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { AigenIcon, AigenTooltip } from '@aigen-designer/base-ui';
 import {
@@ -11,10 +11,15 @@ import { pluginManager } from '@aigen-designer/manager';
 import {
   convertKFormData,
   deepCompareAndModify,
+  loadAsyncComponent,
   migrateComponentProps,
 } from '@aigen-designer/utils';
 
-import AigenPreviewJson from './previewJson.vue';
+const AigenPreviewJson = loadAsyncComponent(
+  () => import('./previewJson.vue'),
+  undefined,
+  false,
+);
 
 const Select = pluginManager.component.get('select');
 
@@ -23,7 +28,16 @@ const designer = useDesignerContext();
 const linkMode = useLinkMode();
 const pageSchema = designer.pageSchema;
 const revoke = designer.revoke;
-const previewJson = ref<InstanceType<typeof AigenPreviewJson> | null>(null);
+const previewJson = ref<null | { handleOpen: () => void }>(null);
+const previewJsonMounted = ref(false);
+const pendingOpenPreviewJson = ref(false);
+
+watch(previewJson, (instance) => {
+  if (instance && pendingOpenPreviewJson.value) {
+    pendingOpenPreviewJson.value = false;
+    instance.handleOpen();
+  }
+});
 
 const deviceOptions = [
   {
@@ -217,9 +231,14 @@ function handleRedo() {
   revoke.redo();
 }
 
-// 预览数据
+// 预览数据（按需挂载 JSON 弹窗，避免首屏触发 MonacoEditor 与 Modal）
 function handlePreviewJSON() {
-  previewJson.value!.handleOpen();
+  previewJsonMounted.value = true;
+  if (previewJson.value) {
+    previewJson.value.handleOpen();
+  } else {
+    pendingOpenPreviewJson.value = true;
+  }
 }
 
 /**
@@ -356,7 +375,7 @@ function handleSetCanvas(type: string) {
       <!-- 画布类型切换 end -->
     </div>
   </div>
-  <AigenPreviewJson ref="previewJson" />
+  <AigenPreviewJson v-if="previewJsonMounted" ref="previewJson" />
   <!-- 工具条 end  -->
 </template>
 <style scoped>

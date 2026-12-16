@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, inject, ref } from 'vue';
+import { computed, inject, ref, watch } from 'vue';
 import { VueDraggable } from 'vue-draggable-plus';
 
 import { AigenIcon } from '@aigen-designer/base-ui';
@@ -88,11 +88,24 @@ const filterModeOptions = [
 const filterPlaceholder = '[{"text":"启用","value":1}]';
 
 function normalizeColumns(items: TableColumnItem[]): TableColumnItem[] {
-  return (items ?? []).map((item, idx) => ({
+  const list = items ?? [];
+  if (list.every((item) => Boolean(item?.key))) {
+    return list;
+  }
+  return list.map((item, idx) => ({
     ...item,
     key: String(item.key || item.dataIndex || `col_${idx + 1}`),
   }));
 }
+
+watch(
+  () => designer?.state.selectedNode?.id,
+  () => {
+    expandedKey.value = null;
+    filterDraftMap.value = {};
+    filterErrorMap.value = {};
+  },
+);
 
 const columnList = computed<TableColumnItem[]>({
   get: () => normalizeColumns(props.modelValue),

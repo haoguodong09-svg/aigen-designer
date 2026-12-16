@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import process from 'node:process';
 
 import vue from '@vitejs/plugin-vue';
 import UnoCSS from 'unocss/vite';
@@ -24,9 +25,11 @@ const __dirname = import.meta.dirname;
 let vueDevToolsPlugin: any = null;
 
 export default defineConfig(async () => {
-  // 生产构建/SSR 下跳过 devtools（其初始化会访问 localStorage，垫片已兜底，此处双保险）
-  // eslint-disable-next-line n/prefer-global/process -- vite 配置在 Node 环境加载，process 为标准全局
-  if (process.env.NODE_ENV !== 'production') {
+  // 生产构建/SSR 下跳过 devtools；开发态需显式设置 VITE_VUE_DEVTOOLS=true 才启用，避免 4x CPU 下抢占首屏主线程
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    process.env.VITE_VUE_DEVTOOLS === 'true'
+  ) {
     const mod = await import('vite-plugin-vue-devtools');
     vueDevToolsPlugin = mod.default;
   }

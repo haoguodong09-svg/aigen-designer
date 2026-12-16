@@ -1,4 +1,5 @@
 import type {
+  ActionModel,
   ComponentConfigModel,
   ComponentConfigModelRecords,
   ComponentGroup,
@@ -148,8 +149,9 @@ export function useComponentManager() {
       const rawLoader = component as AsyncComponentLoader;
       rawLoaders.set(componentType, rawLoader);
       resolvedComponents.delete(componentType);
-      component = loadAsyncComponent(() =>
-        loadRawComponent(componentType, rawLoader),
+      component = loadAsyncComponent(
+        () => loadRawComponent(componentType, rawLoader),
+        'control',
       );
     } else if (
       component &&
@@ -381,37 +383,22 @@ export function useComponentManager() {
   }
 
   /**
-   * 注册组件到插件管理器中
-   * @param componentConfig 组件配置
+   * 惰性构建组件默认动作配置（setValue / getValue / setAttr），避免批量注册阶段同步生成全部参数表单元数据
    */
-  function registerComponent(componentConfig: ComponentConfigModel): void {
-    const type = componentConfig.defaultSchema.type;
+  function buildComponentActions(
+    componentConfig: ComponentConfigModel,
+    initialActions: ActionModel[],
+  ): ActionModel[] {
+    const actions = [...initialActions];
 
-    // 幂等注册：同一 type 重复注册时先移除旧记录（组件/配置/优先级一并清理），
-    // 避免重复注册导致旧记录残留、动作配置重复累积（修复 4.10）
-    if (componentConfigs[type]) {
-      removeComponent(type);
-    }
-
-    // 添加组件
-    addComponent(type, componentConfig.component, componentConfig.priority);
-
-    // 确保 action 数组是独立的副本，避免修改外部共享对象的 config.action
-    componentConfig.config = { ...componentConfig.config };
-    componentConfig.config.action = componentConfig.config.action
-      ? [...componentConfig.config.action]
-      : [];
-    // 输入组件增加动作配置（幂等：已存在 setValue/getValue 时不再重复添加，
-    // 防止同一 config 对象被重复注册时动作配置累积）
+    // 输入组件增加动作配置（幂等：已存在 setValue/getValue 时不再重复添加）
     if (componentConfig.defaultSchema.input) {
-      const hasValueActions = componentConfig.config.action.some(
+      const hasValueActions = actions.some(
         (item) => item.type === 'setValue' || item.type === 'getValue',
       );
       if (!hasValueActions) {
-        // 补充组件可用方法
-        componentConfig.config.action.unshift(
+        actions.unshift(
           {
-            // 参数配置
             argsConfigs: [
               {
                 ...componentConfig.defaultSchema,
@@ -429,17 +416,14 @@ export function useComponentManager() {
         );
       }
     }
+
     const componentAttributes = [
       ...(componentConfig.config.attribute || []),
     ].filter(({ field }) => String(field).startsWith('props'));
 
-    // 为所有组件添加修改属性动作（幂等：已存在 setAttr 时不再重复添加）
-    if (
-      !componentConfig.config.action.some((item) => item.type === 'setAttr')
-    ) {
-      componentConfig.config.action.push({
+    if (!actions.some((item) => item.type === 'setAttr')) {
+      actions.push({
         argsConfigs: [
-          // 第一个参数为选择属性
           {
             field: '0',
             label: '选择属性',
@@ -453,18 +437,15 @@ export function useComponentManager() {
             },
             type: 'select',
           },
-          // 动态生成所有可被修改的属性参数
           ...componentAttributes.map((attribute, index) => {
             const attributeField = String(attribute.field).replace(
               'props.',
               '',
             );
             return {
-              // 属性字段默认为 index+1，即 args 数组的下标
               field: String(index + 1),
               label: attribute.label || '属性值',
               props: attribute.props,
-              // 仅当选择的属性与当前属性字段匹配时显示
               show: ({ values }: any) => values['0'] === attributeField,
               type: attribute.type || 'input',
             };
@@ -474,6 +455,66 @@ export function useComponentManager() {
         type: 'setAttr',
       });
     }
+
+    return actions;
+  }
+
+  /**
+   * 注册组件到插件管理器中
+   * @param componentConfig 组件配置
+   */
+  function registerComponent(componentConfig: ComponentConfigModel): void {
+    const type = componentConfig.defaultSchema.type;
+
+    // 幂等注册：同一 type 重复注册时先移除旧记录（组件/配置/优先级一并清理），
+    // 避免重复注册导致旧记录残留、动作配置重复累积（修复 4.10）
+    if (componentConfigs[type]) {
+      removeComponent(type);
+    }
+
+    // 添加组件
+    addComponent(type, componentConfig.component, componentConfig.priority);
+
+    // 浅拷贝 config 并保留原始 action（若已是惰性 getter 则直接沿用，不触发提前求值）
+    const prevConfig = componentConfig.config ?? {};
+    const actionDescriptor = Object.getOwnPropertyDescriptor(
+      prevConfig,
+      'action',
+    );
+    const nextConfig: ComponentConfigModel['config'] = {};
+    for (const key of Object.keys(prevConfig) as Array<
+      keyof typeof prevConfig
+    >) {
+      if (key !== 'action') {
+        (nextConfig as Record<string, unknown>)[key] = prevConfig[key];
+      }
+    }
+
+    if (actionDescriptor?.get) {
+      Object.defineProperty(nextConfig, 'action', actionDescriptor);
+    } else {
+      const initialActions = Array.isArray(prevConfig.action)
+        ? [...prevConfig.action]
+        : [];
+      let cachedActions: ActionModel[] | null = null;
+      Object.defineProperty(nextConfig, 'action', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (!cachedActions) {
+            cachedActions = buildComponentActions(
+              componentConfig,
+              initialActions,
+            );
+          }
+          return cachedActions;
+        },
+        set(next: ActionModel[] | undefined) {
+          cachedActions = next ?? [];
+        },
+      });
+    }
+    componentConfig.config = nextConfig;
 
     // 兼容旧版本的 componentProps
     if (componentConfig.defaultSchema.componentProps) {

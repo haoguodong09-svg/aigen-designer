@@ -1,13 +1,10 @@
 <script lang="ts" setup>
-import { computed, watch } from 'vue';
+import { computed, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { frameworkRoutes } from '@/router';
-import { setupAntd } from '@aigen-designer/antd';
-import { setupElementPlus } from '@aigen-designer/element-plus';
 import { useTheme } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
-import { setupNaiveUi } from '@aigen-designer/naive-ui';
 import { useStorage } from '@vueuse/core';
 import {
   Divider,
@@ -17,8 +14,6 @@ import {
   Switch,
 } from 'ant-design-vue';
 
-import 'element-plus/dist/index.css';
-import 'element-plus/theme-chalk/dark/css-vars.css';
 import 'ant-design-vue/dist/reset.css';
 
 const { isDark } = useTheme();
@@ -56,12 +51,22 @@ const selectOptions = [
     value: 'naive-ui',
   },
 ];
+const SUPPORTED_UIS = new Set(selectOptions.map((item) => item.value));
+
+function resolveUiFromLocation(): string {
+  if (typeof window === 'undefined') return 'ant-designe-vue';
+  const firstSegment = window.location.pathname.split('/').find(Boolean);
+  return firstSegment && SUPPORTED_UIS.has(firstSegment)
+    ? firstSegment
+    : 'ant-designe-vue';
+}
+
 const router = useRouter();
 const route = useRoute();
 
 const currentDemoName = computed({
   get() {
-    return route.name as string;
+    return (route.name as string) || 'basic';
   },
   set(name: string) {
     if (name && name !== route.name) {
@@ -72,7 +77,10 @@ const currentDemoName = computed({
 
 const selectValue = computed({
   get() {
-    return route.params.ui as string;
+    const paramUi = route.params.ui as string | undefined;
+    return paramUi && SUPPORTED_UIS.has(paramUi)
+      ? paramUi
+      : resolveUiFromLocation();
   },
   set(ui) {
     router.push({
@@ -80,36 +88,77 @@ const selectValue = computed({
         ui,
       },
     });
-    switchUI(ui);
+    void switchUI(ui);
   },
 });
 
-// 切换选择ui
-function switchUI(ui: string) {
+let switchSeq = 0;
+let currentLoadedUi: null | string = null;
+let inFlightUi: null | string = null;
+
+/**
+ * 按需异步切换 UI 适配器及样式，避免首屏同时加载全部三套 UI 库
+ */
+async function switchUI(ui: string) {
+  if (!SUPPORTED_UIS.has(ui)) return;
+  if (currentLoadedUi === ui && pluginManager.designer.initialized.value) {
+    return;
+  }
+  if (inFlightUi === ui) {
+    return;
+  }
+
+  const seq = ++switchSeq;
+  inFlightUi = ui;
   pluginManager.component.removeBaseComponents();
   pluginManager.designer.initialized.value = false;
 
-  switch (ui) {
-    case 'ant-designe-vue': {
+  try {
+    if (ui === 'ant-designe-vue') {
+      const { setupAntd } = await import('@aigen-designer/antd');
+      if (seq !== switchSeq) return;
       setupAntd(pluginManager);
-
-      break;
+      currentLoadedUi = ui;
+      return;
     }
-    case 'element-plus': {
+
+    if (ui === 'element-plus') {
+      const [{ setupElementPlus }] = await Promise.all([
+        import('@aigen-designer/element-plus'),
+        import('element-plus/dist/index.css'),
+        import('element-plus/theme-chalk/dark/css-vars.css'),
+      ]);
+      if (seq !== switchSeq) return;
       setupElementPlus(pluginManager);
-
-      break;
+      currentLoadedUi = ui;
+      return;
     }
-    case 'naive-ui': {
+
+    if (ui === 'naive-ui') {
+      const { setupNaiveUi } = await import('@aigen-designer/naive-ui');
+      if (seq !== switchSeq) return;
       setupNaiveUi(pluginManager);
-
-      break;
+      currentLoadedUi = ui;
     }
-    // No default
+  } finally {
+    if (seq === switchSeq) {
+      inFlightUi = null;
+    }
   }
 }
 
-switchUI(selectValue.value);
+onMounted(() => {
+  void switchUI(selectValue.value);
+});
+
+watch(
+  () => route.params.ui,
+  (ui) => {
+    if (typeof ui === 'string' && SUPPORTED_UIS.has(ui)) {
+      void switchUI(ui);
+    }
+  },
+);
 </script>
 <template>
   <div class="aigen-demo-header h-64px flex items-center justify-between px-6">
@@ -119,7 +168,13 @@ switchUI(selectValue.value);
         href="https://github.com/haoguodong09-svg/aigen-designer"
         target="_blank"
       >
-        <img src="@/assets/logo.png" class="w-22px h-22px" alt="" srcset="" />
+        <img
+          src="@/assets/logo.png"
+          width="22"
+          height="22"
+          class="w-22px h-22px"
+          alt=""
+        />
         <span class="text-16px ml-4 font-bold">AigenDesigner低代码设计器</span>
       </a>
       <Divider type="vertical" class="mx-4" />

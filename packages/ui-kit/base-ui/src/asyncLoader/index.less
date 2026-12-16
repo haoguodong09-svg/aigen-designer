@@ -1,107 +1,224 @@
 .aigen-designer-skeleton {
-    width: 100%;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    background: var(--aigen-canvas-container-background);
-    overflow: hidden;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--aigen-canvas-container-background, #f5f7fa);
+  overflow: hidden;
 }
 
 .aigen-skeleton-header {
-    height: 42px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 12px;
-    border: 1px solid var(--aigen-border);
-    border-bottom: 0;
-    background-color: var(--aigen-designer-background);
+  height: 42px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  border: 1px solid var(--aigen-border, #e5e7eb);
+  border-bottom: 0;
+  background-color: var(--aigen-designer-background, #ffffff);
 }
 
 .aigen-skeleton-header-left {
-    display: flex;
-    align-items: center;
-    gap: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
-
 .aigen-skeleton-header-right {
-    display: flex;
-    gap: 8px;
+  display: flex;
+  gap: 8px;
 }
 
 .aigen-skeleton-button {
-    width: 80px;
-    height: 24px;
-    background: linear-gradient(90deg, color-mix(in oklch, var(--aigen-border), var(--aigen-background) 60%) 25%, color-mix(in oklch, var(--aigen-border), var(--aigen-background) 40%) 50%, color-mix(in oklch, var(--aigen-border), var(--aigen-background) 60%) 75%);
-    background-size: 200% 100%;
-    animation: skeleton-loading 1.5s ease-in-out infinite;
-    border-radius: calc(var(--aigen-radius) - 2px);
+  width: 80px;
+  height: 24px;
+  background: color-mix(
+    in oklch,
+    var(--aigen-border, #e5e7eb),
+    var(--aigen-background, #ffffff) 50%
+  );
+  animation: skeleton-loading 1.5s ease-in-out infinite;
+  border-radius: calc(var(--aigen-radius, 6px) - 2px);
 }
 
 .aigen-skeleton-body {
-    flex: 1;
-    display: flex;
-    height: 0;
-    border-top: 1px solid var(--aigen-border);
-    border-bottom: 1px solid var(--aigen-border);
+  flex: 1;
+  display: flex;
+  height: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-top: 1px solid var(--aigen-border, #e5e7eb);
+  border-bottom: 1px solid var(--aigen-border, #e5e7eb);
 }
 
 .aigen-skeleton-activity-bar {
-    width: 48px;
-    background-color: var(--aigen-designer-background);
-    border-right: 1px solid var(--aigen-border);
-    border-left: 1px solid var(--aigen-border);
-    padding: 8px 0;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    align-items: center;
+  width: 48px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  background-color: var(--aigen-designer-background, #ffffff);
+  border-right: 1px solid var(--aigen-border, #e5e7eb);
+  border-left: 1px solid var(--aigen-border, #e5e7eb);
+  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
 }
 
 .aigen-skeleton-activity-item {
-    width: 32px;
-    height: 32px;
-    background: linear-gradient(90deg, color-mix(in oklch, var(--aigen-border), var(--aigen-background) 60%) 25%, color-mix(in oklch, var(--aigen-border), var(--aigen-background) 40%) 50%, color-mix(in oklch, var(--aigen-border), var(--aigen-background) 60%) 75%);
-    background-size: 200% 100%;
-    animation: skeleton-loading 1.5s ease-in-out infinite;
-    border-radius: calc(var(--aigen-radius) - 2px);
+  width: 32px;
+  height: 32px;
+  background: color-mix(
+    in oklch,
+    var(--aigen-border, #e5e7eb),
+    var(--aigen-background, #ffffff) 50%
+  );
+  animation: skeleton-loading 1.5s ease-in-out infinite;
+  border-radius: calc(var(--aigen-radius, 6px) - 2px);
 }
 
 .aigen-skeleton-sidebar {
-    width: 280px;
-    background-color: var(--aigen-designer-background);
-    border-right: 1px solid var(--aigen-border);
-    padding: 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
+  width: 280px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  background-color: var(--aigen-designer-background, #ffffff);
+  border-right: 1px solid var(--aigen-border, #e5e7eb);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.aigen-skeleton-canvas {
+  flex: 1;
+  min-width: 0;
+}
+
+.aigen-skeleton-right-sidebar {
+  width: 288px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  background-color: var(--aigen-designer-background, #ffffff);
+  border-left: 1px solid var(--aigen-border, #e5e7eb);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.aigen-skeleton-right-action-bar {
+  width: 44px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  background-color: var(--aigen-designer-background, #ffffff);
+  border-left: 1px solid var(--aigen-border, #e5e7eb);
+  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
 }
 
 .aigen-skeleton-form-item {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .aigen-skeleton-form-item::before {
-    content: '';
-    display: block;
-    width: 100%;
-    height: 24px;
-    background: linear-gradient(90deg, color-mix(in oklch, var(--aigen-border), var(--aigen-background) 60%) 25%, color-mix(in oklch, var(--aigen-border), var(--aigen-background) 40%) 50%, color-mix(in oklch, var(--aigen-border), var(--aigen-background) 60%) 75%);
-    background-size: 200% 100%;
-    animation: skeleton-loading 1.5s ease-in-out infinite;
-    border-radius: calc(var(--aigen-radius) - 2px);
+  content: '';
+  display: block;
+  width: 100%;
+  height: 24px;
+  background: color-mix(
+    in oklch,
+    var(--aigen-border, #e5e7eb),
+    var(--aigen-background, #ffffff) 50%
+  );
+  animation: skeleton-loading 1.5s ease-in-out infinite;
+  border-radius: calc(var(--aigen-radius, 6px) - 2px);
 }
 
+.aigen-control-skeleton {
+  width: 100%;
+  height: 28px;
+  box-sizing: border-box;
+  border-radius: calc(var(--aigen-radius, 6px) - 2px);
+  background: color-mix(
+    in oklch,
+    var(--aigen-border, #e5e7eb),
+    var(--aigen-background, #ffffff) 50%
+  );
+  animation: skeleton-loading 1.5s ease-in-out infinite;
+}
+
+.aigen-panel-skeleton {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow: hidden;
+}
+
+.aigen-panel-skeleton__search {
+  width: 100%;
+  height: 30px;
+  border-radius: calc(var(--aigen-radius, 6px) - 2px);
+  background: color-mix(
+    in oklch,
+    var(--aigen-border, #e5e7eb),
+    var(--aigen-background, #ffffff) 50%
+  );
+  animation: skeleton-loading 1.5s ease-in-out infinite;
+}
+
+.aigen-panel-skeleton__group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aigen-panel-skeleton__title {
+  width: 42%;
+  height: 16px;
+  border-radius: calc(var(--aigen-radius, 6px) - 2px);
+  background: color-mix(
+    in oklch,
+    var(--aigen-border, #e5e7eb),
+    var(--aigen-background, #ffffff) 45%
+  );
+  animation: skeleton-loading 1.5s ease-in-out infinite;
+}
+
+.aigen-panel-skeleton__row {
+  width: 100%;
+  height: 26px;
+  border-radius: calc(var(--aigen-radius, 6px) - 2px);
+  background: color-mix(
+    in oklch,
+    var(--aigen-border, #e5e7eb),
+    var(--aigen-background, #ffffff) 55%
+  );
+  animation: skeleton-loading 1.5s ease-in-out infinite;
+
+  &.is-short {
+    width: 76%;
+  }
+}
 
 @keyframes skeleton-loading {
-    0% {
-        background-position: 200% 0;
-    }
-    100% {
-        background-position: -200% 0;
-    }
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
 }

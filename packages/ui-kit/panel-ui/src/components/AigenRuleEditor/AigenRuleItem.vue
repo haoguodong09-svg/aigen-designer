@@ -3,9 +3,10 @@ import type { FormItemRule } from '@aigen-designer/types';
 
 import { computed } from 'vue';
 
-import { AigenIcon, AigenNode } from '@aigen-designer/base-ui';
+import { AigenIcon } from '@aigen-designer/base-ui';
 import { usePageManager } from '@aigen-designer/hooks';
 
+import { resolvePropertyControl } from '../../rightSidebars/attribute/modules/controls/resolvePropertyControl';
 import { lenTypeOptions, triggerOptions, typeOptions } from './data';
 
 const props = defineProps<{
@@ -131,25 +132,49 @@ function handleUpdate() {
 function handleDelete() {
   emit('delete');
 }
+
+const ruleItemControls = computed(() =>
+  ruleItemSchemas.map((schema) => {
+    const resolvedSchema =
+      schema.model === 'validator'
+        ? {
+            ...schema,
+            props: { ...schema.props, options: methodOptions.value },
+          }
+        : schema;
+    return {
+      control: resolvePropertyControl(resolvedSchema),
+      schema: resolvedSchema,
+    };
+  }),
+);
+
+function handleRuleFieldUpdate(model: string, value: unknown) {
+  (modelRule.value as Record<string, any>)[model] = value;
+  handleUpdate();
+}
 </script>
 <template>
   <div
     class="rule-item-main m-t-2 hover:border-primary relative rounded border border-solid p-2 transition-all"
   >
-    <template v-for="(componentSchema, index) in ruleItemSchemas" :key="index">
+    <template v-for="(item, index) in ruleItemControls" :key="index">
       <div
-        v-if="componentSchema.show ? componentSchema.show() : true"
+        v-if="item.schema.show ? item.schema.show() : true"
         class="m-t-2 flex first:m-0"
       >
-        <div class="aigen-attr-label" title="校验时机">
-          {{ componentSchema.label }}
+        <div class="aigen-attr-label" :title="item.schema.label">
+          {{ item.schema.label }}
         </div>
         <div class="aigen-attr-input">
-          <AigenNode
-            is-property
-            v-model="modelRule[componentSchema.model]"
-            :component-schema="{ ...componentSchema, noFormItem: true }"
-            @change="handleUpdate"
+          <component
+            v-if="item.control.component"
+            :is="item.control.component"
+            v-bind="item.control.controlProps"
+            :[item.control.bindModel]="modelRule[item.schema.model]"
+            @[`update:${item.control.bindModel}`]="
+              (val: unknown) => handleRuleFieldUpdate(item.schema.model, val)
+            "
           />
         </div>
       </div>

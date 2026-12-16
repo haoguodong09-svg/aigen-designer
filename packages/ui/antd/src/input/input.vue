@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { ComponentSchema } from '@aigen-designer/types';
 
-import { computed, ref, useSlots } from 'vue';
+import { computed, onBeforeUnmount, ref, useSlots } from 'vue';
 
 import { useEventBus, useFormItem } from '@aigen-designer/hooks';
 import { Input } from 'ant-design-vue';
@@ -45,7 +45,7 @@ const handleDataSelector = () => {
   eventBus?.emit('openDataSelector', props.componentSchema, props.options);
 };
 
-eventBus?.on('dataSelector:selected', (data: any) => {
+function handleDataSelectorSelected(data: any) {
   if (data.nodeId !== props.componentSchema.id) {
     return;
   }
@@ -54,6 +54,20 @@ eventBus?.on('dataSelector:selected', (data: any) => {
   dataFieldMap.forEach((item: any) => {
     formData[item.formField] = data.record[item.dataField];
   });
+}
+
+let unsubscribeDataSelector: (() => void) | undefined;
+if (props.dataSelector && eventBus) {
+  unsubscribeDataSelector = eventBus.on(
+    'dataSelector:selected',
+    handleDataSelectorSelected,
+  );
+}
+
+onBeforeUnmount(() => {
+  unsubscribeDataSelector?.();
+  unsubscribeDataSelector = undefined;
+  eventBus?.off?.('dataSelector:selected', handleDataSelectorSelected);
 });
 
 defineExpose({

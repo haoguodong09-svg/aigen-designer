@@ -26,7 +26,9 @@ import {
 
 import { useDesigner } from '../hooks/useDesigner';
 import { useHotkeys } from '../hooks/useHotkeys';
-import AigenPreview from './modules/preview/index.vue';
+import AigenActivityBar from './modules/activityBar/index.vue';
+import AigenHeader from './modules/header/index.vue';
+import AigenRightSidebar from './modules/rightSidebar/index.vue';
 
 const props = withDefaults(defineProps<DesignerProps>(), {
   canvasMode: 'desktop',
@@ -48,22 +50,27 @@ const emit = defineEmits([
 ]);
 
 setupPanel(pluginManager);
-const AigenHeader = loadAsyncComponent(
-  () => import('./modules/header/index.vue'),
-);
-const AigenActivityBar = loadAsyncComponent(
-  () => import('./modules/activityBar/index.vue'),
-);
 const AigenEditContainer = loadAsyncComponent(
   () => import('./modules/editContainer/index.vue'),
 );
-const AigenRightSidebar = loadAsyncComponent(
-  () => import('./modules/rightSidebar/index.vue'),
+const AigenPreview = loadAsyncComponent(
+  () => import('./modules/preview/index.vue'),
+  undefined,
+  false,
 );
 const AigenBuilderSlot = pluginManager.component.get('aigenBuilderSlot');
 const AigenDesignerSlot = pluginManager.component.get('aigenDesignerSlot');
 
-const previewRef = ref<InstanceType<typeof AigenPreview> | null>(null);
+const previewRef = ref<null | { handleOpen: () => void }>(null);
+const previewMounted = ref(false);
+const pendingOpenPreview = ref(false);
+
+watch(previewRef, (instance) => {
+  if (instance && pendingOpenPreview.value) {
+    pendingOpenPreview.value = false;
+    instance.handleOpen();
+  }
+});
 
 const {
   clearHoverNode,
@@ -309,10 +316,15 @@ function handleImported(data: PageSchema) {
 }
 
 /**
- * 预览
+ * 预览（按需挂载预览弹窗，避免首屏加载 AigenBuilder 与 Modal）
  */
 function handlePreview() {
-  previewRef.value!.handleOpen();
+  previewMounted.value = true;
+  if (previewRef.value) {
+    previewRef.value.handleOpen();
+  } else {
+    pendingOpenPreview.value = true;
+  }
 }
 
 function handleWheel(event: WheelEvent) {
@@ -394,58 +406,61 @@ defineExpose({
   >
     <AigenDesignerLoader />
   </div>
-  <Suspense v-else @resolve="handleReady">
-    <template #default>
-      <div
-        class="aigen-designer-main aigen-scoped"
-        @mouseover="setHoverNode()"
-        ref="designerRef"
-        tabindex="0"
-      >
-        <div class="aigen-header-container" v-if="!props.hiddenHeader">
-          <slot name="header">
-            <AigenHeader @preview="handlePreview" @save="handleSave">
-              <template #header>
-                <slot name="header-prefix"></slot>
-              </template>
-              <template #prefix>
-                <slot name="header-prefix"></slot>
-              </template>
-              <template #title>
-                <slot name="header-title"></slot>
-              </template>
-              <template #right-prefix>
-                <slot name="header-right-prefix"></slot>
-              </template>
-              <template #right-action>
-                <slot name="header-right-action"></slot>
-              </template>
-              <template #right-suffix>
-                <slot name="header-right-suffix"></slot>
-              </template>
-            </AigenHeader>
-          </slot>
-        </div>
+  <template v-else>
+    <Suspense @resolve="handleReady">
+      <template #default>
         <div
-          class="aigen-split-view-container"
-          :class="{ 'hidden-header': hiddenHeader }"
+          class="aigen-designer-main aigen-scoped"
+          @mouseover="setHoverNode()"
+          ref="designerRef"
+          tabindex="0"
         >
-          <AigenActivityBar />
-          <AigenEditContainer />
-          <AigenRightSidebar />
+          <div class="aigen-header-container" v-if="!props.hiddenHeader">
+            <slot name="header">
+              <AigenHeader @preview="handlePreview" @save="handleSave">
+                <template #header>
+                  <slot name="header-prefix"></slot>
+                </template>
+                <template #prefix>
+                  <slot name="header-prefix"></slot>
+                </template>
+                <template #title>
+                  <slot name="header-title"></slot>
+                </template>
+                <template #right-prefix>
+                  <slot name="header-right-prefix"></slot>
+                </template>
+                <template #right-action>
+                  <slot name="header-right-action"></slot>
+                </template>
+                <template #right-suffix>
+                  <slot name="header-right-suffix"></slot>
+                </template>
+              </AigenHeader>
+            </slot>
+          </div>
+          <div
+            class="aigen-split-view-container"
+            :class="{ 'hidden-header': hiddenHeader }"
+          >
+            <AigenActivityBar />
+            <AigenEditContainer />
+            <AigenRightSidebar />
+          </div>
+          <component v-if="AigenBuilderSlot" :is="AigenBuilderSlot" />
+          <component v-if="AigenDesignerSlot" :is="AigenDesignerSlot" />
         </div>
-        <AigenPreview
-          ref="previewRef"
-          :hide-confirm="props.hidePreviewConfirm"
-        />
-        <component v-if="AigenBuilderSlot" :is="AigenBuilderSlot" />
-        <component v-if="AigenDesignerSlot" :is="AigenDesignerSlot" />
-      </div>
-    </template>
-    <template #fallback>
-      <div class="aigen-loading-box">
-        <AigenDesignerLoader />
-      </div>
-    </template>
-  </Suspense>
+      </template>
+      <template #fallback>
+        <div class="aigen-loading-box">
+          <AigenDesignerLoader />
+        </div>
+      </template>
+    </Suspense>
+    <AigenPreview
+      v-if="previewMounted"
+      ref="previewRef"
+      :hide-confirm="props.hidePreviewConfirm"
+    />
+  </template>
 </template>

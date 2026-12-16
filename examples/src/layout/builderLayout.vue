@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onMounted, ref, watchEffect } from 'vue';
+import { onMounted, ref, watch, watchEffect } from 'vue';
 import { useRoute } from 'vue-router';
 
 import { pluginManager } from '@aigen-designer/manager';
@@ -8,23 +8,35 @@ import { useClipboard } from '@vueuse/core';
 import { Button, message } from 'ant-design-vue';
 
 setupPanel(pluginManager);
-// 加载所有 builder 目录下的 Vue 文件，作为代码片段资源
-const files: Record<string, { default: string }> = import.meta.glob(
+// 按需加载 builder 目录下的 Vue 文件源码，避免首屏打包/读取全部示例源码
+const files = import.meta.glob<{ default: string }>(
   '@/views/builder/**/*.vue',
-  { eager: true, query: '?raw' },
+  {
+    query: '?raw',
+  },
 );
 // 从插件管理器获取 Monaco 编辑器组件
 const MonacoEditor = pluginManager.component.get('monacoEditor');
 const route = useRoute();
 const monacoEditorRef = ref<any>(null);
+const pageSFC = ref('');
 
-// 获取当前页面的代码片段
-const pageSFC = computed(() => {
-  const path = route.fullPath.split('/').pop();
-  return files[`/src/views/builder/${path}/index.vue`]?.default;
-});
+watch(
+  () => route.fullPath,
+  async (fullPath) => {
+    const path = fullPath.split('/').pop();
+    const loader = files[`/src/views/builder/${path}/index.vue`];
+    if (!loader) {
+      pageSFC.value = '';
+      return;
+    }
+    const mod = await loader();
+    pageSFC.value = mod?.default ?? '';
+  },
+  { immediate: true },
+);
 
-const { copy, isSupported } = useClipboard({ source: pageSFC.value });
+const { copy, isSupported } = useClipboard({ source: pageSFC });
 const copyCode = async (content: string) => {
   if (!isSupported) {
     message.error('当前浏览器不支持复制功能！');
@@ -46,7 +58,7 @@ onMounted(() => {
 </script>
 <template>
   <div class="aigen-page-main flex h-full">
-    <div class="flex-1 p-2">
+    <div class="flex-1 overflow-y-auto p-2">
       <h2 class="text-24px block pl-8 pt-4">
         {{ route.meta.title }}
       </h2>
@@ -55,6 +67,7 @@ onMounted(() => {
     <div class="relative w-0 flex-1">
       <MonacoEditor
         ref="monacoEditorRef"
+        :model-value="pageSFC"
         class="h-full"
         theme="vs-dark"
         language="vue"

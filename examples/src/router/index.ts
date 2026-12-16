@@ -1,8 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 
 import BaseLayout from '@/layout/baseLayout.vue';
-import BuilderLayout from '@/layout/builderLayout.vue';
-import Layout from '@/layout/index.vue';
 
 // 定义每个 UI 框架的子路由信息
 export const frameworkRoutes = [
@@ -65,7 +63,7 @@ export const frameworkRoutes = [
     ],
   },
   {
-    component: BuilderLayout,
+    component: () => import('@/layout/builderLayout.vue'),
     meta: {
       title: '生成器',
     },
@@ -126,12 +124,11 @@ export const frameworkRoutes = [
 
 const routes = [
   {
-    component: Layout,
     name: 'uiFrameworks',
     path: '/',
     redirect: '/ant-designe-vue/designer/basic',
-    children: frameworkRoutes,
   },
+  ...frameworkRoutes,
   // Resolve refresh page, route warnings
   {
     path: '/:pathMatch(.*)*',

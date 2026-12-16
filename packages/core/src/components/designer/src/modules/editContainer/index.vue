@@ -11,7 +11,6 @@ import {
   usePageManager,
 } from '@aigen-designer/hooks';
 import {
-  findSchemaById,
   findSchemaInfoById,
   isPointerOutsideElement,
 } from '@aigen-designer/utils';
@@ -60,8 +59,11 @@ const getEditRangestyle = computed(() => {
 });
 
 function setSelectedNodeById(aigenId: string | undefined) {
-  const schema = findSchemaById(pageSchema.schemas, aigenId as string);
-  setSelectedNode(schema);
+  if (aigenId) {
+    setSelectedNode({ id: aigenId } as ComponentSchema);
+  } else {
+    setSelectedNode(rootSchema.value);
+  }
   contextMenu.close();
 }
 

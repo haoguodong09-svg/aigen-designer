@@ -16,7 +16,7 @@ import {
   watchEffect,
 } from 'vue';
 
-import { AigenIcon, useBindModel } from '@aigen-designer/base-ui';
+import { AigenIcon } from '@aigen-designer/base-ui';
 import { useDesignerContext, useTableMeta } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import { useClipboard } from '@vueuse/core';
@@ -24,8 +24,24 @@ import { useClipboard } from '@vueuse/core';
 import { ATTR_PANEL_CONTEXT_KEY } from './context';
 import AttributeGroup from './modules/AttributeGroup.vue';
 import AigenAttributeItem from './modules/attributeItem.vue';
+import AttrSwitch from './modules/controls/AttrSwitch.vue';
+import { resolvePropertyControl } from './modules/controls/resolvePropertyControl';
 import OtherAttrSection from './modules/OtherAttrSection.vue';
 import VariableBindModal from './modules/VariableBindModal.vue';
+
+const GROUP_INLINE_ITEM_LIMIT = 6;
+
+interface RenderAttrItem {
+  key: string;
+  schema: ComponentSchema;
+}
+
+interface RenderAttrGroup {
+  extraItems: RenderAttrItem[];
+  primaryItems: RenderAttrItem[];
+  title: string;
+  totalCount: number;
+}
 
 const designer = useDesignerContext();
 const pageSchema = designer.pageSchema;
@@ -56,6 +72,11 @@ const renderedNode = shallowRef<ComponentSchema | null | undefined>(
 let pendingFrameId: null | number = null;
 let pendingTimerId: null | number = null;
 
+// 分片渐进挂载状态：先挂核心首组，其余分组及次要分区延后至后续帧完成
+const mountedGroupLimit = ref(1);
+let groupMountRafId: null | number = null;
+let groupMountTimerId: null | number = null;
+
 function cancelScheduledNodeSwitch() {
   if (
     pendingFrameId !== null &&
@@ -71,6 +92,55 @@ function cancelScheduledNodeSwitch() {
   }
 }
 
+function cancelGroupMountSchedule() {
+  if (
+    groupMountRafId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(groupMountRafId);
+    groupMountRafId = null;
+  }
+  if (groupMountTimerId !== null) {
+    clearTimeout(groupMountTimerId);
+    groupMountTimerId = null;
+  }
+}
+
+function scheduleNextFrameOrTick(fn: () => void) {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.requestAnimationFrame === 'function'
+  ) {
+    groupMountRafId = window.requestAnimationFrame(() => {
+      groupMountRafId = null;
+      fn();
+    });
+  } else {
+    groupMountTimerId = setTimeout(() => {
+      groupMountTimerId = null;
+      fn();
+    }, 0) as unknown as number;
+  }
+}
+
+function scheduleProgressiveGroupMount() {
+  cancelGroupMountSchedule();
+  mountedGroupLimit.value = 1;
+
+  if (!renderedNode.value) {
+    mountedGroupLimit.value = Number.MAX_SAFE_INTEGER;
+    return;
+  }
+
+  scheduleNextFrameOrTick(() => {
+    mountedGroupLimit.value = 2;
+    scheduleNextFrameOrTick(() => {
+      mountedGroupLimit.value = Number.MAX_SAFE_INTEGER;
+    });
+  });
+}
+
 const expandOverride = ref<boolean | null>(null);
 
 watch(
@@ -78,6 +148,7 @@ watch(
   (nextNode) => {
     cancelScheduledNodeSwitch();
     if (!nextNode) {
+      cancelGroupMountSchedule();
       renderedNode.value = nextNode;
       expandOverride.value = null;
       return;
@@ -94,6 +165,7 @@ watch(
       pendingTimerId = null;
       renderedNode.value = nextNode;
       expandOverride.value = null;
+      scheduleProgressiveGroupMount();
     };
 
     if (
@@ -111,11 +183,18 @@ watch(
   },
 );
 
+if (renderedNode.value) {
+  scheduleProgressiveGroupMount();
+}
+
 watch(allExpanded, (val) => {
   expandOverride.value = val;
 });
 
-onBeforeUnmount(cancelScheduledNodeSwitch);
+onBeforeUnmount(() => {
+  cancelScheduledNodeSwitch();
+  cancelGroupMountSchedule();
+});
 
 // 单例变量绑定弹窗：所有属性行共享同一个 Modal，仅点击 >_ 时才按需挂载
 const bindModalOpen = ref(false);
@@ -125,10 +204,6 @@ function openVariableBindModal(options: VariableBindModalOptions) {
   bindModalOptions.value = options;
   bindModalOpen.value = true;
 }
-
-const Switch = pluginManager.component.get('switch');
-const { bindModel: switchBindModel } = useBindModel('switch');
-const switchUpdateEvent = computed(() => `update:${switchBindModel.value}`);
 
 const tableMeta = useTableMeta(pluginManager);
 
@@ -170,9 +245,39 @@ provide(ATTR_PANEL_CONTEXT_KEY, {
 });
 
 /**
+ * 为属性项分配复用键：
+ * 轻量基础控件按分组 + 类型 + 同型出现序号跨组件类型复用，复杂/有草稿态编辑器按组件类型隔离
+ */
+function buildGroupRenderEntries(
+  items: ComponentSchema[],
+  grpTitle: string,
+  nodeType: string,
+): RenderAttrItem[] {
+  const typeCounters = new Map<string, number>();
+
+  return items.map((item) => {
+    const { isLight } = resolvePropertyControl(item, renderedNode.value);
+    if (isLight && item.type) {
+      const normalizedType = item.type === 'AigenField' ? 'input' : item.type;
+      const idx = typeCounters.get(normalizedType) ?? 0;
+      typeCounters.set(normalizedType, idx + 1);
+      return {
+        key: `${grpTitle}:slot:${normalizedType}:${idx}`,
+        schema: item,
+      };
+    }
+
+    return {
+      key: `${nodeType}:${item.field || item.label}`,
+      schema: item,
+    };
+  });
+}
+
+/**
  * 按关键字过滤并按 group 分组归类（默认归入 '基础信息'）
  */
-const groupedAttributes = computed(() => {
+const groupedAttributes = computed<RenderAttrGroup[]>(() => {
   const kw = searchKeyword.value.trim().toLowerCase();
   const filtered = kw
     ? componentAttributes.value.filter((item) => {
@@ -193,11 +298,37 @@ const groupedAttributes = computed(() => {
     }
   }
 
-  return Array.from(groupMap.entries()).map(([title, items]) => ({
-    title,
-    items,
-  }));
+  const nodeType = renderedNode.value?.type ?? '';
+
+  return Array.from(groupMap.entries()).map(([title, items]) => {
+    const entries = buildGroupRenderEntries(items, title, nodeType);
+    const shouldSplit = !kw && entries.length > GROUP_INLINE_ITEM_LIMIT;
+    return {
+      extraItems: shouldSplit ? entries.slice(GROUP_INLINE_ITEM_LIMIT) : [],
+      primaryItems: shouldSplit
+        ? entries.slice(0, GROUP_INLINE_ITEM_LIMIT)
+        : entries,
+      title,
+      totalCount: entries.length,
+    };
+  });
 });
+
+const effectiveGroupLimit = computed(() =>
+  searchKeyword.value.trim()
+    ? Number.MAX_SAFE_INTEGER
+    : mountedGroupLimit.value,
+);
+
+const visibleGroupedAttributes = computed(() =>
+  groupedAttributes.value.slice(0, effectiveGroupLimit.value),
+);
+
+const showSecondarySections = computed(
+  () =>
+    !searchKeyword.value.trim() &&
+    effectiveGroupLimit.value > groupedAttributes.value.length,
+);
 
 // 获取组件声明的具名插槽配置
 const slotConfigs = computed<Record<string, SlotConfigModel>>(() => {
@@ -212,8 +343,15 @@ const hasSlotConfigs = computed(
   () => Object.keys(slotConfigs.value).length > 0,
 );
 
-// 超过 3 个分组时，仅默认展开前 2 个核心分组，其余收起并配合惰性挂载降低首次渲染耗时
-const hasManyGroups = computed(() => groupedAttributes.value.length > 3);
+// 总分组数计入「属性组 + 插槽信息 + 其他」，超过 3 组时默认仅展开前 2 个核心分组
+const totalGroupCount = computed(
+  () =>
+    groupedAttributes.value.length +
+    (hasSlotConfigs.value ? 1 : 0) +
+    (renderedNode.value ? 1 : 0),
+);
+
+const hasManyGroups = computed(() => totalGroupCount.value > 3);
 
 function isGroupExpanded(groupIndex: number): boolean {
   if (searchKeyword.value.trim()) {
@@ -269,11 +407,6 @@ function handleToggleSlot(slotKey: string, enabled: boolean) {
   }
   designer.revoke.push('关闭插槽', true);
 }
-
-function handleCheckboxToggle(slotKey: string, event: Event) {
-  const target = event.target as HTMLInputElement | null;
-  handleToggleSlot(slotKey, Boolean(target?.checked));
-}
 </script>
 <template>
   <div class="aigen-attribute-view">
@@ -325,24 +458,34 @@ function handleCheckboxToggle(slotKey: string, event: Event) {
     </div>
     <!-- 数据表 end -->
     <AttributeGroup
-      v-for="(grp, groupIndex) in groupedAttributes"
-      :key="`${renderedNode?.type ?? ''}:${grp.title}`"
+      v-for="(grp, groupIndex) in visibleGroupedAttributes"
+      :key="grp.title"
       :title="grp.title"
-      :count="grp.items.length"
+      :count="grp.totalCount"
+      :extra-count="grp.extraItems.length"
       :default-expanded="isGroupExpanded(groupIndex)"
+      :reset-key="renderedNode?.type ?? ''"
     >
       <AigenAttributeItem
-        v-for="item in grp.items"
-        :key="`${renderedNode?.type ?? ''}:${item.field || item.label}`"
-        :schema="item"
+        v-for="item in grp.primaryItems"
+        :key="item.key"
+        :schema="item.schema"
       />
+      <template v-if="grp.extraItems.length > 0" #extra>
+        <AigenAttributeItem
+          v-for="item in grp.extraItems"
+          :key="item.key"
+          :schema="item.schema"
+        />
+      </template>
     </AttributeGroup>
     <!-- 插槽信息 start -->
     <AttributeGroup
-      v-if="hasSlotConfigs && !searchKeyword.trim()"
+      v-if="hasSlotConfigs && showSecondarySections"
       title="插槽信息"
       :count="Object.keys(slotConfigs).length"
       :default-expanded="secondarySectionExpanded"
+      :reset-key="renderedNode?.type ?? ''"
     >
       <div
         v-for="(slotConfig, slotKey) in slotConfigs"
@@ -353,25 +496,18 @@ function handleCheckboxToggle(slotKey: string, event: Event) {
           {{ slotConfig.label }}
         </div>
         <div class="aigen-attr-input">
-          <Switch
-            v-if="Switch"
-            :[switchBindModel]="isSlotEnabled(slotKey)"
-            @[switchUpdateEvent]="
+          <AttrSwitch
+            :model-value="isSlotEnabled(slotKey)"
+            @update:model-value="
               (val: unknown) => handleToggleSlot(slotKey, Boolean(val))
             "
-          />
-          <input
-            v-else
-            type="checkbox"
-            :checked="isSlotEnabled(slotKey)"
-            @change="handleCheckboxToggle(slotKey, $event)"
           />
         </div>
       </div>
     </AttributeGroup>
     <!-- 插槽信息 end -->
     <OtherAttrSection
-      v-if="!searchKeyword.trim()"
+      v-if="showSecondarySections"
       :default-expanded="secondarySectionExpanded"
     />
     <VariableBindModal

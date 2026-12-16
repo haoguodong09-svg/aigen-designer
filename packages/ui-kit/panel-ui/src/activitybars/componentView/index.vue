@@ -163,15 +163,16 @@ function scheduleIdleWarmup(batchIndex = 0) {
     typeof window !== 'undefined' &&
     typeof window.requestIdleCallback === 'function'
   ) {
-    warmupIdleId = window.requestIdleCallback(runBatch, { timeout: 1500 });
+    warmupIdleId = window.requestIdleCallback(runBatch, { timeout: 4000 });
   } else {
-    warmupTimer = window.setTimeout(runBatch, 120);
+    warmupTimer = window.setTimeout(runBatch, 180);
   }
 }
 
 onMounted(() => {
   warmupDisposed = false;
-  warmupTimer = window.setTimeout(() => scheduleIdleWarmup(0), 200);
+  // 延后空闲预热时机，避免与首屏渲染和 4x CPU 下的初始交互抢占主线程
+  warmupTimer = window.setTimeout(() => scheduleIdleWarmup(0), 1200);
 });
 
 onUnmounted(() => {

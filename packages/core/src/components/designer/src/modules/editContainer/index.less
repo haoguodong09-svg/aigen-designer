@@ -165,14 +165,30 @@
   }
 
   .aigen-hover-widget {
+    top: 0;
+    left: 0;
     border: 1px var(--aigen-primary) dashed;
     box-sizing: border-box;
+    will-change: transform;
+    contain: layout style;
   }
 
   .aigen-selected-widget {
+    top: 0;
+    left: 0;
     border: 2px var(--aigen-primary) solid;
     background: var(--aigen-primary-faded);
     border-radius: 4px;
+    will-change: transform;
+    contain: style;
+
+    &.is-flash-a {
+      animation: aigen-select-flash-a 80ms ease-out;
+    }
+
+    &.is-flash-b {
+      animation: aigen-select-flash-b 80ms ease-out;
+    }
 
     .aigen-widget-action-box {
       position: absolute;
@@ -952,11 +968,34 @@
   flex-shrink: 0;
 }
 
+@keyframes aigen-select-flash-a {
+  from {
+    opacity: 0.6;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes aigen-select-flash-b {
+  from {
+    opacity: 0.6;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .aigen-selected-widget.is-flash-a,
+  .aigen-selected-widget.is-flash-b,
   .aigen-drop-indicator,
   .aigen-modal-status-item,
   .aigen-modal-status-item__dot,
   [data-aigen-id].is-dragging-source {
     transition: none;
+    animation: none;
   }
 }

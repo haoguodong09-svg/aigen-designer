@@ -1,14 +1,51 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" href="/favicon.ico" type="image/x-icon">
+    <link rel="icon" href="/favicon.ico" type="image/x-icon" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>aigen-designer</title>
-    <link rel="stylesheet" href="https://api.iconify.design/mdi.css?icons=ab-testing">
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      .aigen-boot-shell {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        overflow: hidden;
+        background: #f5f7fa;
+      }
+      .aigen-boot-header {
+        height: 64px;
+        flex-shrink: 0;
+        padding: 0 24px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: #fff;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+      }
+      .aigen-boot-bar {
+        height: 20px;
+        border-radius: 4px;
+        background: #f0f2f5;
+      }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="aigen-boot-shell" aria-hidden="true">
+        <div class="aigen-boot-header">
+          <div class="aigen-boot-bar" style="width: 240px"></div>
+          <div class="aigen-boot-bar" style="width: 280px"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -185,7 +185,7 @@ export function useDesigner(
   }
 
   /**
-   * 选中节点
+   * 选中节点（单遍 getMatchedById 查找并同步回溯未锁定节点，避免多遍树遍历）
    * @param schema 要选中的组件
    */
   function setSelectedNode(schema?: ComponentSchema) {
@@ -193,33 +193,22 @@ export function useDesigner(
       schema = pageSchema.schemas[0];
     }
     if (!schema) return;
-    // 如果选中的节点是锁定的，则不执行选中操作
-    if (isComponentLocked(schema)) {
-      const matched = getMatchedById(
-        pageManager.pageSchema.schemas,
-        schema?.id || '',
-      );
-      // 排除最后一个节点
-      const lastIndex = matched.length - 2;
 
-      // 倒序查找符合条件的节点，排除最后一个节点
-      for (let i = lastIndex; i >= 0; i--) {
+    let matched = getMatchedById(pageSchema.schemas, schema.id || '');
+    let selectedSchema = matched[matched.length - 1];
+
+    // 如果选中的节点是锁定的，沿着同一 matched 路径向上回溯未锁定节点
+    if (selectedSchema && isComponentLocked(selectedSchema)) {
+      for (let i = matched.length - 2; i >= 0; i--) {
         if (!isComponentLocked(matched[i])) {
-          schema = matched[i];
+          matched = matched.slice(0, i + 1);
+          selectedSchema = matched[i];
           break;
         }
       }
     }
 
-    // 通过ID查找该组件在页面结构中是否存在
-    const selectedSchema = findSchemaById(pageSchema.schemas, schema?.id || '');
-
-    // 获取从根节点到当前节点的路径匹配数组
-    state.matched = getMatchedById(
-      pageSchema.schemas,
-      selectedSchema?.id || '',
-    );
-    // 更新选中节点状态
+    state.matched = matched;
     state.selectedNode = selectedSchema;
   }
 

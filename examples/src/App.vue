@@ -1,4 +1,6 @@
-<script lang="ts" setup></script>
+<script lang="ts" setup>
+import Layout from '@/layout/index.vue';
+</script>
 <template>
-  <router-view />
+  <Layout />
 </template>

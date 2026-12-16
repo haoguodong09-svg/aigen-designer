@@ -14,7 +14,7 @@ import {
   watchEffect,
 } from 'vue';
 
-import { AigenIcon, AigenNode } from '@aigen-designer/base-ui';
+import { AigenIcon } from '@aigen-designer/base-ui';
 import { useDesignerContext, useTableMeta } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import {
@@ -24,6 +24,7 @@ import {
 } from '@aigen-designer/utils';
 
 import { ATTR_PANEL_CONTEXT_KEY } from '../context';
+import { resolvePropertyControl } from './controls/resolvePropertyControl';
 
 const props = defineProps<{
   schema: ComponentSchema;
@@ -122,21 +123,29 @@ function handleSetValue(
 const modelValue = ref();
 const helpPopoverOpen = ref(false);
 
-const propertyNodeSchema = computed<ComponentSchema>(() => ({
-  ...props.schema,
-  noFormItem: true,
-  props: {
-    ...props.schema.props,
-    ...(props.schema.field === 'props.defaultValue'
-      ? selectedNode.value?.props
-      : {}),
-    field: undefined,
-    hidden: false,
-    input: false,
-    placeholder: props.schema.props?.placeholder,
-  },
-  show: true,
-}));
+const resolvedControl = computed(() =>
+  resolvePropertyControl(props.schema, selectedNode.value),
+);
+
+const updateEventName = computed(
+  () => `update:${resolvedControl.value.bindModel}`,
+);
+
+function handleControlModelUpdate(nextValue: unknown) {
+  if (
+    (typeof nextValue !== 'object' || nextValue === null) &&
+    nextValue === modelValue.value
+  ) {
+    return;
+  }
+  modelValue.value = nextValue;
+  handleSetValue(
+    nextValue,
+    props.schema.field!,
+    props.schema,
+    props.schema.editData,
+  );
+}
 
 function handleOpenBindModal() {
   panelContext?.openVariableBindModal({
@@ -224,7 +233,9 @@ function handleOutsideClick() {
 watch(
   () => selectedNode.value?.id,
   () => {
-    helpPopoverOpen.value = false;
+    if (helpPopoverOpen.value) {
+      helpPopoverOpen.value = false;
+    }
   },
 );
 
@@ -303,18 +314,12 @@ watchEffect(() => {
         />
       </div>
       <div v-else class="aigen-attr-control">
-        <AigenNode
-          is-property
-          :component-schema="propertyNodeSchema"
-          v-model="modelValue"
-          @update:model-value="
-            handleSetValue(
-              $event,
-              props.schema.field!,
-              props.schema,
-              props.schema.editData,
-            )
-          "
+        <component
+          v-if="resolvedControl.component"
+          :is="resolvedControl.component"
+          v-bind="resolvedControl.controlProps"
+          :[resolvedControl.bindModel]="modelValue"
+          @[updateEventName]="handleControlModelUpdate"
         />
       </div>
       <button

@@ -3,13 +3,13 @@ import type { FormItemRule } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
-import { AigenNode } from '@aigen-designer/base-ui';
 import { pluginManager } from '@aigen-designer/manager';
 import { deepClone, deepEqual } from '@aigen-designer/utils';
 import { useVModel } from '@vueuse/core';
 
+import { resolvePropertyControl } from '../../rightSidebars/attribute/modules/controls/resolvePropertyControl';
 import AigenRuleItem from './AigenRuleItem.vue';
 import { triggerOptions, typeOptions } from './data';
 
@@ -72,6 +72,18 @@ const requiredRuleSchemas = [
     type: 'input',
   },
 ];
+
+const requiredRuleItems = computed(() =>
+  requiredRuleSchemas.map((schema) => ({
+    control: resolvePropertyControl(schema),
+    schema,
+  })),
+);
+
+function handleRequiredFieldUpdate(model: string, value: unknown) {
+  (requiredRule.value as Record<string, any>)[model] = value;
+  handleUpdate();
+}
 
 const rules = ref<FormItemRule[]>([]);
 
@@ -142,23 +154,24 @@ function handleDelete(index: number) {
     <div
       class="rule-item-main m-t-2 relative rounded border border-solid p-2 transition-all"
     >
-      <template
-        v-for="(componentSchema, index) in requiredRuleSchemas"
-        :key="index"
-      >
+      <template v-for="(item, index) in requiredRuleItems" :key="index">
         <div
-          v-if="componentSchema.show ? componentSchema.show() : true"
+          v-if="item.schema.show ? item.schema.show() : true"
           class="m-t-2 flex items-center gap-2 first:m-0"
         >
           <div class="aigen-attr-label">
-            {{ componentSchema.label }}
+            {{ item.schema.label }}
           </div>
           <div class="min-w-0 flex-1">
-            <AigenNode
-              is-property
-              v-model="requiredRule[componentSchema.model]"
-              :component-schema="{ ...componentSchema, noFormItem: true }"
-              @change="handleUpdate"
+            <component
+              v-if="item.control.component"
+              :is="item.control.component"
+              v-bind="item.control.controlProps"
+              :[item.control.bindModel]="requiredRule[item.schema.model]"
+              @[`update:${item.control.bindModel}`]="
+                (val: unknown) =>
+                  handleRequiredFieldUpdate(item.schema.model, val)
+              "
             />
           </div>
         </div>

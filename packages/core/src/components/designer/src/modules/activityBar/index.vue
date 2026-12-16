@@ -33,7 +33,7 @@ function handleClick(item: ActivitybarModel, index: number) {
 }
 </script>
 <template>
-  <div class="relative flex">
+  <div class="relative flex h-full">
     <div class="aigen-action-bar">
       <ul class="aigen-actions-container flex-center flex-col gap-1">
         <AigenTooltip

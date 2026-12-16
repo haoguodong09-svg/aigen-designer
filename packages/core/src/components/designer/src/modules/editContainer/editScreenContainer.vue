@@ -146,16 +146,18 @@ function handleContainerScroll() {
 
 let contentRectWidth = 0;
 let contentRectHeight = 0;
+let containerWidth = 0;
+let containerHeight = 0;
 
 const scrollBoxStyle = ref<{
   height?: string;
   width?: string;
-}>({});
+}>({ height: '100%', width: '100%' });
 const canvasBoxStyle = ref<{
   height?: string;
   transform?: string;
   width?: string;
-}>({});
+}>({ height: '100%', width: '100%' });
 const sizeBoxStyle = ref<{
   height?: string;
   width?: string;
@@ -175,6 +177,7 @@ onMounted(() => {
   cachedEditRangeEl = editScreenContainerRef.value?.querySelector(
     '.aigen-edit-range',
   ) as HTMLElement | null;
+  computedScale(true);
   watch(
     sizeBoxStyle,
     () => {
@@ -232,14 +235,16 @@ function updateScrollBoxStyle() {
   const canvasHeight = getCanvasAttribute.value.height || contentRectHeight;
 
   // 更新滚动容器的样式，画布的尺寸和额外的宽度/高度
+  const viewportW = width.value || containerWidth;
+  const viewportH = height.value || containerHeight;
   scrollBoxStyle.value = props.draggable
     ? {
-        height: `${height.value + canvasHeight}px`, // 滚动容器高度
-        width: `${width.value + canvasWidth}px`, // 滚动容器宽度
+        height: `${viewportH + canvasHeight}px`, // 滚动容器高度
+        width: `${viewportW + canvasWidth}px`, // 滚动容器宽度
       }
     : {
-        height: `${height.value}px`, // 滚动容器高度
-        width: `${width.value}px`, // 滚动容器宽度
+        height: `${viewportH}px`, // 滚动容器高度
+        width: `${viewportW}px`, // 滚动容器宽度
       };
 
   // 更新画布的样式，使用实际的画布尺寸
@@ -278,17 +283,20 @@ function setScroll() {
 }
 
 // 使用 ResizeObserver 监听editScreenContainerRef编辑屏幕容器尺寸变化
-useResizeObserver(editScreenContainerRef, computedScale);
-useResizeObserver(draggableElRef, computedScale);
+useResizeObserver(editScreenContainerRef, () => computedScale());
+useResizeObserver(draggableElRef, () => computedScale());
 
 const debounceUpdateScrollBoxStyle = debounce(updateScrollBoxStyle, 10);
 
-function computedScale() {
+function computedScale(immediate = false) {
   if (!editScreenContainerRef.value) return;
   const contentRect = editScreenContainerRef.value.getBoundingClientRect();
+  if (contentRect.width <= 0 || contentRect.height <= 0) return;
+  containerWidth = contentRect.width;
+  containerHeight = contentRect.height;
   // 计算编辑屏幕容器的宽度和高度，减去固定的边距值
-  contentRectWidth = contentRect.width - 60;
-  contentRectHeight = contentRect.height - 80;
+  contentRectWidth = Math.max(0, contentRect.width - 60);
+  contentRectHeight = Math.max(0, contentRect.height - 80);
 
   // 如果画布缩放未被禁用
   if (!disabledZoom.value) {
@@ -327,7 +335,11 @@ function computedScale() {
     }
   }
   // 更新滚动区域的样式，根据新的容器尺寸和画布缩放
-  debounceUpdateScrollBoxStyle();
+  if (immediate) {
+    updateScrollBoxStyle();
+  } else {
+    debounceUpdateScrollBoxStyle();
+  }
 }
 </script>
 <template>
@@ -354,7 +366,7 @@ function computedScale() {
         class="flex items-center justify-center"
         :style="scrollBoxStyle"
       >
-        <div ref="draggableElRef" class="transition-all">
+        <div ref="draggableElRef" class="transition-transform">
           <div
             :class="{ 'pointer-events-none': draggableComputed }"
             :style="canvasBoxStyle"

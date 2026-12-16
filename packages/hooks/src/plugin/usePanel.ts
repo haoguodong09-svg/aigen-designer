@@ -55,10 +55,11 @@ export function usePanel() {
    * @param activitybar 要注册或更新的活动栏模型
    */
   function registerActivitybar(activitybar: ActivitybarModel): void {
-    // 如果组件是一个函数，则异步加载该组件
+    // 如果组件是一个函数，则异步加载该组件，使用侧栏骨架屏占位
     if (typeof activitybar.component === 'function') {
       activitybar.component = loadAsyncComponent(
         activitybar.component as AsyncComponentLoader,
+        'panel',
       );
     }
 
@@ -100,6 +101,7 @@ export function usePanel() {
     if (typeof rightSidebar.component === 'function') {
       rightSidebar.component = loadAsyncComponent(
         rightSidebar.component as AsyncComponentLoader,
+        'panel',
       );
     }
 
