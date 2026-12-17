@@ -25,7 +25,6 @@
     "@aigen-designer/element-plus": "workspace:*",
     "@aigen-designer/hooks": "workspace:*",
     "@aigen-designer/manager": "workspace:*",
-    "@aigen-designer/naive-ui": "workspace:*",
     "@aigen-designer/panel-ui": "workspace:*",
     "@aigen-designer/preview": "workspace:*",
     "@aigen-designer/types": "workspace:*",

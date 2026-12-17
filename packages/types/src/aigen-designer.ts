@@ -195,7 +195,7 @@ export interface FieldLink {
 export interface RenderCallbackParams {
   tableMeta?: TableMeta;
   // TODO: 第二期收敛为 Record<string, unknown>。
-  // 当前 antd/elementPlus/naiveUi 的组件配置 show/onChange 回调仍依赖 any 索引访问 values.props。
+  // 当前 antd/elementPlus 的组件配置 show/onChange 回调仍依赖 any 索引访问 values.props。
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   values: Record<string, any>;
 }

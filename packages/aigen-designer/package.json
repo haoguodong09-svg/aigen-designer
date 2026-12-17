@@ -66,8 +66,7 @@
   },
   "optionalDependencies": {
     "@aigen-designer/antd": "workspace:*",
-    "@aigen-designer/element-plus": "workspace:*",
-    "@aigen-designer/naive-ui": "workspace:*"
+    "@aigen-designer/element-plus": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",

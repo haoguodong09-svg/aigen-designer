@@ -4,7 +4,7 @@
 .aigen-preview-overlay-root {
   position: fixed;
   inset: 0;
-  // 严格低于 Antd (1000+) / ElementPlus (2000+) / NaiveUI (2000+) 运行时弹层与消息提示
+  // 严格低于 Antd (1000+) / ElementPlus (2000+) 运行时弹层与消息提示
   z-index: 999;
   outline: none;
 }
@@ -566,8 +566,7 @@
     // 窄视口（390px 手机端）下宽表格允许局部横向滚动，避免列内容被硬裁切
     .ant-table-wrapper,
     .ant-table-container,
-    .el-table,
-    .n-data-table {
+    .el-table {
       max-width: 100%;
       overflow-x: auto;
     }

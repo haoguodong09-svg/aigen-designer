@@ -21,8 +21,7 @@
     "aigen-examples#dev": {
       "dependsOn": [
         "@aigen-designer/antd#stub",
-        "@aigen-designer/element-plus#stub",
-        "@aigen-designer/naive-ui#stub"
+        "@aigen-designer/element-plus#stub"
       ],
       "cache": false,
       "persistent": true

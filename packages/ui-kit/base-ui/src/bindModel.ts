@@ -9,7 +9,7 @@ import { pluginManager } from '@aigen-designer/manager';
  *
  * 优先级：优先读取组件注册时的 bindModel 声明；
  * 未声明时按 UI 框架默认值映射（element-plus 等默认 modelValue，
- * antd/naive-ui 系列在组件配置中声明 bindModel='value'）。
+ * antd 系列在组件配置中声明 bindModel='value'）。
  *
  * @param type 组件类型
  * @returns v-model 绑定属性名

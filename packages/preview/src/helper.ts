@@ -172,12 +172,10 @@ const RUNTIME_OVERLAY_SELECTORS = [
   '.ant-modal-wrap',
   '.ant-drawer-open',
   '.el-overlay',
-  '.n-modal-container',
-  '.n-drawer',
 ];
 
 /**
- * 检测当前 DOM 中是否存在可见的运行时 UI 弹层（Antd / ElementPlus / NaiveUI）
+ * 检测当前 DOM 中是否存在可见的运行时 UI 弹层（Antd / ElementPlus）
  * 用于在 Esc 快捷键退出预览前优先礼让页面内部弹窗关闭
  */
 export function hasActiveRuntimeOverlay(): boolean {

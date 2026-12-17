@@ -633,9 +633,7 @@ onBeforeUnmount(() => {
   :deep(.ant-input-affix-wrapper),
   :deep(.ant-input),
   :deep(.el-select),
-  :deep(.el-input),
-  :deep(.n-select),
-  :deep(.n-input) {
+  :deep(.el-input) {
     font-size: 12px;
   }
 
@@ -643,9 +641,7 @@ onBeforeUnmount(() => {
   :deep(.ant-input:not(textarea)),
   :deep(.ant-input-affix-wrapper),
   :deep(.el-input__wrapper),
-  :deep(.el-select__wrapper),
-  :deep(.n-base-selection),
-  :deep(.n-input:not(.n-input--textarea)) {
+  :deep(.el-select__wrapper) {
     height: 32px !important;
     min-height: 32px !important;
     border-radius: 6px !important;

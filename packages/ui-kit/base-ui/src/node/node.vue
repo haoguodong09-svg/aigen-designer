@@ -726,7 +726,7 @@ function handleAddComponentInstance(vNode?: VNode) {
     }
 
     // 初始化类属性 defaultValue：组件受控渲染（v-model 绑定 innerValue）下
-    // 仅修改 props 不会生效（antd/elementPlus/naiveUi 的 defaultValue 只用于
+    // 仅修改 props 不会生效（antd/elementPlus 的 defaultValue 只用于
     // 非受控初始化），此处立即把新值应用为当前表单值（isInit=true 不触发 formChange 钩子）
     if (key === 'defaultValue' && value !== prev) {
       handleUpdate(value, true);

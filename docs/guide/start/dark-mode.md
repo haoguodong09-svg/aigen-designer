@@ -1,7 +1,6 @@
-# 暗黑模式  <span style="font-size:16px">v0.9.11</span>
+# 暗黑模式 <span style="font-size:16px">v0.9.11</span>
 
-:::tip 国际化
-`AigenDesigner`从v0.9.11开始支持了暗黑模式！
+:::tip 国际化 `AigenDesigner`从v0.9.11开始支持了暗黑模式！
 
 注：本部分文档仅切换暗黑模式主题，UI组件暗黑模式请自行参照UI文档
 
@@ -9,9 +8,7 @@
 
 ## 如何使用
 
- 首先你可以创建一个开关来控制 `暗黑模式` 的 class 类名。
-
-
+首先你可以创建一个开关来控制 `暗黑模式` 的 class 类名。
 
 > 如果您只需要暗色模式，只需在 html 上添加一个名为 `dark` 的类 。
 
@@ -25,11 +22,11 @@
 ## 动态切换模式
 
 ```tsx
-import { useTheme } from 'aigen-designer'
-const { toggleDark } = useTheme()
+import { useTheme } from 'aigen-designer';
+const { toggleDark } = useTheme();
 
 // 切换主题模式
-toggleDark()
+toggleDark();
 ```
 
 ## 修改暗黑主题
@@ -49,8 +46,8 @@ html.dark {
 
 ```tsx
 // main.ts
-import "aigen-designer/dist/style.css";
-import './styles/dark-vars.css'
+import 'aigen-designer/dist/style.css';
+import './styles/dark-vars.css';
 ```
 
 ## UI组件暗黑模式
@@ -66,10 +63,6 @@ import './styles/dark-vars.css'
 ### Ant Design Vue
 
 [定制主题 - Ant Design Vue (antdv.com)](https://www.antdv.com/docs/vue/customize-theme-cn#使用预设算法)
-
-### Naive UI
-
-[调整主题 - Naive UI](https://www.naiveui.com/zh-CN/light/docs/customize-theme#使用暗色主题)
 
 ## css变量
 

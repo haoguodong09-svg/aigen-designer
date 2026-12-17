@@ -175,7 +175,7 @@ export interface UseModalAdapterOptions {
 }
 
 /**
- * 三端模态框组件（Antd / ElementPlus / NaiveUI）共享的状态与模式适配器：
+ * 两端模态框组件（Antd / ElementPlus）共享的状态与模式适配器：
  * 1. 设计器自身弹窗壳（Preview / PreviewJson / ActionModal）：保持全屏级大尺寸弹窗行为；
  * 2. 画布设计态（inEditCanvas && !isInteractiveMode）：在 .aigen-edit-range 内渲染居中可编辑弹窗卡片，支持独立展开/收起；
  * 3. 运行态 / 预览 / 交互演练态：使用真实 UI 库弹窗并维护独立 visible 状态，响应 open/close/toggle 动作。
@@ -496,7 +496,7 @@ export function resolveModalDisplayEntries(
 }
 
 /**
- * 生成三端一致的模态框物料配置（仅插槽命名与组件实现由各 UI 适配器按需定制）
+ * 生成两端一致的模态框物料配置（仅插槽命名与组件实现由各 UI 适配器按需定制）
  */
 export function createModalComponentConfig(options: {
   component: ComponentType;

@@ -553,9 +553,7 @@ defineExpose({
 .aigen-drawer-panel :deep(.ant-input-affix-wrapper),
 .aigen-drawer-panel :deep(.ant-input),
 .aigen-drawer-panel :deep(.el-select),
-.aigen-drawer-panel :deep(.el-input),
-.aigen-drawer-panel :deep(.n-select),
-.aigen-drawer-panel :deep(.n-input) {
+.aigen-drawer-panel :deep(.el-input) {
   font-size: 12px;
 }
 
@@ -563,9 +561,7 @@ defineExpose({
 .aigen-drawer-panel :deep(.ant-input:not(textarea)),
 .aigen-drawer-panel :deep(.ant-input-affix-wrapper),
 .aigen-drawer-panel :deep(.el-input__wrapper),
-.aigen-drawer-panel :deep(.el-select__wrapper),
-.aigen-drawer-panel :deep(.n-base-selection),
-.aigen-drawer-panel :deep(.n-input:not(.n-input--textarea)) {
+.aigen-drawer-panel :deep(.el-select__wrapper) {
   height: 32px !important;
   min-height: 32px !important;
   border-radius: 6px !important;

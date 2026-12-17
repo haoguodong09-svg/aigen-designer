@@ -74,10 +74,6 @@ export default defineConfig(async () => {
           __dirname,
           '../packages/ui/elementPlus/src/index.ts',
         ),
-        '@aigen-designer/naive-ui': resolve(
-          __dirname,
-          '../packages/ui/naiveUi/src/index.ts',
-        ),
       },
     },
     server: {

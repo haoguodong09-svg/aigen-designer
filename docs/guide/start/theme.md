@@ -1,7 +1,6 @@
 # 自定义主题<span style="font-size:16px">v0.9.11</span>
 
-:::tip 国际化
-`AigenDesigner` 默认提供一套CSS 变量，方便使用者覆盖样式。
+:::tip 国际化 `AigenDesigner` 默认提供一套CSS 变量，方便使用者覆盖样式。
 
 注：本部分文档仅定制设计器主题，不包含UI，UI组件主题定制请自行参照UI文档
 
@@ -25,8 +24,8 @@ CSS 变量是一个非常有用的功能，几乎所有浏览器都支持。
 
 ```tsx
 // main.ts
-import "aigen-designer/dist/style.css";
-import './styles/common-vars.css'
+import 'aigen-designer/dist/style.css';
+import './styles/common-vars.css';
 ```
 
 ## UI组件主题定制
@@ -34,15 +33,12 @@ import './styles/common-vars.css'
 > 参照上面方案，仅完成AigenDesigner 设计器主题定制，UI组件主题还需要参照UI官方文档完成主题
 
 ### Element Plus
+
 [主题 | Element Plus (element-plus.org)](https://element-plus.org/zh-CN/guide/theming.html)
 
 ### Ant Design Vue
 
 [定制主题 - Ant Design Vue (antdv.com)](https://www.antdv.com/docs/vue/customize-theme-cn)
-
-### Naive UI
-
-[调整主题 - Naive UI](https://www.naiveui.com/zh-CN/os-theme/docs/customize-theme)
 
 ## css变量
 

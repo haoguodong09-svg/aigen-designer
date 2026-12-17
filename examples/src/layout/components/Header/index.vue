@@ -46,10 +46,6 @@ const selectOptions = [
     label: 'elementPlus',
     value: 'element-plus',
   },
-  {
-    label: 'naiveUi',
-    value: 'naive-ui',
-  },
 ];
 const SUPPORTED_UIS = new Set(selectOptions.map((item) => item.value));
 
@@ -97,7 +93,7 @@ let currentLoadedUi: null | string = null;
 let inFlightUi: null | string = null;
 
 /**
- * 按需异步切换 UI 适配器及样式，避免首屏同时加载全部三套 UI 库
+ * 按需异步切换 UI 适配器及样式，避免首屏同时加载全部两套 UI 库
  */
 async function switchUI(ui: string) {
   if (!SUPPORTED_UIS.has(ui)) return;
@@ -130,14 +126,6 @@ async function switchUI(ui: string) {
       ]);
       if (seq !== switchSeq) return;
       setupElementPlus(pluginManager);
-      currentLoadedUi = ui;
-      return;
-    }
-
-    if (ui === 'naive-ui') {
-      const { setupNaiveUi } = await import('@aigen-designer/naive-ui');
-      if (seq !== switchSeq) return;
-      setupNaiveUi(pluginManager);
       currentLoadedUi = ui;
     }
   } finally {

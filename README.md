@@ -63,7 +63,6 @@ aigen-designer 目标是支持多 UI 兼容,目前支持以下 UI
 
 - element-plus
 - ant-design-vue
-- naive-ui
 
 ## 选择 UI 组件库
 
@@ -125,25 +124,6 @@ import 'ant-design-vue/dist/antd.css';
 import { setupAntd } from '@aigen-designer/antd';
 // 使用Antd UI
 setupAntd();
-```
-
-### 选择 naive-ui
-
-安装ui框架依赖
-
-```bash
-npm i -D naive-ui @aigen-designer/naive-ui
-```
-
-main.ts 或者 main.js 引入注册组件
-
-```javascript
-// 引入aigen-designer样式
-import 'aigen-designer/dist/style.css';
-
-import { setupNaiveUi } from '@aigen-designer/naive-ui';
-// 注册Naive Ui
-setupNaiveUi();
 ```
 
 ## AigenDesigner(设计器) 基础用法

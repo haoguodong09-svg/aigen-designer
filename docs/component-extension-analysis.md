@@ -13,7 +13,7 @@
 | **名称**       | aigen-designer（基于开源 epic-designer 二次开发）        |
 | **技术栈**     | Vue 3 + TypeScript + Monorepo（pnpm workspaces + Turbo） |
 | **核心能力**   | 拖拽式低代码页面/表单设计器，JSON 配置生成页面           |
-| **多 UI 支持** | Element Plus / Ant Design Vue / Naive UI                 |
+| **多 UI 支持** | Element Plus / Ant Design Vue                            |
 | **架构模式**   | 插件化组件注册系统，每个 UI 库独立实现一套组件           |
 
 ### Monorepo 包结构
@@ -31,8 +31,7 @@ packages/
 │   └── panel-ui/            # 右侧面板 UI（属性编辑器、活动栏等）
 └── ui/
     ├── elementPlus/         # Element Plus 组件实现（26个）
-    ├── antd/                # Ant Design Vue 组件实现（26个）
-    └── naiveUi/             # Naive UI 组件实现（25个）
+    └── antd/                # Ant Design Vue 组件实现（26个）
 ```
 
 ---

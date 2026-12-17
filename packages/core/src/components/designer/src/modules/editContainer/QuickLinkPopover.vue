@@ -1020,8 +1020,7 @@ function handleCancel() {
 :global(.ant-select-dropdown-placement-bottomLeft),
 :global(.ant-select-dropdown-placement-topLeft),
 :global(.el-popper.is-pure),
-:global(.el-popper),
-:global(.n-base-select-menu) {
+:global(.el-popper) {
   z-index: 3000 !important;
 }
 

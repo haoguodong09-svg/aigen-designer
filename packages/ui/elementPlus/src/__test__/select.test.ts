@@ -61,7 +61,7 @@ describe('elementPlus select 适配层', () => {
     await nextTick();
   });
 
-  it('支持 value 协议（v-model:value，与 antd/naiveUi 的 bindModel 约定对齐）', async () => {
+  it('支持 value 协议（v-model:value，与 antd 的 bindModel 约定对齐）', async () => {
     const Host = defineComponent({
       setup() {
         const value = ref('a');
