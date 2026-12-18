@@ -144,6 +144,8 @@ function handleContainerScroll() {
   }
 }
 
+const CANVAS_VIEWPORT_EDGE_GAP = 20;
+
 let contentRectWidth = 0;
 let contentRectHeight = 0;
 let containerWidth = 0;
@@ -292,11 +294,19 @@ function computedScale(immediate = false) {
   if (!editScreenContainerRef.value) return;
   const contentRect = editScreenContainerRef.value.getBoundingClientRect();
   if (contentRect.width <= 0 || contentRect.height <= 0) return;
+
+  // 使用内容区尺寸，避免横向滚动条占用高度后造成上下预留间距与左右不一致
+  const viewportWidth = width.value || contentRect.width;
+  const viewportHeight = height.value || contentRect.height;
+
   containerWidth = contentRect.width;
   containerHeight = contentRect.height;
-  // 计算编辑屏幕容器的宽度和高度，减去固定的边距值
-  contentRectWidth = Math.max(0, contentRect.width - 60);
-  contentRectHeight = Math.max(0, contentRect.height - 80);
+  // 画布四周保留一致的视口间距
+  contentRectWidth = Math.max(0, viewportWidth - CANVAS_VIEWPORT_EDGE_GAP * 2);
+  contentRectHeight = Math.max(
+    0,
+    viewportHeight - CANVAS_VIEWPORT_EDGE_GAP * 2,
+  );
 
   // 如果画布缩放未被禁用
   if (!disabledZoom.value) {

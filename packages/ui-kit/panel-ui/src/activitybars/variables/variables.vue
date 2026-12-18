@@ -525,6 +525,11 @@ function handleAfterDrawerEnter() {
   layoutAllEditors();
 }
 
+function handlePanelCollapse() {
+  cancelDeleteVariable();
+  closeDrawer();
+}
+
 onMounted(() => {
   window.addEventListener('resize', updateDrawerRect);
 });
@@ -533,6 +538,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', updateDrawerRect);
   cancelDeleteVariable();
   isEditing.value = false;
+});
+
+defineExpose({
+  discardChanges: handlePanelCollapse,
 });
 </script>
 
