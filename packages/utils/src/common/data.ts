@@ -890,6 +890,7 @@ export function convertKFormData(data: any) {
   // 本地读取配置，不再向输入数据写入 data.config（W3-3.11 输入不变异）
   const config = data.config ?? {};
   const convertedData: PageSchema = {
+    methods: {},
     schemas: [
       {
         id: 'root',
@@ -919,7 +920,6 @@ export function convertKFormData(data: any) {
         ],
       },
     ],
-    script: data.script || '',
   };
 
   if (convertedData.schemas && convertedData.schemas.length > 0) {

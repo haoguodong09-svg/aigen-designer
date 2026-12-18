@@ -23,7 +23,7 @@ describe('normalizeImportedPageSchema', () => {
     expect(input.schemas[0].componentProps).toEqual({ text: '旧属性' });
   });
 
-  it('兼容旧版 k-form-design 数据', () => {
+  it('兼容旧版 k-form-design 数据并丢弃旧版 script', () => {
     const normalized = normalizeImportedPageSchema({
       config: { layout: 'vertical' },
       script: 'const x = 1;',
@@ -32,7 +32,10 @@ describe('normalizeImportedPageSchema', () => {
 
     expect(Array.isArray(normalized.schemas)).toBe(true);
     expect(normalized.schemas[0].type).toBe('page');
-    expect(normalized.script).toBe('const x = 1;');
+    expect(
+      (normalized as unknown as Record<string, unknown>).script,
+    ).toBeUndefined();
+    expect(normalized.methods).toEqual({});
   });
 
   it('拒绝非对象输入', () => {

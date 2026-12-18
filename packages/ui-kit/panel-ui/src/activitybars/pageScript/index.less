@@ -1,0 +1,115 @@
+.aigen-page-script-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--aigen-designer-background);
+}
+
+.aigen-page-script-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--aigen-border);
+}
+
+.aigen-page-script-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--aigen-text-main);
+  white-space: nowrap;
+}
+
+.aigen-page-script-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.aigen-page-script-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--aigen-destructive, #f56c6c);
+  flex-shrink: 0;
+}
+
+.aigen-page-script-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--aigen-text-main);
+  background: transparent;
+  border: 1px solid var(--aigen-border);
+  border-radius: var(--aigen-radius, 4px);
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:hover:not(:disabled) {
+    border-color: var(--aigen-primary);
+    color: var(--aigen-primary);
+  }
+
+  &.is-primary {
+    color: var(--aigen-primary-foreground, #fff);
+    background: var(--aigen-primary, #1677ff);
+    border-color: var(--aigen-primary, #1677ff);
+
+    &:hover:not(:disabled) {
+      opacity: 0.88;
+      color: var(--aigen-primary-foreground, #fff);
+    }
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.aigen-page-script-hint {
+  flex-shrink: 0;
+  padding: 5px 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--aigen-text-helper);
+  background: var(--aigen-secondary);
+  border-bottom: 1px solid var(--aigen-border);
+}
+
+.aigen-page-script-conflict {
+  flex-shrink: 0;
+  padding: 5px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #d46b08;
+  background: #fff7e6;
+  border-bottom: 1px solid #ffd591;
+}
+
+.aigen-page-script-content {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.aigen-page-script-editor {
+  height: 100%;
+}
+
+.aigen-page-script-error {
+  flex-shrink: 0;
+  max-height: 84px;
+  overflow: auto;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--aigen-destructive, #f56c6c);
+  background: rgba(245, 108, 108, 0.08);
+  border-top: 1px solid rgba(245, 108, 108, 0.28);
+  word-break: break-word;
+}

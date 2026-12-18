@@ -42,9 +42,12 @@ describe('pageManager 状态变量 getter / setter 访问器', () => {
   it('支持 getter 响应表单数据 formData 与自定义函数 funcs 变化', () => {
     const pageManager = createPageManager();
     pageManager.setFormData({ quantity: 3 }, 'order');
-    pageManager.setMethods(
-      'aigen.defineExpose({ calcTax: (v) => Math.round(v * 0.1) });',
-    );
+    pageManager.setPageMethods({
+      calcTax: {
+        type: 'JSFunction',
+        value: 'function calcTax(v) { return Math.round(v * 0.1); }',
+      },
+    });
 
     pageManager.setPageSchema({
       schemas: [{ id: 'root', type: 'page' }],

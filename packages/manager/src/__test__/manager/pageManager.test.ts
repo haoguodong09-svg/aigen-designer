@@ -28,22 +28,35 @@ describe('createPageManager 函数测试', () => {
     expect(pageManager.findInstance('component1')).toBeNull();
   });
 
-  it('应该正确设置和获取方法', () => {
+  it('应该正确编译并获取 pageSchema.methods 中的方法', () => {
     const pageManager = createPageManager();
-    const mockScript = `const { defineExpose, find } = aigen;
-
-            function test (){
-                return 'mock result'
-            }
-
-            // 通过defineExpose暴露的函数或者属性
-            defineExpose({
-            test
-            })`;
-    pageManager.setMethods(mockScript);
+    pageManager.setPageMethods({
+      test: {
+        type: 'JSFunction',
+        value: `function test() { return 'mock result'; }`,
+      },
+    });
 
     expect(pageManager.funcs.value.test).toBeDefined();
     expect(pageManager.funcs.value.test()).toBe('mock result');
+  });
+
+  it('应该过滤危险 key 并报告单个方法的语法错误', () => {
+    const pageManager = createPageManager();
+    pageManager.setPageMethods({
+      broken: {
+        type: 'JSFunction',
+        value: 'function broken( { return 1; }',
+      },
+      ok: {
+        type: 'JSFunction',
+        value: 'function ok() { return 42; }',
+      },
+    });
+
+    expect(pageManager.funcs.value.ok?.()).toBe(42);
+    expect(pageManager.funcs.value.broken).toBeUndefined();
+    expect(pageManager.scriptError.value?.message).toContain('broken');
   });
 
   it('应该正确设置设计模式', () => {

@@ -105,8 +105,14 @@ describe('variableReferences 变量引用统计', () => {
     expect(countVariableRefs(pageSchema, 'count')).toBe(2);
   });
 
-  it('统计联动规则公式与页面脚本中的引用', () => {
+  it('统计联动规则公式与页面 methods 中的引用', () => {
     const pageSchema = buildPageSchema({
+      methods: {
+        refresh: {
+          type: 'JSFunction',
+          value: 'function refresh() { return vars.orderSubmitted; }',
+        },
+      },
       reactiveRules: [
         {
           effects: {
@@ -117,12 +123,11 @@ describe('variableReferences 变量引用统计', () => {
         },
       ],
       schemas: [],
-      script: 'export default { setup() { return { x: 1 } } }',
       vars: { orderSubmitted: false, unrelated: 1 },
     });
 
     const counts = countAllVariableRefs(pageSchema);
-    expect(counts.orderSubmitted).toBe(1);
+    expect(counts.orderSubmitted).toBe(2);
     expect(counts.unrelated).toBe(0);
   });
 

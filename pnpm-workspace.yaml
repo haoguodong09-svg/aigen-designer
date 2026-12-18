@@ -11,6 +11,9 @@ catalog:
   'vue': ^3.5.13
   'jsep': ^1.4.0
   '@vueuse/core': ^12.2.0
+  '@babel/generator': ^7.26.9
+  '@babel/parser': ^7.26.9
+  '@types/babel__generator': ^7.6.8
   '@turbo/gen': ^2.3.3
   '@vitejs/plugin-vue': ^5.2.1
   '@vue/test-utils': 2.4.6

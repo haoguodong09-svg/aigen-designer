@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { ActivitybarModel } from '@aigen-designer/types';
 
-import { computed, nextTick, ref, shallowRef } from 'vue';
+import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 
 import { AigenIcon, AigenTooltip } from '@aigen-designer/base-ui';
 import { pluginManager } from '@aigen-designer/manager';
@@ -107,6 +107,21 @@ function handleClick(item: ActivitybarModel, index: number) {
     activityBarCheckedIndex.value = index;
   });
 }
+
+watch(
+  () => pluginManager.panel.activityActivateNonce.value,
+  () => {
+    const targetId = pluginManager.panel.activeActivitybarId.value;
+    const index = activityBars.value.findIndex((item) => item.id === targetId);
+    if (index === -1) return;
+    const target = activityBars.value[index];
+    if (activityBarCheckedIndex.value === index) return;
+    requestPanelLeave(() => {
+      sidebarComponent.value = target.component;
+      activityBarCheckedIndex.value = index;
+    });
+  },
+);
 </script>
 <template>
   <div class="relative flex h-full">

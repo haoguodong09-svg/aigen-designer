@@ -231,8 +231,8 @@ function handleQuickBindModal(methodName: 'close' | 'open' | 'toggle') {
   );
 }
 
-const hasCustomScript = computed(() =>
-  Boolean(designer.pageSchema.script && designer.pageSchema.script.trim()),
+const hasCustomScript = computed(
+  () => Object.keys(designer.pageSchema.methods ?? {}).length > 0,
 );
 
 const hasScriptError = computed(() => pageManager.scriptError.value !== null);

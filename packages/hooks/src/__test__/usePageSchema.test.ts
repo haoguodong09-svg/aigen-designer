@@ -12,33 +12,46 @@ describe('usePageSchema', () => {
     expect(pageSchema.schemas).toEqual([]);
 
     setPageSchema({
+      methods: {
+        init: {
+          type: 'JSFunction',
+          value: 'function init() { return 1; }',
+        },
+      },
       schemas: [{ id: '1', type: 'input', props: {} }],
-      script: 'const x = 1',
     });
 
     expect(pageSchema.schemas).toHaveLength(1);
     expect(pageSchema.schemas[0].id).toBe('1');
-    expect(pageSchema.script).toBe('const x = 1');
+    expect(pageSchema.methods?.init.value).toBe(
+      'function init() { return 1; }',
+    );
   });
 
-  it('pageSchema.script 变化能触发 watch（pageManager targeted watch 依赖此行为）', async () => {
+  it('pageSchema.methods 变化能触发 watch（pageManager targeted watch 依赖此行为）', async () => {
     const { pageSchema } = usePageSchema();
-    const scripts: Array<string | undefined> = [];
+    const snapshots: Array<string | undefined> = [];
 
     watch(
-      () => pageSchema.script,
-      (script) => scripts.push(script),
+      () => pageSchema.methods,
+      (methods) => snapshots.push(JSON.stringify(methods)),
+      { deep: true },
     );
     await nextTick();
 
-    pageSchema.script = 'v2';
+    pageSchema.methods = {
+      v2: { type: 'JSFunction', value: 'function v2() {}' },
+    };
     await nextTick();
-    expect(scripts).toEqual(['v2']);
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]).toContain('v2');
 
-    // setPageSchema 整体替换 script 也应触发
-    pageSchema.script = 'v3';
+    pageSchema.methods = {
+      v3: { type: 'JSFunction', value: 'function v3() {}' },
+    };
     await nextTick();
-    expect(scripts).toEqual(['v2', 'v3']);
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[1]).toContain('v3');
   });
 
   it('schemas 就地修改（push/splice）可被追踪', async () => {
@@ -112,9 +125,13 @@ describe('usePageSchema', () => {
     expect(pageSchema.canvas?.mode).toBe('tablet');
     expect(runs).toBe(1);
 
-    pageSchema.script = 'const x = 1';
+    pageSchema.methods = {
+      test: { type: 'JSFunction', value: 'function test() { return 1; }' },
+    };
     await nextTick();
-    expect(pageSchema.script).toBe('const x = 1');
+    expect(pageSchema.methods?.test.value).toBe(
+      'function test() { return 1; }',
+    );
     expect(pageSchema.canvas?.mode).toBe('tablet');
     expect(runs).toBe(1);
   });
@@ -165,14 +182,16 @@ describe('usePageSchema', () => {
   it('deepToRaw 能剥离 pageSchema 的响应式代理（撤销快照依赖此行为）', () => {
     const { pageSchema, setPageSchema } = usePageSchema();
     setPageSchema({
+      methods: {
+        s: { type: 'JSFunction', value: 'function s() {}' },
+      },
       schemas: [{ id: '1', type: 'input', props: {} }],
-      script: 's',
     });
 
     const raw = deepToRaw(pageSchema) as any;
     expect(Array.isArray(raw.schemas)).toBe(true);
     expect(raw.schemas[0].id).toBe('1');
-    expect(raw.script).toBe('s');
+    expect(raw.methods?.s.value).toBe('function s() {}');
   });
 
   it('pageSchema.css 赋值与 setPageSchema 同步均可读取和触发监听', async () => {

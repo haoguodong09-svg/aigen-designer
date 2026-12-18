@@ -336,11 +336,9 @@ export function syncFunctionHeaderInCode(
 }
 
 /**
- * 将新建函数追加写入页面脚本，并自动暴露到 defineExpose({...})。
- * 同时兼容完整 function 声明与纯函数体语句。
+ * 构造标准的页面 JS 方法声明代码（用于 pageSchema.methods）。
  */
-export function insertCustomFunctionToScript(
-  script: string | undefined,
+export function buildFunctionDeclaration(
   fnName: string,
   options: { body?: string; params?: string } = {},
 ): string {
@@ -348,7 +346,6 @@ export function insertCustomFunctionToScript(
   const paramsStr = (options.params ?? '').trim();
   const rawBody = (options.body ?? '').trim();
 
-  let fnBlock: string;
   const fullFnMatch =
     /^(async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(([^)]*)\)\s*\{([\s\S]*)\}\s*;?$/.exec(
       rawBody,
@@ -361,65 +358,14 @@ export function insertCustomFunctionToScript(
     const bodyText = inner.trim()
       ? inner.replace(/^\r?\n/, '').replace(/\s+$/, '')
       : `  // TODO: 实现 ${cleanName} 业务逻辑`;
-    fnBlock = `${asyncPrefix}function ${cleanName}(${effectiveParams}) {\n${bodyText}\n}`;
-  } else {
-    const bodyLines = rawBody
-      ? rawBody
-          .split(/\r?\n/)
-          .map((line) => `  ${line}`)
-          .join('\n')
-      : `  // TODO: 实现 ${cleanName} 业务逻辑`;
-    fnBlock = `function ${cleanName}(${paramsStr}) {\n${bodyLines}\n}`;
+    return `${asyncPrefix}function ${cleanName}(${effectiveParams}) {\n${bodyText}\n}`;
   }
 
-  const source = script ?? '';
-
-  if (!source.trim()) {
-    return [
-      'const { defineExpose, find } = aigen;',
-      '',
-      fnBlock,
-      '',
-      '// 通过defineExpose暴露的函数或者属性',
-      'defineExpose({',
-      `  ${cleanName},`,
-      '});',
-      '',
-    ].join('\n');
-  }
-
-  const exposeMatch = /defineExpose\s*\(\s*\{([\s\S]*?)\}\s*\)/.exec(source);
-  if (exposeMatch) {
-    const inner = exposeMatch[1];
-    const trimmedInner = inner.trim();
-    const nextInner = trimmedInner
-      ? trimmedInner.endsWith(',')
-        ? `\n  ${trimmedInner}\n  ${cleanName},\n`
-        : `\n  ${trimmedInner},\n  ${cleanName},\n`
-      : `\n  ${cleanName},\n`;
-
-    const exposeStatementStart = exposeMatch.index;
-    const prefix = source.slice(0, exposeStatementStart).trimEnd();
-    const suffix = source.slice(exposeStatementStart + exposeMatch[0].length);
-
-    // 若 defineExpose 前紧贴注释行，优先保留注释并把函数插在注释之前
-    const commentMatch = /(\r?\n\/\/[^\r\n]*)$/.exec(prefix);
-    const beforeFn = commentMatch
-      ? prefix.slice(0, commentMatch.index).trimEnd()
-      : prefix;
-    const exposeComment = commentMatch ? commentMatch[1].trimStart() : '';
-
-    const parts = [beforeFn, '', fnBlock, ''];
-    if (exposeComment) {
-      parts.push(exposeComment);
-    }
-    parts.push(`defineExpose({${nextInner}})${suffix}`);
-    return parts.join('\n');
-  }
-
-  const needsAigenHeader = !/\bdefineExpose\b/.test(source);
-  const header = needsAigenHeader
-    ? 'const { defineExpose, find } = aigen;\n\n'
-    : '';
-  return `${header}${source.trimEnd()}\n\n${fnBlock}\n\ndefineExpose({\n  ${cleanName},\n});\n`;
+  const bodyLines = rawBody
+    ? rawBody
+        .split(/\r?\n/)
+        .map((line) => `  ${line}`)
+        .join('\n')
+    : `  // TODO: 实现 ${cleanName} 业务逻辑`;
+  return `function ${cleanName}(${paramsStr}) {\n${bodyLines}\n}`;
 }

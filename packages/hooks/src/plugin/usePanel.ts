@@ -21,8 +21,15 @@ export function usePanel() {
 
   const hiddenActivityBars = ref<string[]>([]); // 隐藏的活动栏配置列表
   const hiddenRightSidebars = ref<string[]>([]); // 隐藏的右侧边栏配置列表
+  const activeActivitybarId = ref<string>('component_view'); // 当前激活的左侧活动栏 ID
+  const activityActivateNonce = ref<number>(0); // 每次激活递增，确保面板收起后跳转同一 ID 仍能重新展开
   const activeRightSidebarId = ref<string>('attribute_view'); // 当前激活的右侧边栏 ID
   const rightSidebarActivateNonce = ref<number>(0); // 每次激活递增，确保面板收起后跳转同一 ID 仍能重新展开
+
+  function setActiveActivitybar(id: string): void {
+    activeActivitybarId.value = id;
+    activityActivateNonce.value += 1;
+  }
 
   function setActiveRightSidebar(id: string): void {
     activeRightSidebarId.value = id;
@@ -172,7 +179,9 @@ export function usePanel() {
     }
   }
   return {
+    activeActivitybarId,
     activeRightSidebarId,
+    activityActivateNonce,
     activityBars,
     hideActivitybar,
     hideRightSidebar,
@@ -180,6 +189,7 @@ export function usePanel() {
     registerRightSidebar,
     rightSidebarActivateNonce,
     rightSidebars,
+    setActiveActivitybar,
     setActiveRightSidebar,
     showActivitybar,
     showRightSidebar,

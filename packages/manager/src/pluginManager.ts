@@ -90,7 +90,9 @@ export function createPluginManager(): PluginManager {
   const initialized = ref(false);
 
   const {
+    activeActivitybarId,
     activeRightSidebarId,
+    activityActivateNonce,
     activityBars,
     hideActivitybar,
     hideRightSidebar,
@@ -98,6 +100,7 @@ export function createPluginManager(): PluginManager {
     registerRightSidebar,
     rightSidebarActivateNonce,
     rightSidebars,
+    setActiveActivitybar,
     setActiveRightSidebar,
     showActivitybar,
     showRightSidebar,
@@ -182,7 +185,9 @@ export function createPluginManager(): PluginManager {
     global,
     hook,
     panel: {
+      activeActivitybarId,
       activeRightSidebarId,
+      activityActivateNonce,
       activityBars,
       hideActivitybar,
       hideRightSidebar,
@@ -190,6 +195,7 @@ export function createPluginManager(): PluginManager {
       registerRightSidebar,
       rightSidebarActivateNonce,
       rightSidebars,
+      setActiveActivitybar,
       setActiveRightSidebar,
       showActivitybar,
       showRightSidebar,

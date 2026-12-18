@@ -37,21 +37,21 @@ const busGroups = computed<EventBusGroup[]>(() => {
   return [...groups.values()];
 });
 
-const hasCustomScript = computed(() =>
-  Boolean(designer.pageSchema.script && designer.pageSchema.script.trim()),
+const hasPageMethods = computed(
+  () => Object.keys(designer.pageSchema.methods ?? {}).length > 0,
 );
 </script>
 
 <template>
   <div class="aigen-adv-comm">
     <div class="aigen-adv-comm__row">
-      <span class="aigen-adv-comm__label">页面全局脚本</span>
+      <span class="aigen-adv-comm__label">页面 JS</span>
       <button
         type="button"
         class="aigen-adv-comm__btn"
         @click="emit('openScript')"
       >
-        {{ hasCustomScript ? '查看 / 编辑脚本' : '编写脚本' }}
+        {{ hasPageMethods ? '打开页面 JS' : '编写页面 JS' }}
       </button>
     </div>
 

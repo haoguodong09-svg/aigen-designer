@@ -13,9 +13,9 @@ const legacyModeMap = {
 const SCHEMA_FIELD_KEYS = [
   'canvas',
   'css',
+  'methods',
   'reactiveRules',
   'schemas',
-  'script',
   'vars',
 ] as const;
 type SchemaFieldKey = (typeof SCHEMA_FIELD_KEYS)[number];
@@ -43,23 +43,14 @@ function migrateCanvasMode(schema: PageSchema): PageSchema {
 
 // 内部默认页面数据
 const innerDefaultSchema: PageSchema = {
+  methods: {},
   schemas: [],
-  script: `const { defineExpose, find } = aigen;
-  
-  function test (){
-      console.log('test')
-  }
-  
-  // 通过defineExpose暴露的函数或者属性
-  defineExpose({
-   test
-  })`,
 };
 
 export function usePageSchema() {
   // 性能优化（性能文档 P-W7）：使用 shallowRef 存储整份页面数据，避免对整棵 schema 树
   // 做深度代理产生大量 Proxy 对象。
-  // 对外暴露的 pageSchema 保持原有的对象形态（pageSchema.schemas / pageSchema.script /
+  // 对外暴露的 pageSchema 保持原有的对象形态（pageSchema.schemas / pageSchema.methods /
   // pageSchema.canvas 等访问方式不变），通过响应式访问器把读写委托给内部的 shallowRef：
   // - 读取对象/数组字段时由 Vue 的 reactive 包装返回深度响应式值，消费方的就地修改
   //   （如 list.splice / deepCompareAndModify）仍然可追踪；
@@ -68,8 +59,8 @@ export function usePageSchema() {
   // 说明：若需彻底消除 schema 树的深层 Proxy，需各消费方整体迁移为「整份替换 + 手动
   // trigger」模式（涉及 core/manager 多处文件，需与 W6/W5 协调，见性能文档 P-W7）。
   const rawSchema: PageSchema = {
+    methods: deepClone(innerDefaultSchema.methods ?? {}),
     schemas: [],
-    script: innerDefaultSchema.script,
   };
   const schemaRef = shallowRef<PageSchema>(rawSchema);
 
@@ -103,7 +94,7 @@ export function usePageSchema() {
       : value;
   }
 
-  // 对外暴露的 pageSchema：保持 pageSchema.schemas / pageSchema.script / pageSchema.canvas
+  // 对外暴露的 pageSchema：保持 pageSchema.schemas / pageSchema.methods / pageSchema.canvas
   // 访问方式与行为不变（详见上方说明）。
   // 使用自定义 Proxy 而不是 Vue 的 reactive() 包裹访问器外壳：
   // - Vue 响应式 set 陷阱会先读取旧值（target[key]），触发 getter 对 schemaRef.value

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCacheKey,
   buildCustomFunctionTemplate,
+  buildFunctionDeclaration,
   buildMockFormData,
   createEmptyDraft,
   createExpressionValue,
@@ -12,7 +13,6 @@ import {
   formatPreviewValue,
   getArgsArray,
   getComponentLabel,
-  insertCustomFunctionToScript,
   isExpressionValue,
   isValidFunctionName,
   setArgsValue,
@@ -197,7 +197,7 @@ describe('getComponentLabel / formatPreviewValue', () => {
   });
 });
 
-describe('isValidFunctionName / insertCustomFunctionToScript', () => {
+describe('isValidFunctionName / buildFunctionDeclaration', () => {
   it('校验合法标识符与保留字', () => {
     expect(isValidFunctionName('handleSubmit').valid).toBe(true);
     expect(isValidFunctionName('_helper$1').valid).toBe(true);
@@ -206,47 +206,19 @@ describe('isValidFunctionName / insertCustomFunctionToScript', () => {
     expect(isValidFunctionName('return').valid).toBe(false);
   });
 
-  it('在已有 defineExpose 的默认脚本中安全插入函数并补充逗号', () => {
-    const base = `const { defineExpose, find } = aigen;
-
-function test (){
-    console.log('test')
-}
-
-// 通过defineExpose暴露的函数或者属性
-defineExpose({
- test
-})`;
-    const next = insertCustomFunctionToScript(base, 'handleSave', {
+  it('根据纯函数体构造标准函数声明', () => {
+    const code = buildFunctionDeclaration('handleSave', {
       body: 'return val;',
       params: 'val',
     });
-    expect(next).toContain('function handleSave(val) {');
-    expect(next).toContain('  return val;');
-    expect(next).toContain('test,');
-    expect(next).toContain('handleSave,');
-    // 确认结果可被 Function 正常编译执行并暴露两个函数
-    const exposed: Record<string, unknown> = {};
-    // eslint-disable-next-line no-new-func
-    new Function(`const aigen = this;\n${next}`).bind({
-      defineExpose: (obj: Record<string, unknown>) =>
-        Object.assign(exposed, obj),
-      find: () => null,
-    })();
-    expect(typeof exposed.test).toBe('function');
-    expect(typeof exposed.handleSave).toBe('function');
-    expect((exposed.handleSave as (v: number) => number)(42)).toBe(42);
+    expect(code).toContain('function handleSave(val) {');
+    expect(code).toContain('  return val;');
   });
 
-  it('支持空白脚本与无 defineExpose 脚本生成完整模板', () => {
-    const fromEmpty = insertCustomFunctionToScript('', 'initPage');
-    expect(fromEmpty).toContain('const { defineExpose, find } = aigen;');
-    expect(fromEmpty).toContain('function initPage() {');
-    expect(fromEmpty).toContain('defineExpose({\n  initPage,\n});');
-
-    const noExpose = insertCustomFunctionToScript('function a() {}', 'b');
-    expect(noExpose).toContain('function b() {');
-    expect(noExpose).toContain('defineExpose({\n  b,\n});');
+  it('支持空函数体生成 TODO 占位', () => {
+    const code = buildFunctionDeclaration('initPage');
+    expect(code).toContain('function initPage() {');
+    expect(code).toContain('TODO');
   });
 
   it('兼容完整 function 编辑器写法并支持签名同步', () => {
@@ -260,11 +232,10 @@ defineExpose({
     );
     expect(synced).toBe('function newName(a, b) {\n  return a + 1;\n}');
 
-    const next = insertCustomFunctionToScript('', 'calcTotal', {
+    const next = buildFunctionDeclaration('calcTotal', {
       body: synced,
       params: 'a, b',
     });
     expect(next).toContain('function calcTotal(a, b) {\n  return a + 1;\n}');
-    expect(next).toContain('calcTotal,');
   });
 });

@@ -9,10 +9,9 @@ import { AigenIcon, useBindModel } from '@aigen-designer/base-ui';
 import { useDesignerContext, usePageManager } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 
-import AigenScriptEdit from '../../aigenActionModal/aigenScriptEdit.vue';
 import {
   buildCustomFunctionTemplate,
-  insertCustomFunctionToScript,
+  buildFunctionDeclaration,
   isValidFunctionName,
   syncFunctionHeaderInCode,
 } from '../helper';
@@ -33,7 +32,7 @@ const emit = defineEmits<{
 }>();
 
 const pageManager = usePageManager();
-const { pageSchema } = useDesignerContext();
+const { pageSchema, revoke } = useDesignerContext();
 const SelectComponent = pluginManager.component.get('select');
 const { bindModel } = useBindModel('select');
 const InputComponent = pluginManager.component.get('input');
@@ -109,9 +108,9 @@ watch(
     if (
       type === 'custom' &&
       Object.keys(pageManager.funcs.value).length === 0 &&
-      pageSchema.script?.trim()
+      Object.keys(pageSchema.methods ?? {}).length > 0
     ) {
-      pageManager.setMethods(pageSchema.script, false);
+      pageManager.setPageMethods(pageSchema.methods, false);
     }
   },
   { immediate: true },
@@ -139,13 +138,11 @@ const methodOptions = computed<MethodOption[]>(() => {
   }
 
   if (props.type === 'custom') {
-    return Object.entries(pageManager.funcs.value)
-      .filter(([, value]) => typeof value === 'function')
-      .map(([label]) => ({
-        description: '页面脚本通过 defineExpose 暴露的自定义函数',
-        label,
-        value: label,
-      }));
+    return Object.keys(pageSchema.methods ?? {}).map((label) => ({
+      description: '页面 JS（pageSchema.methods）中定义的函数',
+      label,
+      value: label,
+    }));
   }
 
   if (props.type === 'public') {
@@ -229,15 +226,16 @@ function toggleCreatePanel() {
   }
 }
 
+function openPageScriptPanel() {
+  pluginManager.panel.setActiveActivitybar('page_script_view');
+}
+
 function toggleScriptPanel() {
-  scriptOpen.value = !scriptOpen.value;
-  if (scriptOpen.value) {
-    createOpen.value = false;
-  }
+  openPageScriptPanel();
 }
 
 function refreshScriptFuncs() {
-  pageManager.setMethods(pageSchema.script ?? '', true);
+  pageManager.setPageMethods(pageSchema.methods, true);
 }
 
 function handleCreateFunction(openEditorAfterCreate: boolean) {
@@ -254,21 +252,30 @@ function handleCreateFunction(openEditorAfterCreate: boolean) {
     return;
   }
 
-  const prevScript = pageSchema.script ?? '';
-  const nextScript = insertCustomFunctionToScript(prevScript, cleanName, {
+  const fnCode = buildFunctionDeclaration(cleanName, {
     body: newFnCode.value,
     params: newFnParams.value,
   });
 
-  // 先预编译校验；出错则回退到原脚本编译状态，避免污染页面脚本
-  pageManager.setMethods(nextScript, true);
+  const prevMethods = { ...pageSchema.methods };
+  const nextMethods = {
+    ...prevMethods,
+    [cleanName]: {
+      type: 'JSFunction' as const,
+      value: fnCode,
+    },
+  };
+
+  // 先预编译校验；出错则回退到原方法表编译状态，避免污染页面方法表
+  pageManager.setPageMethods(nextMethods, true);
   if (pageManager.scriptError.value) {
     createError.value = `脚本语法错误：${pageManager.scriptError.value.message}`;
-    pageManager.setMethods(prevScript, false);
+    pageManager.setPageMethods(prevMethods, false);
     return;
   }
 
-  pageSchema.script = nextScript;
+  pageSchema.methods = nextMethods;
+  revoke.push('新增页面 JS 方法', true);
   emit('update:methodName', cleanName);
 
   newFnName.value = '';
@@ -276,7 +283,7 @@ function handleCreateFunction(openEditorAfterCreate: boolean) {
   newFnCode.value = buildCustomFunctionTemplate('customHandler');
   createOpen.value = false;
   if (openEditorAfterCreate) {
-    scriptOpen.value = true;
+    openPageScriptPanel();
   }
 }
 </script>
@@ -341,7 +348,7 @@ function handleCreateFunction(openEditorAfterCreate: boolean) {
       <div class="aigen-step-method-create__head">
         <span class="aigen-step-method-create__title">新建自定义函数</span>
         <span class="aigen-step-method-create__hint">
-          写入页面脚本并加入 defineExpose
+          写入页面 JS（pageSchema.methods）
         </span>
       </div>
 
@@ -465,11 +472,11 @@ function handleCreateFunction(openEditorAfterCreate: boolean) {
       </div>
     </div>
 
-    <!-- 自定义函数展开的页面脚本编辑器 -->
+    <!-- 自定义函数快捷跳转至左侧「页面 JS」活动栏 -->
     <div v-else-if="isCustom && scriptOpen" class="aigen-step-method-script">
       <div class="aigen-step-method-script__head">
         <span class="aigen-step-method-script__title">
-          页面脚本源码（改动影响全页）
+          请在左侧「页面 JS」面板编辑函数
         </span>
         <div class="aigen-step-method-script__ops">
           <button
@@ -487,9 +494,6 @@ function handleCreateFunction(openEditorAfterCreate: boolean) {
             收起
           </button>
         </div>
-      </div>
-      <div class="aigen-step-method-script__editor">
-        <AigenScriptEdit :show-header="false" />
       </div>
     </div>
 

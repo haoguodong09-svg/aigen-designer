@@ -351,7 +351,7 @@ watch(
   () => [
     designer.pageSchema.canvas,
     designer.pageSchema.css,
-    designer.pageSchema.script,
+    designer.pageSchema.methods,
     designer.pageSchema.vars,
     designer.pageSchema.reactiveRules,
     designer.pageSchema.schemas,

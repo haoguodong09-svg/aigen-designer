@@ -7,11 +7,14 @@
   "type": "module",
   "main": "./src/index.ts",
   "dependencies": {
+    "@babel/generator": "catalog:",
+    "@babel/parser": "catalog:",
     "@vueuse/core": "catalog:",
     "prettier": "catalog:",
     "vue-draggable-plus": "catalog:"
   },
   "devDependencies": {
+    "@types/babel__generator": "catalog:",
     "monaco-editor": "catalog:"
   },
   "engines": {

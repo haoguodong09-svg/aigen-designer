@@ -322,6 +322,13 @@ export interface ComponentDerivedState {
   required?: boolean;
 }
 
+export interface JSFunctionSchema {
+  type: 'JSFunction';
+  value: string;
+}
+
+export type PageMethods = Record<string, JSFunctionSchema>;
+
 export interface PageSchema {
   canvas?: {
     height?: string;
@@ -330,10 +337,11 @@ export interface PageSchema {
   };
   /** 页面级全局 CSS 文本（用于全局类名与伪类样式规则） */
   css?: string;
+  /** 页面级 JS 方法表（对齐 TinyEngine PageSchema.methods） */
+  methods?: PageMethods;
   /** 响应式联动规则（新一代声明式属性联动模型） */
   reactiveRules?: ReactiveRule[];
   schemas: ComponentSchema[];
-  script?: string;
   // 全局状态初值（公式 $vars 上下文，P3 运行时），可选
   vars?: Record<string, unknown>;
 }

@@ -7,7 +7,6 @@ import { AigenIcon } from '@aigen-designer/base-ui';
 import { useDesignerContext, usePageManager } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 
-import AigenScriptEdit from '../../components/aigenActionModal/aigenScriptEdit.vue';
 import AttributeGroup from '../attribute/modules/AttributeGroup.vue';
 import AdvancedCommSection from './components/AdvancedCommSection.vue';
 import EventBindingSection from './components/EventBindingSection.vue';
@@ -24,7 +23,9 @@ const injectedExpanded = inject<null | Ref<boolean>>(
 );
 const allExpanded = injectedExpanded ?? ref(true);
 
-const scriptModalOpen = ref(false);
+function openPageScriptPanel() {
+  pluginManager.panel.setActiveActivitybar('page_script_view');
+}
 
 const selectedNode = computed(() => designer.state.selectedNode);
 
@@ -103,7 +104,7 @@ onBeforeUnmount(() => {
       >
         <EventBindingSection
           :selected-node="selectedNode"
-          @open-script="scriptModalOpen = true"
+          @open-script="openPageScriptPanel"
         />
       </AttributeGroup>
 
@@ -116,57 +117,9 @@ onBeforeUnmount(() => {
       </AttributeGroup>
 
       <AttributeGroup title="高级与脚本" :default-expanded="false">
-        <AdvancedCommSection @open-script="scriptModalOpen = true" />
+        <AdvancedCommSection @open-script="openPageScriptPanel" />
       </AttributeGroup>
     </template>
-
-    <!-- 页面脚本编辑器弹窗 -->
-    <Teleport to="body">
-      <Transition name="aigen-script-modal">
-        <div
-          v-if="scriptModalOpen"
-          class="aigen-script-modal-mask"
-          @click.self="scriptModalOpen = false"
-        >
-          <div
-            class="aigen-script-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="页面全局脚本"
-          >
-            <div class="aigen-script-modal__header">
-              <div class="aigen-script-modal__title-wrap">
-                <span class="aigen-script-modal__title">页面全局脚本</span>
-                <span class="aigen-script-modal__sub">
-                  通过 aigen.defineExpose({ fn }) 暴露的方法可在事件动作中调用
-                </span>
-              </div>
-              <button
-                type="button"
-                class="aigen-script-modal__close"
-                title="关闭"
-                aria-label="关闭"
-                @click="scriptModalOpen = false"
-              >
-                <AigenIcon name="icon--aigen--close" />
-              </button>
-            </div>
-            <div class="aigen-script-modal__body">
-              <AigenScriptEdit :show-header="false" />
-            </div>
-            <div class="aigen-script-modal__footer">
-              <button
-                type="button"
-                class="aigen-script-modal__btn"
-                @click="scriptModalOpen = false"
-              >
-                完成
-              </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
   </div>
 </template>
 

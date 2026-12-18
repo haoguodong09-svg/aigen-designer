@@ -169,6 +169,7 @@ describe('previewWidgets 选中高亮合成层定位与切换优化', () => {
     const { setSelectedNode, state } = useDesigner(
       {
         defaultSchema: {
+          methods: {},
           schemas: [
             {
               id: 'root',
@@ -177,7 +178,6 @@ describe('previewWidgets 选中高亮合成层定位与切换优化', () => {
               children: [container],
             },
           ],
-          script: '',
         },
       },
       vi.fn(),

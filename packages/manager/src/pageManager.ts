@@ -2,6 +2,7 @@ import type {
   ActionsModel,
   AigenNodeInstance,
   ComponentSchema,
+  PageMethods,
   PageSchema,
 } from '@aigen-designer/types';
 
@@ -314,18 +315,26 @@ export function createPageManager() {
   }
 
   /**
-   * 动态创建函数
-   * @param scriptStr
+   * 编译页面 JS 方法表（对齐 TinyEngine pageSchema.methods）。
+   * 不再支持旧版字符串 script 与 defineExpose 协议。
    */
-  function setMethods(scriptStr: string, outputError: boolean = false): void {
-    // CSP 安全说明（W6-6.7）：自定义脚本通过 new Function 编译执行，这是低代码设计器
-    // 编译用户脚本的固有需求。若部署环境启用严格 CSP（禁用 'unsafe-eval'），该编译会被
-    // 浏览器阻止并置 scriptError。请确保页面 CSP 策略允许 'unsafe-eval'，且不要将
-    // 不可信来源的文本直接写入 pageSchema.script。
-    if (typeof scriptStr !== 'string') {
-      scriptError.value = new Error('自定义脚本必须是字符串');
+  function setPageMethods(
+    methods: PageMethods | undefined,
+    outputError: boolean = false,
+  ): void {
+    const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+    if (methods === undefined || methods === null) {
+      funcs.value = {};
+      scriptError.value = null;
+      return;
+    }
+
+    if (typeof methods !== 'object' || Array.isArray(methods)) {
+      const err = new Error('页面方法表 methods 必须是对象');
+      scriptError.value = err;
       if (outputError) {
-        console.error('[Aigen：自定义函数]异常：脚本必须是字符串', scriptStr);
+        console.error('[Aigen：页面 JS]异常：methods 必须是对象', methods);
       }
       return;
     }
@@ -347,46 +356,90 @@ export function createPageManager() {
       }
     }
 
+    const context = {
+      ...publicMethods,
+      find,
+      findAll,
+      findInstance,
+      findInstanceAll,
+      getComponent,
+      pluginManager,
+      publicMethods,
+      state: pluginManager.global,
+    };
+
+    const compiled: Record<string, Function> = {};
+    const validEntries: Array<[string, string]> = [];
+    const errors: string[] = [];
+
+    for (const key of Object.keys(methods)) {
+      if (DANGEROUS_KEYS.has(key)) {
+        console.warn(`[Aigen:setPageMethods] 忽略危险键名: ${key}`);
+        continue;
+      }
+      if (!/^[A-Z_$][\w$]*$/i.test(key)) {
+        errors.push(`方法名 "${key}" 不合法`);
+        continue;
+      }
+      const def = methods[key];
+      if (!def || def.type !== 'JSFunction' || typeof def.value !== 'string') {
+        errors.push(
+          `方法 "${key}" 必须是 { type: 'JSFunction', value: string }`,
+        );
+        continue;
+      }
+      validEntries.push([key, def.value]);
+    }
+
+    // 尝试批量编译，保证方法间可互相调用；如批量失败则逐个编译以精确定位出错方法名
+    const buildReturnBlock = (names: string[]) =>
+      names.length ? `\nreturn { ${names.join(', ')} };` : '\nreturn {};';
+
     try {
+      const code = `const aigen = this;\n${validEntries
+        .map(([, val]) => val)
+        .join('\n\n')}${buildReturnBlock(validEntries.map(([name]) => name))}`;
       // eslint-disable-next-line no-new-func
-      new Function(`const aigen = this;${scriptStr}`).bind({
-        ...publicMethods,
-        defineExpose,
-        find,
-        findAll,
-        findInstance,
-        findInstanceAll,
-        getComponent,
-        pluginManager,
-        publicMethods,
-        state: pluginManager.global,
-      })();
-      scriptError.value = null;
-    } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
+      const result = new Function(code).bind(context)() as Record<
+        string,
+        unknown
+      >;
+      if (result && typeof result === 'object') {
+        for (const [name] of validEntries) {
+          if (typeof result[name] === 'function') {
+            compiled[name] = result[name] as Function;
+          }
+        }
+      }
+    } catch {
+      for (const [name, val] of validEntries) {
+        try {
+          const singleCode = `const aigen = this;\n${val}\nreturn typeof ${name} === 'function' ? ${name} : undefined;`;
+          // eslint-disable-next-line no-new-func
+          const fn = new Function(singleCode).bind(context)();
+          if (typeof fn === 'function') {
+            compiled[name] = fn;
+          } else {
+            errors.push(`方法 "${name}" 未声明同名函数`);
+          }
+        } catch (error) {
+          const errMsg = error instanceof Error ? error.message : String(error);
+          errors.push(`方法 "${name}" 编译失败: ${errMsg}`);
+        }
+      }
+    }
+
+    funcs.value = compiled;
+
+    if (errors.length > 0) {
+      const err = new Error(errors.join('；'));
       scriptError.value = err;
       if (outputError) {
-        console.error('[Aigen：自定义函数]异常：', err);
+        console.error('[Aigen：页面 JS]异常：', err);
       }
+    } else {
+      scriptError.value = null;
     }
-  }
-
-  /**
-   *  存储自定义脚本暴露的函数及属性
-   * @param exposed
-   */
-  function defineExpose(exposed?: Record<string, Function> | undefined): void {
-    if (!exposed) return;
-    const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-    const filtered: Record<string, Function> = {};
-    for (const key of Object.keys(exposed)) {
-      if (DANGEROUS_KEYS.has(key)) {
-        console.warn(`[Aigen:defineExpose] 忽略危险键名: ${key}`);
-      } else {
-        filtered[key] = exposed[key];
-      }
-    }
-    funcs.value = filtered;
   }
 
   const actionExecutionEngine = new ActionExecutionEngine({
@@ -766,17 +819,13 @@ export function createPageManager() {
     name: 'getVar',
   };
 
-  // 监听自定义函数：收窄响应式追踪范围（性能文档 P-W7），
-  // 原 watchEffect 会追踪 script 读取路径上的所有依赖，现改为仅在 pageSchema.script
-  // 字段变化时重编译（immediate 保留初始化即编译的行为）
+  // 监听页面 JS 方法表变更（immediate 保留初始化即编译的行为）
   watch(
-    () => pageSchema.script,
-    (script) => {
-      if (script && script !== '') {
-        setMethods(script, !isDesignMode.value);
-      }
+    () => pageSchema.methods,
+    (methods) => {
+      setPageMethods(methods, !isDesignMode.value);
     },
-    { immediate: true },
+    { deep: true, immediate: true },
   );
 
   // 初始化时解析首屏 pageSchema.vars
@@ -840,7 +889,8 @@ export function createPageManager() {
     setFieldValue,
     setFormData,
     setInteractiveMode,
-    setMethods,
+    setMethods: setPageMethods,
+    setPageMethods,
     setPageSchema,
     setVar,
     vars,

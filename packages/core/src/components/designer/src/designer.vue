@@ -418,7 +418,7 @@ function ensurePreviewLiveSync() {
       () => revoke.undoList.value.length,
       () => isDark.value,
       () => pageSchema.css,
-      () => pageSchema.script,
+      () => JSON.stringify(pageSchema.methods ?? {}),
       () => pageSchema.canvas?.mode,
     ],
     () => {

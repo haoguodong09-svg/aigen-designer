@@ -30,6 +30,7 @@ import {
  */
 function createDefaultSchema(): PageSchema {
   return {
+    methods: {},
     schemas: [
       {
         id: 'root',
@@ -39,16 +40,6 @@ function createDefaultSchema(): PageSchema {
         children: [],
       },
     ],
-    script: `const { defineExpose, find } = aigen;
-
-function test (){
-    console.log('test')
-}
-
-// 通过defineExpose暴露的函数或者属性
-defineExpose({
- test
-})`,
   };
 }
 
@@ -277,14 +268,14 @@ export function useDesigner(
     // 判断数据是否已修改，如果未修改，则取消重置操作
     if (
       deepEqual(pageSchema.schemas, innerDefaultSchema.schemas) &&
-      pageSchema.script === innerDefaultSchema.script
+      deepEqual(pageSchema.methods ?? {}, innerDefaultSchema.methods ?? {})
     )
       return;
 
     // 调用 deepCompareAndModify 函数比较并修改
     deepCompareAndModify(pageSchema.schemas, innerDefaultSchema.schemas);
-    // 更新 script
-    pageSchema.script = innerDefaultSchema.script;
+    // 重置页面 JS 方法表
+    pageSchema.methods = deepClone(innerDefaultSchema.methods ?? {});
     // 重置联动规则（避免上一页/上一版本的规则残留并作用到新画布）
     pageSchema.reactiveRules = deepClone(
       innerDefaultSchema.reactiveRules ?? [],
@@ -304,8 +295,9 @@ export function useDesigner(
    * 初始化页面数据
    */
   function init() {
-    // 初始化默认节点
+    // 初始化默认节点与方法表
     pageSchema.schemas = deepClone(innerDefaultSchema.schemas);
+    pageSchema.methods = deepClone(innerDefaultSchema.methods ?? {});
     // 默认数据若仍为旧版 FieldLink，升轨为声明式规则，保证设计态联动可预览
     adaptLegacySchema(pageSchema);
     // 选中根节点

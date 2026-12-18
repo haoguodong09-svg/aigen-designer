@@ -7,7 +7,7 @@ import type { PageSchema } from '@aigen-designer/types';
  * - `{ type: 'JSExpression', value }`：节点 props / show / 事件动作 / 其它变量的表达式初值
  * - `{ type: 'JSFunction', value }`：访问器 getter/setter 及自定义动作函数源码
  * - `{ __isExpression__: true, content }`：公式内容（`$vars.` 上下文）
- * 以及页面级 `script` 源码文本。
+ * 以及页面级 `methods` 中的函数源码文本。
  */
 
 /** 匹配 `vars.name` / `$vars.name`（词边界，排除 `ctx.vars.` 一类成员访问误报） */
@@ -64,8 +64,10 @@ export function countAllVariableRefs(
   const sources: string[] = [];
   collectExpressionTexts(pageSchema.schemas ?? [], sources);
   collectExpressionTexts(pageSchema.reactiveRules ?? [], sources);
-  if (typeof pageSchema.script === 'string' && pageSchema.script) {
-    sources.push(pageSchema.script);
+  for (const method of Object.values(pageSchema.methods ?? {})) {
+    if (method && typeof method.value === 'string' && method.value) {
+      sources.push(method.value);
+    }
   }
 
   const counts: Record<string, number> = {};

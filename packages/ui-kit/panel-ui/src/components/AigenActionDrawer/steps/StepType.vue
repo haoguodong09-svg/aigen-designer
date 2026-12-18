@@ -26,7 +26,7 @@ const TYPE_OPTIONS: TypeOption[] = [
     value: 'component',
   },
   {
-    desc: '执行当前页面脚本 defineExpose 暴露的函数',
+    desc: '执行当前页面 JS（pageSchema.methods）中定义的函数',
     icon: 'custom',
     label: '自定义函数',
     value: 'custom',

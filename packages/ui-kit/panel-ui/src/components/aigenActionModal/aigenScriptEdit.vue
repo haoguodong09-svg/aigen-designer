@@ -2,8 +2,7 @@
 import { computed } from 'vue';
 
 import { AigenIcon } from '@aigen-designer/base-ui';
-import { useDesignerContext, usePageManager } from '@aigen-designer/hooks';
-import { pluginManager } from '@aigen-designer/manager';
+import { usePageManager } from '@aigen-designer/hooks';
 
 const props = withDefaults(
   defineProps<{
@@ -15,17 +14,7 @@ const props = withDefaults(
   },
 );
 
-const MonacoEditor = pluginManager.component.get('monacoEditor');
-const MonacoEditorConfig = {
-  fontSize: 13,
-  minimap: {
-    enabled: false,
-  },
-  selectOnLineNumbers: true,
-  theme: 'vs-light',
-};
 const pageManager = usePageManager();
-const { pageSchema } = useDesignerContext();
 
 const hasScriptError = computed(() => pageManager.scriptError.value !== null);
 const errorMessage = computed(() => {
@@ -43,16 +32,17 @@ const errorMessage = computed(() => {
         页面脚本
       </span>
       <span class="aigen-script-editor__hint">
-        通过 defineExpose 暴露的函数可在动作中选择
+        请使用左侧「页面 JS」面板维护 pageSchema.methods
       </span>
     </div>
-    <MonacoEditor
-      v-model="pageSchema.script"
-      auto-toggle-theme
+    <div
       class="aigen-script-editor__body"
-      :config="MonacoEditorConfig"
-      language="javascript"
-    />
+      style="padding: 12px; font-size: 12px; color: var(--aigen-text-helper)"
+    >
+      已迁移至 TinyEngine 页面 JS
+      模型（pageSchema.methods），请在左侧活动栏「页面
+      JS」面板中编辑并保存函数。
+    </div>
     <div v-if="hasScriptError" class="aigen-script-editor__error">
       <AigenIcon name="icon--behavior--warning-circle" />
       脚本异常：{{ errorMessage }}

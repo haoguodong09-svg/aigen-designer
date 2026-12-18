@@ -49,8 +49,21 @@ function validatePageFields(schema: Record<string, any>): null | string {
   if (schema.css !== undefined && typeof schema.css !== 'string') {
     return '页面级字段 css 必须是字符串';
   }
-  if (schema.script !== undefined && typeof schema.script !== 'string') {
-    return '页面级字段 script 必须是字符串';
+  if (schema.methods !== undefined) {
+    if (!isPlainRecord(schema.methods)) {
+      return '页面级字段 methods 必须是对象';
+    }
+    for (const [methodName, methodDef] of Object.entries(schema.methods)) {
+      if (!isPlainRecord(methodDef)) {
+        return `methods.${methodName} 必须是 { type: 'JSFunction', value: string } 对象`;
+      }
+      if (methodDef.type !== 'JSFunction') {
+        return `methods.${methodName}.type 必须是 'JSFunction'`;
+      }
+      if (typeof methodDef.value !== 'string') {
+        return `methods.${methodName}.value 必须是字符串`;
+      }
+    }
   }
   if (schema.vars !== undefined && !isPlainRecord(schema.vars)) {
     return '页面级字段 vars 必须是对象';
