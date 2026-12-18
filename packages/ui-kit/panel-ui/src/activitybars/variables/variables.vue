@@ -7,6 +7,7 @@ import { AigenIcon } from '@aigen-designer/base-ui';
 import { useDesignerContext, usePageManager } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import {
+  countAllVariableRefs,
   deepClone,
   isJSExpressionVar,
   isStateAccessorVar,
@@ -111,6 +112,8 @@ const setterEditorRef = ref<any>(null);
 const searchKeyword = ref('');
 const isEditing = ref(false);
 const editingOriginalName = ref<null | string>(null);
+const deleteConfirm = ref<null | { name: string }>(null);
+const confirmCancelRef = ref<HTMLButtonElement | null>(null);
 const varNameInput = ref('');
 const initType = ref<InitValueType>('json');
 const varValueText = ref('""');
@@ -216,6 +219,19 @@ const filteredVars = computed(() => {
       item.preview.toLowerCase().includes(kw),
   );
 });
+
+// 变量被页面绑定的引用处数（props/show/事件/联动规则/其它变量表达式）
+const refCounts = computed(() => countAllVariableRefs(designer.pageSchema));
+
+const pendingDeleteRefs = computed(() =>
+  deleteConfirm.value ? (refCounts.value[deleteConfirm.value.name] ?? 0) : 0,
+);
+
+function handleConfirmKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    cancelDeleteVariable();
+  }
+}
 
 function updateDrawerRect() {
   const rect = panelRootRef.value?.getBoundingClientRect();
@@ -472,7 +488,24 @@ function saveVariable() {
   pluginManager.global.$message?.success?.(`已保存变量 ${cleanName}`);
 }
 
-function deleteVariable(name: string) {
+function requestDeleteVariable(name: string) {
+  // 幂等：若确认框已开，先清理旧监听再重新注册
+  cancelDeleteVariable();
+  deleteConfirm.value = { name };
+  window.addEventListener('keydown', handleConfirmKeydown);
+  nextTick(() => confirmCancelRef.value?.focus());
+}
+
+function cancelDeleteVariable() {
+  if (!deleteConfirm.value) return;
+  deleteConfirm.value = null;
+  window.removeEventListener('keydown', handleConfirmKeydown);
+}
+
+function confirmDeleteVariable() {
+  const name = deleteConfirm.value?.name;
+  cancelDeleteVariable();
+  if (!name) return;
   if (!designer.pageSchema.vars) return;
   delete designer.pageSchema.vars[name];
   syncPageManagerVars();
@@ -498,6 +531,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateDrawerRect);
+  cancelDeleteVariable();
   isEditing.value = false;
 });
 </script>
@@ -512,7 +546,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 搜索与通栏添加按钮（对标 TinyEngine 状态管理面板） -->
+    <!-- 搜索 + 添加按钮单行工具栏 -->
     <div class="aigen-var-toolbar">
       <div class="aigen-var-search-wrap">
         <AigenIcon
@@ -523,22 +557,28 @@ onBeforeUnmount(() => {
           v-model="searchKeyword"
           type="text"
           class="aigen-var-search"
-          placeholder="请输入搜索条件"
+          placeholder="搜索变量"
         />
         <button
           v-if="searchKeyword"
           type="button"
           class="aigen-var-search-clear"
           title="清空"
+          aria-label="清空搜索"
           @click="searchKeyword = ''"
         >
           <AigenIcon name="icon--aigen--close" />
         </button>
       </div>
 
-      <button type="button" class="aigen-var-create-btn" @click="openCreate">
+      <button
+        type="button"
+        class="aigen-var-create-btn"
+        title="添加变量"
+        @click="openCreate"
+      >
         <AigenIcon name="icon--aigen--add-rounded" />
-        <span>添加变量</span>
+        <span>添加</span>
       </button>
     </div>
 
@@ -551,11 +591,14 @@ onBeforeUnmount(() => {
         :class="{
           'is-active': isEditing && editingOriginalName === item.name,
         }"
+        role="button"
+        tabindex="0"
         @click="openEdit(item)"
+        @keydown.enter.prevent="openEdit(item)"
+        @keydown.space.prevent="openEdit(item)"
       >
         <div class="aigen-var-item__top">
           <div class="aigen-var-item__name-wrap">
-            <span class="aigen-var-item__tag-icon">VAR</span>
             <span class="aigen-var-item__prefix">vars.</span>
             <code class="aigen-var-item__name">{{ item.name }}</code>
           </div>
@@ -611,7 +654,7 @@ onBeforeUnmount(() => {
               class="aigen-var-icon-btn is-danger"
               title="删除变量"
               aria-label="删除变量"
-              @click="deleteVariable(item.name)"
+              @click="requestDeleteVariable(item.name)"
             >
               <svg
                 viewBox="0 0 24 24"
@@ -642,8 +685,14 @@ onBeforeUnmount(() => {
             {{ item.typeLabel }}
           </span>
           <span class="aigen-var-item__val" :title="item.preview">
-            = {{ item.preview }}
+            {{ item.preview }}
           </span>
+          <span
+            v-if="(refCounts[item.name] ?? 0) > 0"
+            class="aigen-var-item__refs"
+            :title="`被 ${refCounts[item.name]} 处绑定引用`"
+            v-text="`${refCounts[item.name]} 处引用`"
+          ></span>
         </div>
       </div>
 
@@ -1102,6 +1151,55 @@ onBeforeUnmount(() => {
         </div>
       </Transition>
     </Teleport>
+
+    <!-- 删除确认（有引用时给出失效警示） -->
+    <Teleport to="body">
+      <Transition name="aigen-var-confirm-fade">
+        <div
+          v-if="deleteConfirm"
+          class="aigen-var-confirm"
+          @click.self="cancelDeleteVariable"
+        >
+          <div
+            class="aigen-var-confirm__dialog"
+            role="alertdialog"
+            aria-modal="true"
+            :aria-label="`删除变量 ${deleteConfirm.name}`"
+          >
+            <div class="aigen-var-confirm__title">删除变量</div>
+            <div class="aigen-var-confirm__body">
+              确定删除
+              <code>vars.{{ deleteConfirm.name }}</code>
+              吗？误删可通过撤销恢复。
+            </div>
+            <div
+              v-if="pendingDeleteRefs > 0"
+              class="aigen-var-confirm__warning"
+            >
+              该变量正被
+              {{ pendingDeleteRefs }} 处绑定引用，删除后相关绑定将失效。
+            </div>
+            <div class="aigen-var-confirm__footer">
+              <button
+                ref="confirmCancelRef"
+                type="button"
+                class="aigen-var-confirm__btn"
+                @click="cancelDeleteVariable"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                class="aigen-var-confirm__btn is-danger"
+                @click="confirmDeleteVariable"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -1142,7 +1240,7 @@ onBeforeUnmount(() => {
   height: 18px;
   padding: 0 5px;
   border-radius: 9px;
-  background: var(--aigen-secondary, rgba(0, 0, 0, 0.05));
+  background: var(--aigen-secondary);
   color: var(--aigen-text-secondary);
   font-size: 11px;
   line-height: 18px;
@@ -1152,30 +1250,36 @@ onBeforeUnmount(() => {
 .aigen-var-toolbar {
   padding: 10px 10px 8px;
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 8px;
   flex-shrink: 0;
 }
 
 .aigen-var-search-wrap {
-  height: 26px;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
   padding: 0 8px;
   border: 1px solid var(--aigen-border);
-  border-radius: 4px;
-  background: var(--aigen-secondary, rgba(0, 0, 0, 0.02));
+  border-radius: var(--aigen-radius);
+  background: var(--aigen-secondary);
   display: flex;
   align-items: center;
   gap: 6px;
-  transition: border-color 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 
   &:focus-within {
     border-color: var(--aigen-primary);
+    background: var(--aigen-designer-background);
   }
 }
 
 .aigen-var-search-icon {
   font-size: 13px;
-  color: var(--aigen-text-helper, #94a3b8);
+  color: var(--aigen-text-helper);
+  flex-shrink: 0;
 }
 
 .aigen-var-search {
@@ -1186,6 +1290,10 @@ onBeforeUnmount(() => {
   background: transparent;
   font-size: 12px;
   color: var(--aigen-text-main);
+
+  &::placeholder {
+    color: var(--aigen-text-helper);
+  }
 }
 
 .aigen-var-search-clear {
@@ -1194,14 +1302,21 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--aigen-text-helper);
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+
+  &:hover {
+    color: var(--aigen-text-main);
+  }
 }
 
 .aigen-var-create-btn {
-  width: 100%;
+  flex-shrink: 0;
   height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 4px);
+  border-radius: var(--aigen-radius);
   background: var(--aigen-designer-background);
   color: var(--aigen-text-main);
   font-size: 12px;
@@ -1216,7 +1331,12 @@ onBeforeUnmount(() => {
   &:hover {
     border-color: var(--aigen-primary);
     color: var(--aigen-primary);
-    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.04));
+    background: var(--aigen-primary-faded);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary);
+    outline-offset: 1px;
   }
 }
 
@@ -1233,7 +1353,8 @@ onBeforeUnmount(() => {
 .aigen-var-item {
   padding: 6px 8px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  // 行卡片圆角：对齐属性面板浮层/设备切换器的 6px 约定
+  border-radius: 6px;
   background: transparent;
   cursor: pointer;
   transition:
@@ -1242,7 +1363,7 @@ onBeforeUnmount(() => {
 
   &:hover,
   &.is-active {
-    background: var(--aigen-secondary, rgba(0, 0, 0, 0.035));
+    background: var(--aigen-secondary);
 
     .aigen-var-item__actions {
       opacity: 1;
@@ -1250,42 +1371,41 @@ onBeforeUnmount(() => {
   }
 
   &.is-active {
-    border-color: rgba(22, 119, 255, 0.35);
-    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.06));
+    border-color: color-mix(in oklch, var(--aigen-primary) 35%, transparent);
+    background: var(--aigen-primary-faded);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary);
+    outline-offset: -2px;
+    .aigen-var-item__actions {
+      opacity: 1;
+    }
   }
 }
 
 .aigen-var-item__top {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  min-width: 0;
+  // 继承列表项背景，供悬浮操作钮做遮罩（不挤压名称排版）
+  background: inherit;
 }
 
 .aigen-var-item__name-wrap {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex: 1;
   min-width: 0;
-}
-
-.aigen-var-item__tag-icon {
-  flex-shrink: 0;
-  height: 15px;
-  padding: 0 3px;
-  border: 1px solid var(--aigen-border);
-  border-radius: 3px;
-  font-size: 9px;
-  font-weight: 600;
-  line-height: 13px;
-  color: var(--aigen-text-secondary);
 }
 
 .aigen-var-item__prefix {
   flex-shrink: 0;
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 12px;
-  color: var(--aigen-text-helper, #94a3b8);
+  color: var(--aigen-text-helper);
 }
 
 .aigen-var-item__name {
@@ -1298,13 +1418,32 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+.aigen-var-item__refs {
+  flex-shrink: 0;
+  height: 15px;
+  padding: 0 4px;
+  // 与同行类型徽标（__type）的 3px 圆角、尺寸保持一致
+  border-radius: 3px;
+  background: var(--aigen-secondary);
+  color: var(--aigen-text-secondary);
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
 .aigen-var-item__actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  padding-left: 16px;
+  border-radius: 6px;
+  background: inherit;
   opacity: 0;
   transition: opacity 0.15s ease;
-  flex-shrink: 0;
 }
 
 .aigen-var-icon-btn {
@@ -1312,7 +1451,7 @@ onBeforeUnmount(() => {
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--aigen-radius);
   background: transparent;
   color: var(--aigen-text-secondary);
   display: inline-flex;
@@ -1328,22 +1467,27 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
   }
 
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary);
+    outline-offset: -2px;
+  }
+
   &:hover {
-    background: var(--aigen-muted, rgba(0, 0, 0, 0.06));
+    background: var(--aigen-muted);
     color: var(--aigen-primary);
   }
 
   &.is-danger:hover {
-    color: var(--aigen-destructive, #ef4444);
+    color: var(--aigen-destructive);
   }
 }
 
 .aigen-var-item__meta {
   margin-top: 3px;
-  padding-left: 26px;
+  padding-left: 40px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -1352,20 +1496,20 @@ onBeforeUnmount(() => {
   height: 15px;
   padding: 0 4px;
   border-radius: 3px;
-  background: var(--aigen-secondary, rgba(0, 0, 0, 0.05));
+  background: var(--aigen-secondary);
   color: var(--aigen-text-secondary);
   font-size: 10px;
   line-height: 15px;
   font-family: 'SFMono-Regular', Consolas, monospace;
 
   &.is-computed {
-    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.1));
-    color: var(--aigen-primary, #1677ff);
+    background: var(--aigen-primary-faded);
+    color: var(--aigen-primary);
   }
 
   &.is-expr {
-    background: rgba(245, 158, 11, 0.12);
-    color: #b45309;
+    background: var(--aigen-warning-faded);
+    color: var(--aigen-warning);
   }
 }
 
@@ -1374,10 +1518,17 @@ onBeforeUnmount(() => {
   min-width: 0;
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 11px;
-  color: var(--aigen-text-helper, #94a3b8);
+  color: var(--aigen-text-helper);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+
+  &::before {
+    content: '·';
+    margin-right: 4px;
+    color: var(--aigen-text-helper);
+    opacity: 0.7;
+  }
 }
 
 .aigen-var-empty {
@@ -1392,8 +1543,8 @@ onBeforeUnmount(() => {
   width: 36px;
   height: 36px;
   border-radius: 6px;
-  background: var(--aigen-secondary, rgba(0, 0, 0, 0.04));
-  color: var(--aigen-text-helper, #94a3b8);
+  background: var(--aigen-secondary);
+  color: var(--aigen-text-helper);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1412,7 +1563,7 @@ onBeforeUnmount(() => {
   margin: 6px 0 0;
   font-size: 11px;
   line-height: 1.6;
-  color: var(--aigen-text-helper, #94a3b8);
+  color: var(--aigen-text-helper);
 
   code {
     font-family: 'SFMono-Regular', Consolas, monospace;
@@ -1427,7 +1578,7 @@ onBeforeUnmount(() => {
   z-index: 1200;
   display: flex;
   flex-direction: column;
-  background: var(--aigen-designer-background, var(--aigen-background, #fff));
+  background: var(--aigen-designer-background);
   color: var(--aigen-text-main);
   border-right: 1px solid var(--aigen-border);
   box-shadow: 6px 0 24px rgba(15, 23, 42, 0.12);
@@ -1473,9 +1624,9 @@ onBeforeUnmount(() => {
 .aigen-var-drawer__save-btn {
   height: 28px;
   padding: 0 14px;
-  border: 1px solid var(--aigen-primary, #1677ff);
+  border: 1px solid var(--aigen-primary);
   border-radius: var(--aigen-radius, 4px);
-  background: var(--aigen-primary, #1677ff);
+  background: var(--aigen-primary);
   color: var(--aigen-primary-foreground, #fff);
   font-size: 12px;
   font-weight: 500;
@@ -1501,7 +1652,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 
   &:hover {
-    background: var(--aigen-muted, rgba(0, 0, 0, 0.05));
+    background: var(--aigen-muted);
     color: var(--aigen-text-main);
   }
 }
@@ -1542,7 +1693,7 @@ onBeforeUnmount(() => {
 
   &.is-required::before {
     content: '* ';
-    color: var(--aigen-destructive, #ef4444);
+    color: var(--aigen-destructive);
   }
 }
 
@@ -1559,24 +1710,24 @@ onBeforeUnmount(() => {
   transition: border-color 0.15s ease;
 
   &:focus {
-    border-color: var(--aigen-primary, #1677ff);
+    border-color: var(--aigen-primary);
   }
 }
 
 .aigen-var-form-item__error {
   margin: 0;
   font-size: 11px;
-  color: var(--aigen-destructive, #ef4444);
+  color: var(--aigen-destructive);
 }
 
 .aigen-var-form-item__hint {
   margin: 0;
   font-size: 11px;
-  color: var(--aigen-text-helper, #94a3b8);
+  color: var(--aigen-text-helper);
 
   code {
     font-family: 'SFMono-Regular', Consolas, monospace;
-    color: var(--aigen-primary, #1677ff);
+    color: var(--aigen-primary);
   }
 }
 
@@ -1601,14 +1752,14 @@ onBeforeUnmount(() => {
     background-color 0.15s ease;
 
   &:hover {
-    border-color: var(--aigen-primary, #1677ff);
-    color: var(--aigen-primary, #1677ff);
+    border-color: var(--aigen-primary);
+    color: var(--aigen-primary);
   }
 
   &.is-active {
-    border-color: var(--aigen-primary, #1677ff);
-    background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.08));
-    color: var(--aigen-primary, #1677ff);
+    border-color: var(--aigen-primary);
+    background: var(--aigen-primary-faded);
+    color: var(--aigen-primary);
     font-weight: 500;
   }
 }
@@ -1631,7 +1782,7 @@ onBeforeUnmount(() => {
   height: 34px;
   padding: 0 12px;
   border: 0;
-  background: var(--aigen-secondary, rgba(0, 0, 0, 0.02));
+  background: var(--aigen-secondary);
   color: var(--aigen-text-main);
   font-size: 12px;
   font-weight: 500;
@@ -1642,7 +1793,7 @@ onBeforeUnmount(() => {
   transition: background-color 0.15s ease;
 
   &:hover {
-    background: var(--aigen-muted, rgba(0, 0, 0, 0.04));
+    background: var(--aigen-muted);
   }
 }
 
@@ -1660,7 +1811,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--aigen-text-helper, #94a3b8);
+  color: var(--aigen-text-helper);
   transition: transform 0.16s ease;
 
   svg {
@@ -1677,7 +1828,7 @@ onBeforeUnmount(() => {
 .aigen-var-collapse-item__sub {
   font-size: 11px;
   font-weight: 400;
-  color: var(--aigen-text-helper, #94a3b8);
+  color: var(--aigen-text-helper);
 }
 
 .aigen-var-collapse-item__tag {
@@ -1685,7 +1836,7 @@ onBeforeUnmount(() => {
   font-family: 'SFMono-Regular', Consolas, monospace;
   padding: 1px 6px;
   border-radius: 3px;
-  background: var(--aigen-background, #fff);
+  background: var(--aigen-background);
   border: 1px solid var(--aigen-border);
   color: var(--aigen-text-secondary);
 }
@@ -1694,8 +1845,8 @@ onBeforeUnmount(() => {
   font-size: 10px;
   padding: 1px 6px;
   border-radius: 3px;
-  background: var(--aigen-primary-faded, rgba(22, 119, 255, 0.12));
-  color: var(--aigen-primary, #1677ff);
+  background: var(--aigen-primary-faded);
+  color: var(--aigen-primary);
 }
 
 .aigen-var-collapse-item__body {
@@ -1724,12 +1875,12 @@ onBeforeUnmount(() => {
   cursor: pointer;
 
   &:hover {
-    border-color: var(--aigen-primary, #1677ff);
-    color: var(--aigen-primary, #1677ff);
+    border-color: var(--aigen-primary);
+    color: var(--aigen-primary);
   }
 
   &.is-format {
-    background: var(--aigen-secondary, rgba(0, 0, 0, 0.03));
+    background: var(--aigen-secondary);
   }
 }
 
@@ -1777,7 +1928,7 @@ onBeforeUnmount(() => {
 .aigen-var-drawer__tips {
   padding: 8px 12px;
   border-radius: 4px;
-  background: var(--aigen-secondary, rgba(0, 0, 0, 0.025));
+  background: var(--aigen-secondary);
   border: 1px solid var(--aigen-border);
   flex-shrink: 0;
 }
@@ -1804,11 +1955,122 @@ onBeforeUnmount(() => {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 10px;
   font-size: 11px;
-  color: var(--aigen-text-helper, #94a3b8);
+  color: var(--aigen-text-helper);
 
   code {
     font-family: 'SFMono-Regular', Consolas, monospace;
     color: var(--aigen-text-main);
+  }
+}
+
+/* 删除变量确认框（Teleport 到 body，令牌化支持暗色主题） */
+.aigen-var-confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: color-mix(in oklch, #000 45%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.aigen-var-confirm-fade-enter-active,
+.aigen-var-confirm-fade-leave-active {
+  transition: opacity 0.15s ease;
+}
+
+.aigen-var-confirm-fade-enter-active .aigen-var-confirm__dialog {
+  transition: transform 0.15s ease;
+}
+
+.aigen-var-confirm-fade-enter-from,
+.aigen-var-confirm-fade-leave-to {
+  opacity: 0;
+}
+
+.aigen-var-confirm-fade-enter-from .aigen-var-confirm__dialog {
+  transform: scale(0.96);
+}
+
+.aigen-var-confirm__dialog {
+  width: 320px;
+  max-width: calc(100vw - 48px);
+  background: var(--aigen-background);
+  color: var(--aigen-text-main);
+  border: 1px solid var(--aigen-border);
+  border-radius: calc(var(--aigen-radius) + 4px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  padding: 16px;
+}
+
+.aigen-var-confirm__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--aigen-text-main);
+}
+
+.aigen-var-confirm__body {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--aigen-text-secondary);
+
+  code {
+    font-family: 'SFMono-Regular', Consolas, monospace;
+    font-weight: 600;
+    color: var(--aigen-text-main);
+  }
+}
+
+.aigen-var-confirm__warning {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: var(--aigen-radius);
+  background: var(--aigen-warning-faded);
+  color: var(--aigen-warning);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.aigen-var-confirm__footer {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.aigen-var-confirm__btn {
+  height: 28px;
+  padding: 0 14px;
+  border: 1px solid var(--aigen-border);
+  border-radius: var(--aigen-radius);
+  background: transparent;
+  color: var(--aigen-text-main);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+
+  &:hover {
+    border-color: var(--aigen-primary);
+    color: var(--aigen-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--aigen-primary);
+    outline-offset: 1px;
+  }
+
+  &.is-danger {
+    border-color: var(--aigen-destructive);
+    background: var(--aigen-destructive);
+    color: var(--aigen-primary-foreground);
+
+    &:hover {
+      border-color: var(--aigen-destructive);
+      color: var(--aigen-primary-foreground);
+      opacity: 0.88;
+    }
   }
 }
 </style>
