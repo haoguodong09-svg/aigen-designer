@@ -228,6 +228,16 @@ export function createLinkMode(): LinkMode {
   function handleKeydown(event: KeyboardEvent) {
     // 长按按键持续触发 keydown（e.repeat=true）时忽略，避免 L 键连发导致模式反复进出
     if (event.repeat) return;
+    // 模态框（如页面 Schema 未保存离开确认）打开时，不响应画布级快捷键，
+    // 避免 L / Esc 穿透修改或退出背景中的联动模式
+    if (
+      typeof document !== 'undefined' &&
+      document.querySelector(
+        '[role="alertdialog"][aria-modal="true"], [role="dialog"][aria-modal="true"]',
+      )
+    ) {
+      return;
+    }
     if (event.key === 'Escape') {
       if (state.value !== 'idle') {
         exit();

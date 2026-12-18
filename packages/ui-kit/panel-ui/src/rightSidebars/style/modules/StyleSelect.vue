@@ -302,7 +302,7 @@ onBeforeUnmount(() => {
   overscroll-behavior: contain;
   padding: 4px;
   border: 1px solid var(--aigen-border, #e5e7eb);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
   background: var(--aigen-designer-background, #ffffff);
   box-shadow:
     0 4px 16px oklch(0 0 0 / 8%),
@@ -322,7 +322,7 @@ onBeforeUnmount(() => {
 
   &::-webkit-scrollbar-thumb {
     background: color-mix(in oklch, var(--aigen-foreground), transparent 82%);
-    border-radius: var(--aigen-radius, 6px);
+    border-radius: var(--aigen-radius, 4px);
 
     &:hover {
       background: color-mix(in oklch, var(--aigen-foreground), transparent 70%);

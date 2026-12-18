@@ -1,5 +1,3 @@
-import type { ComponentSchema } from '@aigen-designer/types';
-
 import { reactive, shallowRef, triggerRef } from 'vue';
 
 import { PageSchema } from '@aigen-designer/types';
@@ -11,6 +9,17 @@ const legacyModeMap = {
   pad: 'tablet',
   pc: 'desktop',
 } as const;
+
+const SCHEMA_FIELD_KEYS = [
+  'canvas',
+  'css',
+  'reactiveRules',
+  'schemas',
+  'script',
+  'vars',
+] as const;
+type SchemaFieldKey = (typeof SCHEMA_FIELD_KEYS)[number];
+const SCHEMA_FIELD_KEY_SET = new Set<string>(SCHEMA_FIELD_KEYS);
 
 /**
  * 迁移旧的 canvas mode 数据
@@ -58,21 +67,22 @@ export function usePageSchema() {
   //   保证已订阅的模板/监听/撤销重做能收到更新。
   // 说明：若需彻底消除 schema 树的深层 Proxy，需各消费方整体迁移为「整份替换 + 手动
   // trigger」模式（涉及 core/manager 多处文件，需与 W6/W5 协调，见性能文档 P-W7）。
-  const schemaRef = shallowRef<PageSchema>({
+  const rawSchema: PageSchema = {
     schemas: [],
     script: innerDefaultSchema.script,
-  });
+  };
+  const schemaRef = shallowRef<PageSchema>(rawSchema);
 
   /**
    * 同步 schema 字段。
    * 对象/数组字段复用既有响应式包装并就地同步（避免替换引用导致已订阅的模板/监听
    * 收不到更新），标量字段直接替换；最后手动触发 shallowRef 更新。
    */
-  function syncSchemaField(
-    key: 'canvas' | 'reactiveRules' | 'schemas' | 'script' | 'vars',
-    value: unknown,
-  ) {
-    const raw = schemaRef.value;
+  function syncSchemaField(key: SchemaFieldKey, value: unknown) {
+    // 写入是副作用而非读取依赖：直接使用 rawSchema 而不要读取 schemaRef.value，
+    // 避免在 watchEffect 中赋值字段时意外订阅内部 shallowRef，导致后续任意字段
+    // 更新都会重跑该 effect（例如画布模式被重置）。
+    const raw = rawSchema;
     const prev = raw[key];
     if (
       prev !== null &&
@@ -87,38 +97,50 @@ export function usePageSchema() {
     triggerRef(schemaRef);
   }
 
+  function asReactive<T>(value: T): T {
+    return value !== null && typeof value === 'object'
+      ? (reactive(value as object) as T)
+      : value;
+  }
+
   // 对外暴露的 pageSchema：保持 pageSchema.schemas / pageSchema.script / pageSchema.canvas
-  // 访问方式与行为不变（详见上方说明）
-  const pageSchema = reactive<PageSchema>({
-    get canvas() {
-      return schemaRef.value.canvas;
+  // 访问方式与行为不变（详见上方说明）。
+  // 使用自定义 Proxy 而不是 Vue 的 reactive() 包裹访问器外壳：
+  // - Vue 响应式 set 陷阱会先读取旧值（target[key]），触发 getter 对 schemaRef.value
+  //   的订阅，导致在 watchEffect 中写入任意字段时把该 effect 绑定到整份 schema；
+  // - 撤销/重做通过 deepCompareAndModify 删除并重建顶层字段时，可稳定保留访问器。
+  const pageSchemaTarget = {} as PageSchema;
+  for (const key of SCHEMA_FIELD_KEYS) {
+    Object.defineProperty(pageSchemaTarget, key, {
+      configurable: true,
+      enumerable: true,
+      value: undefined,
+      writable: true,
+    });
+  }
+
+  const pageSchema = new Proxy(pageSchemaTarget, {
+    deleteProperty(target, prop) {
+      if (typeof prop === 'string' && SCHEMA_FIELD_KEY_SET.has(prop)) {
+        syncSchemaField(prop as SchemaFieldKey, undefined);
+        return true;
+      }
+      return Reflect.deleteProperty(target, prop);
     },
-    set canvas(value) {
-      syncSchemaField('canvas', value);
+    get(target, prop, receiver) {
+      if (typeof prop === 'string' && SCHEMA_FIELD_KEY_SET.has(prop)) {
+        // 读取 schemaRef.value 以在消费方的 effect 中订阅整份页面数据更新
+        const raw = schemaRef.value;
+        return asReactive((raw as unknown as Record<string, unknown>)[prop]);
+      }
+      return Reflect.get(target, prop, receiver);
     },
-    get reactiveRules() {
-      return schemaRef.value.reactiveRules;
-    },
-    set reactiveRules(value) {
-      syncSchemaField('reactiveRules', value);
-    },
-    get schemas(): ComponentSchema[] {
-      return schemaRef.value.schemas;
-    },
-    set schemas(value: ComponentSchema[]) {
-      syncSchemaField('schemas', value);
-    },
-    get script(): string | undefined {
-      return schemaRef.value.script;
-    },
-    set script(value: string | undefined) {
-      syncSchemaField('script', value);
-    },
-    get vars() {
-      return schemaRef.value.vars;
-    },
-    set vars(value) {
-      syncSchemaField('vars', value);
+    set(target, prop, value) {
+      if (typeof prop === 'string' && SCHEMA_FIELD_KEY_SET.has(prop)) {
+        syncSchemaField(prop as SchemaFieldKey, value);
+        return true;
+      }
+      return Reflect.set(target, prop, value);
     },
   });
 
@@ -127,7 +149,7 @@ export function usePageSchema() {
     const migratedSchema = migrateCanvasMode(schema);
     // 通过深度响应式包装就地同步整份数据（复用既有响应式包装，保证已订阅的消费方
     // 能收到更新），再手动触发 shallowRef 更新
-    deepCompareAndModify(reactive(schemaRef.value), deepClone(migratedSchema));
+    deepCompareAndModify(reactive(rawSchema), deepClone(migratedSchema));
     triggerRef(schemaRef);
   }
 

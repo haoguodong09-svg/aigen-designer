@@ -283,7 +283,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
 }
 
 .aigen-code-modal__btn--primary {

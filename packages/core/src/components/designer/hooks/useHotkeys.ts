@@ -72,6 +72,16 @@ export function useHotkeys(deps: DesignerHotkeysDeps) {
       return;
     }
 
+    // 模态确认框打开时屏蔽画布快捷键，避免 Delete / Ctrl+S 等穿透到背景画布
+    if (
+      typeof document !== 'undefined' &&
+      document.querySelector(
+        '[role="alertdialog"][aria-modal="true"], [role="dialog"][aria-modal="true"]',
+      )
+    ) {
+      return;
+    }
+
     const key = e.key.toLowerCase();
 
     if ((key === 'delete' || key === 'backspace') && state.selectedNode) {

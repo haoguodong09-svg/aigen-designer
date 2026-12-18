@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 
 import { AigenIcon, AigenTooltip } from '@aigen-designer/base-ui';
 import {
@@ -8,18 +8,6 @@ import {
   useStore,
 } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
-import {
-  convertKFormData,
-  deepCompareAndModify,
-  loadAsyncComponent,
-  migrateComponentProps,
-} from '@aigen-designer/utils';
-
-const AigenPreviewJson = loadAsyncComponent(
-  () => import('./previewJson.vue'),
-  undefined,
-  false,
-);
 
 const Select = pluginManager.component.get('select');
 
@@ -28,19 +16,6 @@ const designer = useDesignerContext();
 const linkMode = useLinkMode();
 const pageSchema = designer.pageSchema;
 const revoke = designer.revoke;
-const previewJson = ref<null | { handleOpen: () => void }>(null);
-const previewJsonMounted = ref(false);
-const pendingOpenPreviewJson = ref(false);
-
-watch(previewJson, (instance) => {
-  if (
-    typeof instance?.handleOpen === 'function' &&
-    pendingOpenPreviewJson.value
-  ) {
-    pendingOpenPreviewJson.value = false;
-    instance.handleOpen();
-  }
-});
 
 const deviceOptions = [
   {
@@ -63,18 +38,8 @@ const deviceOptions = [
 const actionOptions = computed(() => {
   return [
     {
-      icon: 'icon--aigen--code',
-      on: handlePreviewJSON,
-      title: '查看数据',
-    },
-    {
-      icon: 'icon--aigen--exit-to-app-rounded',
-      on: handleOpenFileSelector,
-      title: '导入数据',
-    },
-    {
       icon: 'icon--aigen--trash',
-      on: designer.reset,
+      on: requestReset,
       title: '清空',
     },
     {
@@ -177,7 +142,6 @@ const selectedKey = computed({
   },
 });
 
-const fileRef = ref<HTMLInputElement | null>(null);
 const canvasScaleComuted = computed({
   get() {
     return `${(canvasScale.value * 100).toFixed(0)}%`;
@@ -221,8 +185,67 @@ function isShow(show: any) {
 }
 
 /**
- * 撤销操作
+ * 重置页面数据前先做二次确认，避免误触清空画布
  */
+const showResetConfirm = ref(false);
+const resetCancelButtonRef = ref<HTMLButtonElement | null>(null);
+let previousFocusEl: HTMLElement | null = null;
+
+function restoreFocus() {
+  const target = previousFocusEl;
+  previousFocusEl = null;
+  target?.focus?.();
+}
+
+function requestReset() {
+  previousFocusEl =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  showResetConfirm.value = true;
+  nextTick(() => resetCancelButtonRef.value?.focus());
+}
+
+function cancelReset() {
+  if (!showResetConfirm.value) return;
+  showResetConfirm.value = false;
+  restoreFocus();
+}
+
+function confirmReset() {
+  showResetConfirm.value = false;
+  try {
+    designer.reset();
+  } finally {
+    restoreFocus();
+  }
+}
+
+function handleResetDialogKeydown(event: KeyboardEvent) {
+  event.stopPropagation();
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    cancelReset();
+    return;
+  }
+  if (event.key !== 'Tab') return;
+
+  const dialog = event.currentTarget as HTMLElement | null;
+  const buttons = Array.from(
+    dialog?.querySelectorAll<HTMLElement>('button') ?? [],
+  );
+  if (buttons.length === 0) return;
+  const first = buttons[0];
+  const last = buttons[buttons.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 function handleUndo() {
   revoke.undo();
 }
@@ -232,75 +255,6 @@ function handleUndo() {
  */
 function handleRedo() {
   revoke.redo();
-}
-
-// 预览数据（按需挂载 JSON 弹窗，避免首屏触发 MonacoEditor 与 Modal）
-function handlePreviewJSON() {
-  previewJsonMounted.value = true;
-  if (typeof previewJson.value?.handleOpen === 'function') {
-    previewJson.value.handleOpen();
-  } else {
-    pendingOpenPreviewJson.value = true;
-  }
-}
-
-/**
- * 打开文件选择器
- */
-function handleOpenFileSelector() {
-  fileRef.value?.click();
-}
-
-// 选择文件
-function handleFileSelected(e: Event) {
-  const input = e.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
-  input.value = null as unknown as string;
-
-  // 通过json文件导入
-  const reader = new FileReader();
-  reader.readAsText(file);
-  reader.addEventListener('load', (res) => {
-    handleImportData(res.target?.result as string);
-  });
-}
-
-/**
- * 导入数据
- */
-function handleImportData(content?: string) {
-  // 导入JSON
-  try {
-    let schema = JSON.parse(content ?? '');
-    if (!schema.schemas) {
-      // 兼容 处理kform表单数据
-      schema = convertKFormData(schema);
-    }
-
-    // 迁移旧的 canvas mode 数据
-    if (schema.canvas?.mode) {
-      const currentMode = schema.canvas.mode;
-      if (currentMode in legacyModeMap) {
-        schema.canvas.mode =
-          legacyModeMap[currentMode as keyof typeof legacyModeMap];
-      }
-    }
-
-    // 调用 deepCompareAndModify 函数比较 pageSchema 和传入的 schema，进行修改
-    // 迁移旧的 componentProps 数据
-    migrateComponentProps(schema);
-    deepCompareAndModify(pageSchema, schema);
-
-    designer.handleImported(schema);
-
-    // 选中根节点
-    designer.setSelectedNode(pageSchema.schemas[0]);
-    // 记录导入数据操作，支持撤销回退（与 designer.setData 的历史记录行为保持一致）
-    revoke.push('导入数据');
-  } catch (error) {
-    console.error(error);
-  }
 }
 
 /**
@@ -340,14 +294,6 @@ function handleSetCanvas(type: string) {
     </div>
     <!-- 操作按钮 end  -->
 
-    <input
-      v-show="false"
-      ref="fileRef"
-      type="file"
-      accept=".json,.txt"
-      @change="handleFileSelected"
-    />
-
     <div class="flex h-full flex-1 items-center justify-end">
       <!-- 缩放操作 start  -->
       <div v-if="!disabledZoom" class="ml-12px flex items-center">
@@ -378,8 +324,50 @@ function handleSetCanvas(type: string) {
       <!-- 画布类型切换 end -->
     </div>
   </div>
-  <AigenPreviewJson v-if="previewJsonMounted" ref="previewJson" />
   <!-- 工具条 end  -->
+  <Teleport to="body">
+    <div
+      v-if="showResetConfirm"
+      class="aigen-leave-confirm-mask"
+      @click.self="cancelReset"
+    >
+      <div
+        class="aigen-leave-confirm-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="aigen-reset-confirm-title"
+        aria-describedby="aigen-reset-confirm-content"
+        @keydown="handleResetDialogKeydown"
+      >
+        <div id="aigen-reset-confirm-title" class="aigen-leave-confirm-title">
+          清空画布
+        </div>
+        <div
+          id="aigen-reset-confirm-content"
+          class="aigen-leave-confirm-content"
+        >
+          确定要清空当前画布吗？页面中的组件与配置将被移除，可通过撤销恢复。
+        </div>
+        <div class="aigen-leave-confirm-actions">
+          <button
+            ref="resetCancelButtonRef"
+            type="button"
+            class="aigen-leave-confirm-btn"
+            @click="cancelReset"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="aigen-leave-confirm-btn is-danger"
+            @click="confirmReset"
+          >
+            确认清空
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 <style scoped>
 /* 「关联」开关激活态高亮 */

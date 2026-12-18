@@ -123,6 +123,31 @@ describe('useLinkMode 关联模式状态机', () => {
     expect(linkMode.target.value).toBeNull();
   });
 
+  it('模态框打开时忽略 L / Esc 全局快捷键，避免穿透背景画布', () => {
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'alertdialog');
+    modal.setAttribute('aria-modal', 'true');
+    const button = document.createElement('button');
+    modal.append(button);
+    document.body.append(modal);
+
+    try {
+      const linkMode = createLinkMode();
+      button.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'l' }),
+      );
+      expect(linkMode.isActive.value).toBe(false);
+
+      linkMode.enter();
+      button.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }),
+      );
+      expect(linkMode.isActive.value).toBe(true);
+    } finally {
+      modal.remove();
+    }
+  });
+
   it('setHighlight/clearHighlights 在无 DOM 元素时不抛错', () => {
     const linkMode = createLinkMode();
 

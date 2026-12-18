@@ -1,9 +1,70 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import MagicString from 'magic-string';
 
-// eslint-disable-next-line no-var, import/no-mutable-exports
+const requireFromHere = createRequire(import.meta.url);
+let monacoEsmLocalePaths;
+
+/**
+ * 收集 monaco-editor ESM 目录下真实存在的模块路径。
+ * localize(path...) 的 path 由源文件路径生成，未对应的语言包分组永远不会被查询。
+ */
+function getMonacoEsmLocalePaths() {
+  if (monacoEsmLocalePaths !== undefined) return monacoEsmLocalePaths;
+  const paths = new Set();
+  try {
+    const nlsFile = requireFromHere.resolve('monaco-editor/esm/vs/nls.js');
+    const esmRoot = path.resolve(path.dirname(nlsFile), '..');
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(fullPath);
+        } else if (entry.name.endsWith('.js')) {
+          const rel = path
+            .relative(esmRoot, fullPath)
+            .replaceAll('\\', '/')
+            .replace(/\.js$/, '');
+          paths.add(rel);
+        }
+      }
+    };
+    walk(esmRoot);
+  } catch {
+    monacoEsmLocalePaths = null;
+    return null;
+  }
+  monacoEsmLocalePaths = paths;
+  return paths;
+}
+
+/**
+ * 裁掉不会被任何 monaco 模块引用的语言包分组，避免把整份 VS Code 语言包
+ * （约 60 万字符）塞进浏览器 chunk；缺失分组只影响从未被调用的文案。
+ */
+function filterLocaleData(localeData) {
+  const reachablePaths = getMonacoEsmLocalePaths();
+  const contents = localeData?.contents;
+  if (
+    !reachablePaths ||
+    !contents ||
+    typeof contents !== 'object' ||
+    Array.isArray(contents)
+  ) {
+    return localeData;
+  }
+  const filteredContents = {};
+  for (const [key, value] of Object.entries(contents)) {
+    if (reachablePaths.has(key)) {
+      filteredContents[key] = value;
+    }
+  }
+  return { ...localeData, contents: filteredContents };
+}
+
+// eslint-disable-next-line no-var, import/no-mutable-exports, vars-on-top
 export var Languages;
 (function (Languages) {
   Languages.bg = 'bg';
@@ -134,10 +195,12 @@ function transformLocalizeFuncCode(filepath, _CURRENT_LOCALE_DATA) {
  * @returns
  */
 function getLocalizeMapping(locale, localeData = undefined) {
-  if (localeData) return JSON.stringify(localeData);
-  // eslint-disable-next-line unicorn/prefer-module
-  const locale_data_path = path.join(__dirname, `./locale/${locale}.json`);
-  return fs.readFileSync(locale_data_path);
+  if (!localeData) {
+    // eslint-disable-next-line unicorn/prefer-module
+    const locale_data_path = path.join(__dirname, `./locale/${locale}.json`);
+    localeData = JSON.parse(fs.readFileSync(locale_data_path, 'utf8'));
+  }
+  return JSON.stringify(filterLocaleData(localeData));
 }
 /**
  * 替换代码
@@ -190,13 +253,13 @@ function _format(message, args) {
 //     return _format(message, args);
 // }
 // ------------------------invoke----------------------------------------
+    const LOCALE_DATA = ${CURRENT_LOCALE_DATA} || {};
     export function localize(path, data, defaultMessage, ...args) {
         if (typeof data === 'number') {
             return _format(lookupMessage(data, message), args);
         }
-        var key = typeof data === 'object' ? data.key : data;
-        var data = ${CURRENT_LOCALE_DATA} || {};
-        var message = (data[path] || data?.contents?.[path] || {})[key];
+        var key = typeof data === 'object' && data !== null ? data.key : data;
+        var message = (LOCALE_DATA[path] || LOCALE_DATA?.contents?.[path] || {})[key];
         if (!message) {
             message = defaultMessage;
         }

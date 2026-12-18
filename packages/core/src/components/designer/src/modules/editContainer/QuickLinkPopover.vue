@@ -1332,7 +1332,7 @@ function handleCancel() {
   background: var(--aigen-primary, #1677ff);
   color: var(--aigen-primary-foreground, #ffffff);
   border: 1px solid var(--aigen-primary, #1677ff);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
@@ -1399,7 +1399,7 @@ function handleCancel() {
   background: var(--aigen-background, #ffffff);
   color: var(--aigen-text-secondary, #334155);
   border: 1px solid var(--aigen-border, #d9d9d9);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
   font-size: 12px;
   font-weight: 400;
   line-height: 1;

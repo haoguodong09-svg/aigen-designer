@@ -6,11 +6,11 @@ import { ref } from 'vue';
 import { AigenDesigner } from '@aigen-designer/core';
 import { pluginManager } from '@aigen-designer/manager';
 
-pluginManager.panel.hideActivitybar('源码');
+pluginManager.panel.hideActivitybar('sound_code_view');
 pluginManager.panel.hideRightSidebar('样式');
 
 setTimeout(() => {
-  pluginManager.panel.showActivitybar('源码');
+  pluginManager.panel.showActivitybar('sound_code_view');
   pluginManager.panel.showRightSidebar('样式');
 }, 8000);
 

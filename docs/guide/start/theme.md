@@ -48,7 +48,7 @@ import './styles/common-vars.css';
   --aigen-text-md: 14px;
   --aigen-text-lg: 16px;
   // 圆角
-  --aigen-radius: 6px;
+  --aigen-radius: 4px;
   /* 背景与前景色 */
   --aigen-background: oklch(1 0 0);
   --aigen-foreground: oklch(0.141 0.005 285.823);

@@ -1,7 +1,197 @@
-.aigen-source-code {
+.aigen-page-schema-panel {
+  display: flex;
+  flex-direction: column;
   height: 100%;
+  min-height: 0;
+  background: var(--aigen-designer-background);
+}
+
+.aigen-page-schema-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--aigen-border);
+}
+
+.aigen-page-schema-follow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--aigen-text-secondary);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+
+  input {
+    margin: 0;
+    cursor: pointer;
+  }
+}
+
+.aigen-page-schema-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.aigen-page-schema-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--aigen-destructive, #f56c6c);
+  flex-shrink: 0;
+}
+
+.aigen-page-schema-more {
+  position: relative;
+  display: inline-flex;
+}
+
+.aigen-page-schema-more-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.aigen-page-schema-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  transform: rotate(90deg);
+  transition: transform 0.15s ease;
+
+  &.is-open {
+    transform: rotate(-90deg);
+  }
+}
+
+.aigen-page-schema-more-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 96px;
+  padding: 4px;
+  background: var(--aigen-designer-background, #fff);
+  border: 1px solid var(--aigen-border);
+  border-radius: var(--aigen-radius, 4px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+
+  // 覆盖按钮与菜单之间的间隙，避免鼠标移入菜单途中触发 pointerleave
+  &::before {
+    position: absolute;
+    top: -4px;
+    right: 0;
+    left: 0;
+    height: 4px;
+    content: '';
+  }
+}
+
+.aigen-page-schema-more-item {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--aigen-text-main);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 3px;
+
+  &:hover:not(:disabled) {
+    color: var(--aigen-primary);
+    background: var(--aigen-muted);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+}
+
+.aigen-page-schema-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--aigen-text-main);
+  background: transparent;
+  border: 1px solid var(--aigen-border);
+  // 紧凑尺寸与预览/保存的 ant-btn-sm 圆角保持一致，统一使用全局圆角令牌
+  border-radius: var(--aigen-radius, 4px);
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:hover:not(:disabled) {
+    border-color: var(--aigen-primary);
+    color: var(--aigen-primary);
+  }
+
+  &.is-primary {
+    color: var(--aigen-primary-foreground, #fff);
+    background: var(--aigen-primary, #1677ff);
+    border-color: var(--aigen-primary, #1677ff);
+
+    &:hover:not(:disabled) {
+      opacity: 0.88;
+      color: var(--aigen-primary-foreground, #fff);
+    }
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.aigen-page-schema-conflict {
+  flex-shrink: 0;
+  padding: 5px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #d46b08;
+  background: #fff7e6;
+  border-bottom: 1px solid #ffd591;
+}
+
+.aigen-source-code-content {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .aigen-editor {
   height: 100%;
+}
+
+.aigen-page-schema-error {
+  flex-shrink: 0;
+  max-height: 84px;
+  overflow: auto;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--aigen-destructive, #f56c6c);
+  background: rgba(245, 108, 108, 0.08);
+  border-top: 1px solid rgba(245, 108, 108, 0.28);
+  word-break: break-word;
+}
+
+.aigen-schema-current-line {
+  background: rgba(22, 119, 255, 0.12);
 }

@@ -64,3 +64,67 @@
     border: 0;
   }
 }
+
+.aigen-leave-confirm-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.aigen-leave-confirm-dialog {
+  width: 320px;
+  padding: 16px 18px 14px;
+  background: #fff;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.2);
+  color: #1f2937;
+}
+
+.aigen-leave-confirm-title {
+  margin-bottom: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.aigen-leave-confirm-content {
+  margin-bottom: 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #6b7280;
+}
+
+.aigen-leave-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.aigen-leave-confirm-btn {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  color: #374151;
+  background: #fff;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+  cursor: pointer;
+
+  &:hover {
+    border-color: #9ca3af;
+  }
+
+  &.is-danger {
+    color: #fff;
+    background: #f56c6c;
+    border-color: #f56c6c;
+
+    &:hover {
+      opacity: 0.88;
+      border-color: #f56c6c;
+    }
+  }
+}

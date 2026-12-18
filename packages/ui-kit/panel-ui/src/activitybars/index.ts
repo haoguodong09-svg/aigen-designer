@@ -20,7 +20,7 @@ export function setupActivitybar(pluginManager: PluginManager): void {
     icon: 'icon--aigen--sdk-outline-rounded',
     id: 'sound_code_view',
     sort: 200,
-    title: '源码',
+    title: '页面 Schema',
   });
 
   pluginManager.panel.registerActivitybar({

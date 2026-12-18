@@ -342,7 +342,7 @@ onBeforeUnmount(() => {
   overscroll-behavior: contain;
   padding: 4px;
   border: 1px solid var(--aigen-border, #e5e7eb);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
   background: var(--aigen-designer-background, #ffffff);
   box-shadow:
     0 4px 16px oklch(0 0 0 / 8%),

@@ -31,6 +31,7 @@ import {
   getMatchedById,
   loadAsyncComponent,
   migrateComponentProps,
+  normalizeImportedPageSchema,
 } from '@aigen-designer/utils';
 
 import { useDesigner } from '../hooks/useDesigner';
@@ -128,6 +129,7 @@ provide(DESIGNER_CONTEXT_KEY, {
   handleDuplicate,
   handleImported,
   handleToggleDeviceMode,
+  importSchema,
   pageSchema,
   preview: handlePreview,
   props,
@@ -382,6 +384,28 @@ function handleImported(data: PageSchema) {
 }
 
 /**
+ * 统一页面 Schema 应用入口：文件导入与页面 Schema 保存共用同一条链路
+ */
+function importSchema(
+  schema: PageSchema,
+  options: {
+    historyLabel?: string;
+    immediateHistory?: boolean;
+  } = {},
+) {
+  const normalized = normalizeImportedPageSchema(schema);
+  pageManager.setPageSchema(normalized);
+  // handleImported 内部会关闭弹窗并触发 imported 事件
+  handleImported(normalized);
+  setSelectedNode(pageSchema.schemas[0]);
+  state.hoverNode = null;
+  revoke.push(
+    options.historyLabel ?? '导入数据',
+    options.immediateHistory ?? false,
+  );
+}
+
+/**
  * 4x CPU 友好热同步：仅在独立预览标签页存活期间监听 O(1) 浅层 revoke 信号，
  * 通过 240ms 防抖 + 空闲宏任务合并序列化与 BroadcastChannel 推送，零阻塞拖拽与输入帧。
  */
@@ -559,6 +583,7 @@ defineExpose({
   exportHistory: revoke.exportHistory,
   getData,
   importHistory: revoke.importHistory,
+  importSchema,
   preview: handlePreview,
   reset,
   revoke,

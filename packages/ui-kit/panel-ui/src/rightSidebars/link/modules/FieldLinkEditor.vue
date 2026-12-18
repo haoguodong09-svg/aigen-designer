@@ -800,7 +800,7 @@ function getConditionHint(rule: ReactiveRule): string {
   padding: 8px 10px;
   background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
   transition: border-color 0.2s;
 }
 
@@ -901,7 +901,7 @@ function getConditionHint(rule: ReactiveRule): string {
   text-align: center;
   background: var(--aigen-secondary, #f8f9fa);
   border: 1px dashed var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
 }
 
 /* 快捷模板 */
@@ -931,7 +931,7 @@ function getConditionHint(rule: ReactiveRule): string {
   cursor: pointer;
   background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
   transition: all 0.2s ease-out-quart;
 }
 
@@ -958,7 +958,7 @@ function getConditionHint(rule: ReactiveRule): string {
   padding: 12px;
   background: var(--aigen-secondary, #f5f6f8);
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
 }
 
 .aigen-rule-form__title {
@@ -1048,7 +1048,7 @@ function getConditionHint(rule: ReactiveRule): string {
   outline: none;
   background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
 }
 
 .aigen-rule-input:focus {
@@ -1105,7 +1105,7 @@ function getConditionHint(rule: ReactiveRule): string {
   cursor: pointer;
   background: var(--aigen-secondary, #f8f9fa);
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
   transition: all 0.2s;
 }
 

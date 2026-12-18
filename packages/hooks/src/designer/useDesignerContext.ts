@@ -5,12 +5,20 @@ import type { InjectionKey } from 'vue';
 
 import { inject } from 'vue';
 
+export interface ImportSchemaOptions {
+  /** 历史记录操作名称 */
+  historyLabel?: string;
+  /** 是否跳过防抖立即写入历史记录（显式保存场景使用） */
+  immediateHistory?: boolean;
+}
+
 export interface DesignerContext {
   clearHoverNode: () => void;
   handleDelete: () => void;
   handleDuplicate: () => void;
   handleImported: (data: PageSchema) => void;
   handleToggleDeviceMode: (mode: string) => void;
+  importSchema: (schema: PageSchema, options?: ImportSchemaOptions) => void;
   pageSchema: PageSchema;
   preview: () => void;
   props: DesignerProps;

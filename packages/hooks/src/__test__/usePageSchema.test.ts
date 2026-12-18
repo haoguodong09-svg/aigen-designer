@@ -1,6 +1,6 @@
 import { nextTick, watch, watchEffect } from 'vue';
 
-import { deepToRaw } from '@aigen-designer/utils';
+import { deepCompareAndModify, deepToRaw } from '@aigen-designer/utils';
 import { describe, expect, it } from 'vitest';
 
 import { usePageSchema } from '../plugin/usePageSchema';
@@ -96,6 +96,72 @@ describe('usePageSchema', () => {
     expect(pageSchema.canvas?.mode).toBe('mobile');
   });
 
+  it('watchEffect 中赋值 canvas 不应订阅内部存储，后续字段更新不会重跑并重置画布', async () => {
+    const { pageSchema } = usePageSchema();
+    let runs = 0;
+
+    watchEffect(() => {
+      runs++;
+      pageSchema.canvas = { mode: 'desktop' };
+    });
+    await nextTick();
+    expect(runs).toBe(1);
+
+    pageSchema.canvas = { mode: 'tablet', width: '780px' };
+    await nextTick();
+    expect(pageSchema.canvas?.mode).toBe('tablet');
+    expect(runs).toBe(1);
+
+    pageSchema.script = 'const x = 1';
+    await nextTick();
+    expect(pageSchema.script).toBe('const x = 1');
+    expect(pageSchema.canvas?.mode).toBe('tablet');
+    expect(runs).toBe(1);
+  });
+
+  it('deepCompareAndModify 删除并恢复顶层字段后，访问器与订阅仍然有效', async () => {
+    const { pageSchema, setPageSchema } = usePageSchema();
+    setPageSchema({
+      css: '.a { color: red; }',
+      reactiveRules: [],
+      schemas: [{ id: '1', type: 'input', props: {} }],
+      vars: { a: 1 },
+    });
+    const cssValues: Array<string | undefined> = [];
+    watch(
+      () => pageSchema.css,
+      (css) => cssValues.push(css),
+    );
+    await nextTick();
+
+    deepCompareAndModify(pageSchema, {
+      schemas: [{ id: '1', type: 'input', props: {} }],
+    });
+    await nextTick();
+    expect(pageSchema.css).toBeUndefined();
+    expect(pageSchema.reactiveRules).toBeUndefined();
+    expect(pageSchema.vars).toBeUndefined();
+
+    deepCompareAndModify(pageSchema, {
+      css: '.b { color: blue; }',
+      reactiveRules: [],
+      schemas: [{ id: '1', type: 'input', props: {} }],
+      vars: { a: 2 },
+    });
+    await nextTick();
+    expect(pageSchema.css).toBe('.b { color: blue; }');
+    expect(pageSchema.vars).toEqual({ a: 2 });
+
+    pageSchema.css = '.c { color: green; }';
+    await nextTick();
+    expect(pageSchema.css).toBe('.c { color: green; }');
+    expect(cssValues).toEqual([
+      undefined,
+      '.b { color: blue; }',
+      '.c { color: green; }',
+    ]);
+  });
+
   it('deepToRaw 能剥离 pageSchema 的响应式代理（撤销快照依赖此行为）', () => {
     const { pageSchema, setPageSchema } = usePageSchema();
     setPageSchema({
@@ -109,7 +175,30 @@ describe('usePageSchema', () => {
     expect(raw.script).toBe('s');
   });
 
-  it('JSON.stringify 可序列化 pageSchema（previewJson 依赖此行为）', () => {
+  it('pageSchema.css 赋值与 setPageSchema 同步均可读取和触发监听', async () => {
+    const { pageSchema, setPageSchema } = usePageSchema();
+    const cssValues: Array<string | undefined> = [];
+
+    watch(
+      () => pageSchema.css,
+      (css) => cssValues.push(css),
+    );
+    await nextTick();
+
+    pageSchema.css = '.a { color: red; }';
+    await nextTick();
+    expect(pageSchema.css).toBe('.a { color: red; }');
+
+    setPageSchema({
+      css: '.b { color: blue; }',
+      schemas: [{ id: '1', type: 'input', props: {} }],
+    });
+    await nextTick();
+    expect(pageSchema.css).toBe('.b { color: blue; }');
+    expect(cssValues).toEqual(['.a { color: red; }', '.b { color: blue; }']);
+  });
+
+  it('JSON.stringify 可序列化 pageSchema（页面 Schema 面板/导出依赖此行为）', () => {
     const { pageSchema } = usePageSchema();
     pageSchema.canvas = { width: '100px' };
 

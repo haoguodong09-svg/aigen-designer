@@ -117,7 +117,7 @@ const busGroups = computed<EventBusGroup[]>(() => {
   color: var(--aigen-text-helper);
   background: var(--aigen-secondary, #f5f6f8);
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
 }
 
 .aigen-link-eventbus__group {
@@ -128,7 +128,7 @@ const busGroups = computed<EventBusGroup[]>(() => {
   padding: 8px 10px;
   background: var(--aigen-background, #fff);
   border: 1px solid var(--aigen-border);
-  border-radius: var(--aigen-radius, 6px);
+  border-radius: var(--aigen-radius, 4px);
 }
 
 .aigen-link-eventbus__group-name {
