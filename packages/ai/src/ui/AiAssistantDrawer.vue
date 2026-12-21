@@ -1,5 +1,7 @@
 <script lang="ts" setup>
-import type { AiMode } from '@aigen-designer/types';
+import type { AiContextAttachment, AiMode } from '@aigen-designer/types';
+
+import type { ProviderModelGroup } from './composer/composerSources';
 
 import {
   computed,
@@ -13,6 +15,7 @@ import {
 import { useDesignerContext, usePageManager } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 
+import { resolveThinkingProfile } from '../providers/thinkingProfile';
 import { createAiRuntime } from '../runtime';
 import { computePageOverview } from '../tools/builtinTools';
 import AiMessageList from './AiMessageList.vue';
@@ -22,8 +25,8 @@ import AiSettingsModal from './AiSettingsModal.vue';
 import AiToolsDrawer from './AiToolsDrawer.vue';
 import AiTraceDrawer from './AiTraceDrawer.vue';
 import AiIcon from './components/AiIcon.vue';
-import AiSelect from './components/AiSelect.vue';
 import AiSubViewHeader from './components/AiSubViewHeader.vue';
+import AiChatComposer from './composer/AiChatComposer.vue';
 
 defineOptions({ name: 'AigenAiAssistantDrawer' });
 
@@ -45,12 +48,12 @@ const runtime = createAiRuntime(pluginManager, {
   undo: () => designer.revoke.undo(),
 });
 
-const inputText = ref('');
 const subView = ref<'history' | 'none' | 'settings' | 'tools' | 'trace'>(
   'none',
 );
 const scrollEl = ref<HTMLElement | null>(null);
-const textareaEl = ref<HTMLTextAreaElement | null>(null);
+const composerRef = ref<InstanceType<typeof AiChatComposer> | null>(null);
+const composerMenuOpen = ref(false);
 const drawerWidth = ref(408);
 const isResizing = ref(false);
 const showScrollBottom = ref(false);
@@ -63,6 +66,7 @@ const isBusy = computed(() =>
     'planning',
     'streaming',
     'verifying',
+    'wrapping_up',
   ].includes(runtime.harnessStatus.value),
 );
 
@@ -77,6 +81,9 @@ const statusLabel = computed(() => {
     case 'failed': {
       return '异常';
     }
+    case 'paused': {
+      return '已暂停';
+    }
     case 'planning': {
       return '规划中';
     }
@@ -85,6 +92,9 @@ const statusLabel = computed(() => {
     }
     case 'verifying': {
       return '校验中';
+    }
+    case 'wrapping_up': {
+      return '收束汇总中';
     }
     default: {
       return '就绪';
@@ -112,26 +122,60 @@ const availableModels = computed(() => {
   return list;
 });
 
-const modeOptions = [
-  {
-    description: '可读写画布、变量、联动与页面方法',
-    label: 'Agent 构建',
-    value: 'agent',
-  },
-  {
-    description: '仅读取分析页面，拦截写入与删除',
-    label: '只读问答',
-    value: 'ask',
-  },
-  {
-    description: '生成完整 Schema Patch 预览确认',
-    label: '页面生成',
-    value: 'schema-patch',
-  },
-];
+const activeThinkingMode = computed(() => {
+  const provider = runtime.activeProvider.value;
+  const modelId = runtime.settings.value.activeModel || provider?.model || '';
+  if (!provider || !modelId) return 'unsupported' as const;
+  const modelMeta = provider.fetchedModels.find((m) => m.id === modelId);
+  return resolveThinkingProfile(provider, modelId, modelMeta?.capabilities)
+    .mode;
+});
 
-const modelOptions = computed(() =>
-  availableModels.value.map((m) => ({ label: m, value: m })),
+const configuredProviderGroups = computed<ProviderModelGroup[]>(() => {
+  const groups: ProviderModelGroup[] = [];
+  for (const provider of runtime.settings.value.providers) {
+    const isProxy = Boolean(provider.useProxy && provider.proxyUrl);
+    const hasKey = runtime.vault.hasSecret(
+      provider.apiKeyVaultId ?? `provider:${provider.id}`,
+    );
+    const isLocal =
+      provider.protocol === 'ollama-native' ||
+      provider.baseUrl.includes('localhost');
+    const isConfigured =
+      hasKey || (provider.enabled && isProxy) || (provider.enabled && isLocal);
+    if (
+      !isConfigured &&
+      provider.id !== runtime.settings.value.activeProviderId
+    ) {
+      continue;
+    }
+    const models = provider.fetchedModels.map((m) => m.id);
+    if (provider.model && !models.includes(provider.model)) {
+      models.unshift(provider.model);
+    }
+    if (models.length === 0) continue;
+    groups.push({
+      badge: hasKey
+        ? isProxy
+          ? '代理·独立Key'
+          : '已加密'
+        : isProxy
+          ? '代理'
+          : isLocal
+            ? '本地'
+            : '未配密钥',
+      models,
+      providerId: provider.id,
+      providerName: provider.name,
+    });
+  }
+  return groups;
+});
+
+const enabledTools = computed(() =>
+  runtime.toolRegistry
+    .list()
+    .filter((t) => !runtime.disabledTools.value.includes(t.name)),
 );
 
 const starterActions = [
@@ -155,33 +199,19 @@ const starterActions = [
   },
 ];
 
-function adjustTextareaHeight() {
-  const el = textareaEl.value;
-  if (!el) return;
-  el.style.height = 'auto';
-  el.style.height = `${Math.min(el.scrollHeight, 148)}px`;
-}
-
-async function handleSend(text?: string) {
-  const payload = (text ?? inputText.value).trim();
+async function handleSend(text?: string, attachments?: AiContextAttachment[]) {
+  const payload = (text ?? '').trim();
   if (!payload || isBusy.value) return;
-  inputText.value = '';
   userScrolledUp = false;
-  nextTick(() => adjustTextareaHeight());
-  await runtime.sendMessage(payload);
-}
-
-function handleKeydown(event: KeyboardEvent) {
-  // 中文输入法组合期间回车绝不误发
-  if (event.isComposing) return;
-  if (event.key === 'Enter' && !event.shiftKey) {
-    event.preventDefault();
-    void handleSend();
-  }
+  await runtime.sendMessage(payload, attachments);
 }
 
 function handleGlobalKeydown(event: KeyboardEvent) {
   if (!runtime.isOpen.value || event.key !== 'Escape') return;
+  if (composerRef.value?.hasActiveMenu) {
+    composerRef.value.closeMenu();
+    return;
+  }
   if (runtime.nodeCopilotTargetId.value) {
     runtime.closeNodeCopilot();
     return;
@@ -202,6 +232,24 @@ function handleModeChange(mode: AiMode) {
 function handleModelQuickSelect(modelId: string) {
   if (!modelId) return;
   runtime.updateSettings({ activeModel: modelId });
+}
+
+function handleProviderModelSelect(providerId: string, modelId: string) {
+  if (!providerId || !modelId) return;
+  const target = runtime.settings.value.providers.find(
+    (p) => p.id === providerId,
+  );
+  if (target && target.model !== modelId) {
+    runtime.upsertProvider({ ...target, model: modelId });
+  }
+  runtime.updateSettings({
+    activeModel: modelId,
+    activeProviderId: providerId,
+  });
+}
+
+function handleThinkingChange(enabled: boolean) {
+  runtime.setThinkingEnabled(enabled);
 }
 
 function handleScroll() {
@@ -362,7 +410,7 @@ onBeforeUnmount(() => {
       </header>
 
       <!-- 任务规划进度条 -->
-      <AiPlanBar :steps="runtime.planSteps.value" />
+      <AiPlanBar :is-busy="isBusy" :steps="runtime.planSteps.value" />
 
       <!-- 对话流主体 -->
       <div ref="scrollEl" class="ai-dock__body" @scroll="handleScroll">
@@ -418,9 +466,12 @@ onBeforeUnmount(() => {
           v-else
           :is-busy="isBusy"
           :messages="runtime.activeConversation.value.messages"
+          :paused-run="runtime.pausedRun.value"
           :pending-approval="runtime.pendingApproval.value"
+          @dismiss-paused="runtime.dismissPausedRun()"
           @resolve-approval="runtime.resolveApproval"
           @restore-checkpoint="runtime.restoreCheckpoint"
+          @resume-run="runtime.resumeRun()"
           @preview-patch="runtime.previewPatchProposal"
           @apply-patch="runtime.applyPatchProposal"
           @reject-patch="runtime.rejectPatchProposal"
@@ -439,103 +490,49 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 回到底部悬浮按钮 -->
-      <button
-        v-if="showScrollBottom"
-        type="button"
-        class="ai-scroll-btn"
-        title="回到底部"
-        aria-label="回到底部"
-        @click="scrollToBottom(true)"
-      >
-        <AiIcon name="arrow-down" :size="14" />
-      </button>
-
-      <!-- 底部融合输入舱（第一性操作动线：输入 -> 模式/模型/安全 -> 发送） -->
+      <!-- 底部悬浮胶囊输入舱（回到底部按钮锚定于 footer 顶部，避免遮挡） -->
       <footer class="ai-dock__footer">
-        <div class="ai-composer">
-          <textarea
-            ref="textareaEl"
-            v-model="inputText"
-            rows="2"
-            class="ai-composer__input ai-no-ring"
-            :placeholder="
-              runtime.settings.value.mode === 'schema-patch'
-                ? '描述要生成的完整页面结构…'
-                : runtime.settings.value.mode === 'ask'
-                  ? '提问当前页面或组件配置（只读）…'
-                  : '描述你想创建或修改的组件、变量或联动…'
-            "
-            @input="adjustTextareaHeight"
-            @keydown="handleKeydown"
-          ></textarea>
+        <button
+          v-if="showScrollBottom && !composerMenuOpen"
+          type="button"
+          class="ai-scroll-btn"
+          title="回到底部"
+          aria-label="回到底部"
+          @click="scrollToBottom(true)"
+        >
+          <AiIcon name="arrow-down" :size="14" />
+        </button>
 
-          <div class="ai-composer__bar">
-            <div class="ai-composer__controls">
-              <AiSelect
-                size="sm"
-                :model-value="runtime.settings.value.mode"
-                :options="modeOptions"
-                aria-label="选择运行模式"
-                @change="handleModeChange($event as AiMode)"
-              />
-
-              <AiSelect
-                size="sm"
-                max-width="150px"
-                :model-value="runtime.settings.value.activeModel"
-                :options="modelOptions"
-                placeholder="未选模型"
-                :disabled="modelOptions.length === 0"
-                aria-label="选择模型"
-                @change="handleModelQuickSelect"
-              />
-
-              <button
-                type="button"
-                class="ai-vault-pill"
-                :class="{ 'is-locked': runtime.vault.isLocked() }"
-                :title="
-                  runtime.vault.isLocked()
-                    ? '密钥保险库已锁定，点击前往解锁'
-                    : 'API Key 已通过 AES-GCM-256 加密保护'
-                "
-                aria-label="查看密钥安全状态"
-                @click="subView = 'settings'"
-              >
-                <AiIcon
-                  :name="runtime.vault.isLocked() ? 'lock' : 'shield-check'"
-                  :size="13"
-                />
-              </button>
-            </div>
-
-            <button
-              v-if="isBusy"
-              type="button"
-              class="ai-send-btn is-stop"
-              title="停止生成"
-              aria-label="停止生成"
-              @click="runtime.stopRun()"
-            >
-              <AiIcon name="square" :size="11" />
-            </button>
-            <button
-              v-else
-              type="button"
-              class="ai-send-btn"
-              :disabled="!inputText.trim()"
-              title="发送 (Enter)"
-              aria-label="发送消息"
-              @click="handleSend()"
-            >
-              <AiIcon name="arrow-up" :size="14" />
-            </button>
-          </div>
-        </div>
-        <div class="ai-composer__hint">
-          Enter 发送 · Shift + Enter 换行 · Esc 收起
-        </div>
+        <AiChatComposer
+          ref="composerRef"
+          v-model:menu-open="composerMenuOpen"
+          :active-model="runtime.settings.value.activeModel"
+          :active-provider-id="runtime.settings.value.activeProviderId"
+          :available-models="availableModels"
+          :is-busy="isBusy"
+          :knowledge-base="runtime.knowledgeBase"
+          :mode="runtime.settings.value.mode"
+          :page-schema="designer.pageSchema"
+          :provider-groups="configuredProviderGroups"
+          :selected-node="designer.state.selectedNode"
+          :thinking-enabled="Boolean(runtime.settings.value.thinkingEnabled)"
+          :thinking-mode="activeThinkingMode"
+          :tools="enabledTools"
+          :vault-locked="runtime.vault.isLocked()"
+          @create-conversation="
+            runtime.createConversation();
+            subView = 'none';
+          "
+          @open-subview="subView = $event"
+          @preview-page="designer.preview()"
+          @send="handleSend"
+          @stop="runtime.stopRun()"
+          @undo-canvas="designer.revoke.undo()"
+          @update-mode="handleModeChange"
+          @update-model="handleModelQuickSelect"
+          @update-provider-model="handleProviderModelSelect"
+          @update-thinking="handleThinkingChange"
+        />
       </footer>
 
       <!-- 历史会话二级视图 -->
@@ -723,11 +720,13 @@ onBeforeUnmount(() => {
 .ai-status-chip.is-streaming .ai-status-dot,
 .ai-status-chip.is-executing_tools .ai-status-dot,
 .ai-status-chip.is-planning .ai-status-dot,
-.ai-status-chip.is-verifying .ai-status-dot {
+.ai-status-chip.is-verifying .ai-status-dot,
+.ai-status-chip.is-wrapping_up .ai-status-dot {
   background: var(--ai-primary);
 }
 
-.ai-status-chip.is-awaiting_approval .ai-status-dot {
+.ai-status-chip.is-awaiting_approval .ai-status-dot,
+.ai-status-chip.is-paused .ai-status-dot {
   background: var(--ai-warning);
 }
 
@@ -786,7 +785,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 14px 14px 18px;
+  padding: 16px 18px 20px;
 }
 
 .ai-empty {
@@ -933,136 +932,29 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+.ai-dock__footer {
+  position: relative;
+  padding: 6px 12px 10px;
+  flex-shrink: 0;
+  background: var(--ai-surface);
+}
+
 .ai-scroll-btn {
   position: absolute;
   right: 18px;
-  bottom: 122px;
-  width: 28px;
-  height: 28px;
+  bottom: calc(100% + 10px);
+  width: 30px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
   border: 1px solid var(--ai-border);
-  background: var(--ai-surface);
+  background: var(--ai-surface-popover);
   color: var(--ai-text-secondary);
   box-shadow: var(--ai-shadow-popover);
   cursor: pointer;
   z-index: 10;
-}
-
-.ai-dock__footer {
-  padding: 8px 12px 10px;
-  flex-shrink: 0;
-  background: var(--ai-surface);
-}
-
-.ai-composer {
-  border: 1px solid var(--ai-border-strong);
-  border-radius: var(--ai-radius-lg);
-  background: var(--ai-surface);
-  box-shadow: var(--ai-shadow-composer);
-  transition:
-    border-color 0.16s var(--ai-ease),
-    box-shadow 0.16s var(--ai-ease);
-}
-
-.ai-composer:focus-within {
-  border-color: var(--ai-primary);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ai-primary) 15%, transparent);
-}
-
-.ai-composer__input {
-  display: block;
-  width: 100%;
-  min-height: 52px;
-  max-height: 148px;
-  padding: 10px 12px 6px;
-  resize: none;
-  border: 0;
-  background: transparent;
-  color: var(--ai-text);
-  font-family: var(--ai-font-sans);
-  font-size: 13px;
-  line-height: 1.5;
-  box-sizing: border-box;
-  outline: none !important;
-  box-shadow: none !important;
-}
-
-.ai-composer__input::placeholder {
-  color: var(--ai-text-muted);
-}
-
-.ai-composer__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 4px 8px 7px;
-}
-
-.ai-composer__controls {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  flex: 1;
-}
-
-.ai-vault-pill {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--ai-radius-xs);
-  background: transparent;
-  color: var(--ai-success);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.ai-vault-pill.is-locked {
-  color: var(--ai-warning);
-}
-
-.ai-vault-pill:hover {
-  background: var(--ai-surface-hover);
-}
-
-.ai-send-btn {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--ai-radius-sm);
-  background: var(--ai-primary);
-  color: var(--ai-primary-fg);
-  cursor: pointer;
-  transition: opacity 0.14s var(--ai-ease);
-}
-
-.ai-send-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.ai-send-btn.is-stop {
-  background: var(--ai-danger);
-}
-
-.ai-composer__hint {
-  margin-top: 5px;
-  text-align: center;
-  font-size: 10.5px;
-  color: var(--ai-text-muted);
 }
 
 .ai-subview {

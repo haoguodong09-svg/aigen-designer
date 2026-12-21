@@ -4,6 +4,17 @@
   --ai-surface-chrome: var(--aigen-sidebar, #f8fafc);
   --ai-surface-subtle: var(--aigen-muted, #f1f5f9);
   --ai-surface-popover: #ffffff;
+  --ai-surface-composer: #ffffff;
+  --ai-bubble-user-bg: #eff3f8;
+  --ai-inline-code-bg: #f1f3f6;
+  --ai-code-bg: #f8f9fb;
+  --ai-code-head-bg: #f1f3f6;
+  --ai-table-border: color-mix(
+    in oklch,
+    var(--aigen-foreground) 9%,
+    transparent
+  );
+  --ai-rail-line: color-mix(in oklch, var(--aigen-foreground) 12%, transparent);
   --ai-surface-hover: color-mix(
     in oklch,
     var(--aigen-foreground) 5%,
@@ -34,11 +45,28 @@
   --ai-radius-sm: 6px;
   --ai-radius-md: 8px;
   --ai-radius-lg: 10px;
+  --ai-radius-composer: 22px;
+  --ai-radius-menu: 16px;
+  --ai-chip-bg: color-mix(in oklch, var(--aigen-foreground) 5%, transparent);
+  --ai-chip-border: color-mix(
+    in oklch,
+    var(--aigen-foreground) 10%,
+    transparent
+  );
   --ai-shadow-dock:
     -6px 0 24px -4px rgb(15 23 42 / 0.08), -1px 0 0 0 var(--ai-border);
   --ai-shadow-composer: 0 1px 2px rgb(15 23 42 / 0.04);
+  --ai-shadow-composer-float:
+    0 2px 12px -2px rgb(15 23 42 / 0.06),
+    0 0 0 1px color-mix(in oklch, var(--aigen-foreground) 10%, transparent);
+  --ai-shadow-composer-focus:
+    0 6px 22px -4px rgb(15 23 42 / 0.11),
+    0 0 0 1px color-mix(in oklch, var(--aigen-foreground) 20%, transparent);
   --ai-shadow-popover:
     0 8px 24px -4px rgb(15 23 42 / 0.12), 0 0 0 1px var(--ai-border);
+  --ai-shadow-menu:
+    0 12px 32px -6px rgb(15 23 42 / 0.14), 0 2px 6px -1px rgb(15 23 42 / 0.05),
+    0 0 0 1px color-mix(in oklch, var(--aigen-foreground) 9%, transparent);
   --ai-font-sans:
     'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
@@ -48,19 +76,54 @@
   color-scheme: light;
   font-family: var(--ai-font-sans);
   color: var(--ai-text);
+  user-select: text;
   -webkit-font-smoothing: antialiased;
+}
+
+.aigen-ai-scope button {
+  user-select: none;
 }
 
 .dark .aigen-ai-scope,
 .aigen-ai-scope.dark {
   color-scheme: dark;
   --ai-surface-popover: #212121;
+  --ai-surface-composer: oklch(0.24 0 0);
+  --ai-bubble-user-bg: #2f2f2f;
+  --ai-inline-code-bg: color-mix(
+    in oklch,
+    var(--aigen-foreground) 10%,
+    transparent
+  );
+  --ai-code-bg: #18181b;
+  --ai-code-head-bg: #232327;
+  --ai-table-border: color-mix(
+    in oklch,
+    var(--aigen-foreground) 12%,
+    transparent
+  );
+  --ai-rail-line: color-mix(in oklch, var(--aigen-foreground) 15%, transparent);
+  --ai-chip-bg: color-mix(in oklch, var(--aigen-foreground) 9%, transparent);
+  --ai-chip-border: color-mix(
+    in oklch,
+    var(--aigen-foreground) 14%,
+    transparent
+  );
   --ai-success: oklch(0.72 0.16 148);
   --ai-shadow-dock:
     -8px 0 28px -4px rgb(0 0 0 / 0.42), -1px 0 0 0 var(--ai-border);
   --ai-shadow-composer: 0 1px 3px rgb(0 0 0 / 0.28);
+  --ai-shadow-composer-float:
+    0 4px 16px -2px rgb(0 0 0 / 0.34),
+    0 0 0 1px color-mix(in oklch, var(--aigen-foreground) 12%, transparent);
+  --ai-shadow-composer-focus:
+    0 8px 24px -4px rgb(0 0 0 / 0.48),
+    0 0 0 1px color-mix(in oklch, var(--aigen-foreground) 22%, transparent);
   --ai-shadow-popover:
     0 12px 28px -4px rgb(0 0 0 / 0.56), 0 0 0 1px var(--ai-border);
+  --ai-shadow-menu:
+    0 14px 36px -6px rgb(0 0 0 / 0.62),
+    0 0 0 1px color-mix(in oklch, var(--aigen-foreground) 13%, transparent);
 }
 
 /* 统一键盘焦点环（内部融合输入框通过 .ai-no-ring 由外层容器统一承接） */
