@@ -75,22 +75,83 @@ export function aiDevProxyPlugin(): Plugin {
           return;
         }
 
+        const getCleanEnv = (name: string): string | undefined => {
+          const raw = getEnv(name)?.trim();
+          if (!raw) return undefined;
+          return raw.replace(/^Bearer\s+/i, '').trim() || undefined;
+        };
+
         const headers: Record<string, string> = {};
         if (req.headers['content-type']) {
           headers['Content-Type'] = String(req.headers['content-type']);
         }
+        const readHeader = (name: string): string | undefined => {
+          const val = req.headers[name];
+          const str = Array.isArray(val) ? val[0] : val;
+          return str?.trim() || undefined;
+        };
+
         if (protocol === 'anthropic-messages') {
           headers['anthropic-version'] = String(
             req.headers['anthropic-version'] ?? '2023-06-01',
           );
-          const key = getEnv('AI_ANTHROPIC_API_KEY') || getEnv('AI_API_KEY');
-          if (key) headers['x-api-key'] = key;
+          const key =
+            readHeader('x-api-key') ||
+            getCleanEnv('AI_ANTHROPIC_API_KEY') ||
+            getCleanEnv('AI_API_KEY');
+          if (!key) {
+            res.statusCode = 401;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(
+              JSON.stringify({
+                error: {
+                  message:
+                    '未检测到 API Key：请在「设置 → 模型服务」为当前服务商保存 API Key，或在 examples/.env.local 配置 AI_ANTHROPIC_API_KEY / AI_API_KEY。',
+                },
+              }),
+            );
+            return;
+          }
+          headers['x-api-key'] = key;
         } else if (protocol === 'google-gemini') {
-          const key = getEnv('AI_GEMINI_API_KEY') || getEnv('AI_API_KEY');
-          if (key) headers['x-goog-api-key'] = key;
+          const key =
+            readHeader('x-goog-api-key') ||
+            getCleanEnv('AI_GEMINI_API_KEY') ||
+            getCleanEnv('AI_API_KEY');
+          if (!key) {
+            res.statusCode = 401;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(
+              JSON.stringify({
+                error: {
+                  message:
+                    '未检测到 API Key：请在「设置 → 模型服务」为当前服务商保存 API Key，或在 examples/.env.local 配置 AI_GEMINI_API_KEY / AI_API_KEY。',
+                },
+              }),
+            );
+            return;
+          }
+          headers['x-goog-api-key'] = key;
         } else if (protocol !== 'ollama-native' && protocol !== 'mcp') {
-          const key = getEnv('AI_API_KEY');
-          if (key) headers.Authorization = `Bearer ${key}`;
+          const rawAuth = readHeader('authorization');
+          const bearerFromReq = rawAuth
+            ? rawAuth.replace(/^Bearer\s+/i, '').trim()
+            : '';
+          const key = bearerFromReq || getCleanEnv('AI_API_KEY');
+          if (!key) {
+            res.statusCode = 401;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(
+              JSON.stringify({
+                error: {
+                  message:
+                    '未检测到 API Key：请在「设置 → 模型服务」为当前服务商保存 API Key，或在 examples/.env.local 配置 AI_API_KEY。',
+                },
+              }),
+            );
+            return;
+          }
+          headers.Authorization = `Bearer ${key}`;
         }
 
         try {

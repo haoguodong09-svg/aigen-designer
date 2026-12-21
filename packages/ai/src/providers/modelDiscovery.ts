@@ -1,5 +1,7 @@
 import type { DiscoveredModel, ModelCapabilities } from '@aigen-designer/types';
 
+import { inferModelLimits } from './modelLimits';
+
 /**
  * 基于模型 ID 与返回元信息自动推断能力标签（用户后续可在 UI 覆盖）
  */
@@ -8,6 +10,7 @@ export function inferModelCapabilities(
   meta?: {
     contextWindow?: number;
     description?: string;
+    maxOutputTokens?: number;
     supportsTools?: boolean;
     supportsVision?: boolean;
   },
@@ -21,6 +24,15 @@ export function inferModelCapabilities(
     id.includes('qwq') ||
     id.includes('-r1') ||
     id.includes('r1-') ||
+    id.includes('deepseek-v3.2') ||
+    id.includes('deepseek-v4') ||
+    id.includes('glm-4.5') ||
+    id.includes('glm-4.6') ||
+    id.includes('glm-5') ||
+    id.includes('qwen3') ||
+    id.includes('kimi-k2') ||
+    id.includes('doubao-seed') ||
+    id.includes('gpt-5') ||
     /^o[134](?:-|$|\.)/.test(id) ||
     id.includes('claude-3-7') ||
     id.includes('claude-4') ||
@@ -65,24 +77,19 @@ export function inferModelCapabilities(
     id.includes('tts')
   );
 
+  const limits = inferModelLimits(modelId, {
+    contextWindow: meta?.contextWindow,
+    maxOutputTokens: meta?.maxOutputTokens,
+  });
+
   return {
-    contextWindow: meta?.contextWindow ?? inferDefaultContextWindow(id),
+    contextWindow: limits.contextWindow,
     jsonOutput,
+    maxOutputTokens: limits.maxOutputTokens,
     thinking,
     toolCalling,
     vision,
   };
-}
-
-function inferDefaultContextWindow(id: string): number {
-  if (id.includes('gemini')) return 1_000_000;
-  if (id.includes('claude')) return 200_000;
-  if (id.includes('gpt-4.1') || id.includes('gpt-5')) return 400_000;
-  if (id.includes('gpt-4o') || id.includes('deepseek')) return 128_000;
-  if (id.includes('qwen')) return 128_000;
-  if (id.includes('glm-4')) return 128_000;
-  if (id.includes('moonshot') || id.includes('kimi')) return 128_000;
-  return 64_000;
 }
 
 /**
@@ -112,6 +119,7 @@ export function normalizeDiscoveredModel(
   meta?: {
     contextWindow?: number;
     description?: string;
+    maxOutputTokens?: number;
     supportsTools?: boolean;
     supportsVision?: boolean;
   },

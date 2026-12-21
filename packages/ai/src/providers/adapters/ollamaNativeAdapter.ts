@@ -12,10 +12,21 @@ import type {
 
 import { normalizeDiscoveredModel } from '../modelDiscovery';
 import {
+  applyMaxTokensToBody,
+  fetchWithMaxTokensFallback,
+  resolveModelLimits,
+  resolveRequestMaxTokens,
+} from '../modelLimits';
+import {
   buildProviderFetchRequest,
   parseNdjsonStream,
   throwForBadResponse,
 } from '../streamParsers';
+import {
+  applyThinkingControl,
+  fetchWithThinkingFallback,
+  resolveThinkingProfile,
+} from '../thinkingProfile';
 
 function toOllamaMessages(messages: CanonicalMessage[]) {
   return messages.map((msg) => {
@@ -67,9 +78,32 @@ export const ollamaNativeAdapter: ProviderAdapter = {
       stream: true,
     };
     if (request.jsonMode) body.format = 'json';
+    const modelMeta = request.provider.fetchedModels.find(
+      (m) => m.id === request.model,
+    );
+    const modelLimits = resolveModelLimits(
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const effectiveMaxTokens = resolveRequestMaxTokens(
+      request.provider.id,
+      request.model,
+      desiredMaxTokens,
+    );
+    const thinkingProfile = resolveThinkingProfile(
+      request.provider,
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const injectedThinking =
+      request.thinkingEnabled === undefined
+        ? false
+        : applyThinkingControl(body, thinkingProfile, request.thinkingEnabled);
     if (request.temperature !== undefined) {
       body.options = { temperature: request.temperature };
     }
+    applyMaxTokensToBody(body, 'ollama_num_predict', effectiveMaxTokens);
     if (request.tools && request.tools.length > 0) {
       body.tools = request.tools.map((tool) => ({
         function: {
@@ -81,11 +115,22 @@ export const ollamaNativeAdapter: ProviderAdapter = {
       }));
     }
 
-    const res = await fetch(url, {
-      body: JSON.stringify(body),
-      headers,
-      method: 'POST',
-      signal: request.signal,
+    const res = await fetchWithMaxTokensFallback({
+      body,
+      field: 'ollama_num_predict',
+      modelId: request.model,
+      providerId: request.provider.id,
+      requestedMaxTokens: effectiveMaxTokens,
+      send: (nextBody) =>
+        fetchWithThinkingFallback({
+          body: nextBody,
+          headers,
+          injectedThinking,
+          modelId: request.model,
+          providerId: request.provider.id,
+          signal: request.signal,
+          url,
+        }),
     });
     if (!res.ok) {
       await throwForBadResponse(res);

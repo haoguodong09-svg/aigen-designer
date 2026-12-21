@@ -16,6 +16,7 @@ export interface PersistedAiSettings {
   mcpServers?: ExternalMcpServerConfig[];
   mode: AiMode;
   providers: AiProviderConfig[];
+  thinkingEnabled?: boolean;
   version: 1;
 }
 
@@ -75,6 +76,7 @@ export function createDefaultSettings(
     mcpServers: [],
     mode: 'agent',
     providers: initialProviders,
+    thinkingEnabled: false,
     version: 1,
   };
 }

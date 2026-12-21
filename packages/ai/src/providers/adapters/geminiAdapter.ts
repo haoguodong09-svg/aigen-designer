@@ -15,16 +15,28 @@ import {
   normalizeDiscoveredModel,
 } from '../modelDiscovery';
 import {
+  applyMaxTokensToBody,
+  fetchWithMaxTokensFallback,
+  resolveModelLimits,
+  resolveRequestMaxTokens,
+} from '../modelLimits';
+import {
   buildProviderFetchRequest,
   parseSseStream,
   throwForBadResponse,
 } from '../streamParsers';
+import {
+  applyThinkingControl,
+  fetchWithThinkingFallback,
+  resolveThinkingProfile,
+} from '../thinkingProfile';
 
 function buildGeminiHeaders(
   provider: AiProviderConfig,
 ): Record<string, string> {
-  if (!provider.apiKey || provider.useProxy) return {};
-  return { 'x-goog-api-key': provider.apiKey };
+  const key = provider.apiKey?.trim();
+  if (!key) return {};
+  return { 'x-goog-api-key': key };
 }
 
 function toGeminiContents(messages: CanonicalMessage[]) {
@@ -113,21 +125,40 @@ export const geminiAdapter: ProviderAdapter = {
     );
 
     const { contents, systemInstruction } = toGeminiContents(request.messages);
+    const modelMeta = request.provider.fetchedModels.find(
+      (m) => m.id === request.model,
+    );
+    const modelLimits = resolveModelLimits(
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const effectiveMaxTokens = resolveRequestMaxTokens(
+      request.provider.id,
+      request.model,
+      desiredMaxTokens,
+    );
     const generationConfig: Record<string, unknown> = {};
     if (request.temperature !== undefined) {
       generationConfig.temperature = request.temperature;
     }
-    if (request.maxTokens !== undefined) {
-      generationConfig.maxOutputTokens = request.maxTokens;
-    }
     if (request.jsonMode) {
       generationConfig.responseMimeType = 'application/json';
     }
-
     const body: Record<string, unknown> = {
       contents,
       ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
     };
+    applyMaxTokensToBody(body, 'gemini_max_output_tokens', effectiveMaxTokens);
+    const thinkingProfile = resolveThinkingProfile(
+      request.provider,
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const injectedThinking =
+      request.thinkingEnabled === undefined
+        ? false
+        : applyThinkingControl(body, thinkingProfile, request.thinkingEnabled);
     if (systemInstruction) body.systemInstruction = systemInstruction;
     if (request.tools && request.tools.length > 0) {
       body.tools = [
@@ -141,11 +172,22 @@ export const geminiAdapter: ProviderAdapter = {
       ];
     }
 
-    const res = await fetch(url, {
-      body: JSON.stringify(body),
-      headers,
-      method: 'POST',
-      signal: request.signal,
+    const res = await fetchWithMaxTokensFallback({
+      body,
+      field: 'gemini_max_output_tokens',
+      modelId: request.model,
+      providerId: request.provider.id,
+      requestedMaxTokens: effectiveMaxTokens,
+      send: (nextBody) =>
+        fetchWithThinkingFallback({
+          body: nextBody,
+          headers,
+          injectedThinking,
+          modelId: request.model,
+          providerId: request.provider.id,
+          signal: request.signal,
+          url,
+        }),
     });
     if (!res.ok) {
       await throwForBadResponse(
@@ -256,10 +298,14 @@ export const geminiAdapter: ProviderAdapter = {
             contextWindow:
               typeof item?.inputTokenLimit === 'number'
                 ? item.inputTokenLimit
-                : 1_000_000,
+                : 1_048_576,
             description:
               typeof item?.description === 'string'
                 ? item.description
+                : undefined,
+            maxOutputTokens:
+              typeof item?.outputTokenLimit === 'number'
+                ? item.outputTokenLimit
                 : undefined,
           },
         ),

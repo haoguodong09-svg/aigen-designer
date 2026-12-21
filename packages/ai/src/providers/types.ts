@@ -21,6 +21,7 @@ export interface ProviderChatRequest {
   provider: AiProviderConfig;
   signal?: AbortSignal;
   temperature?: number;
+  thinkingEnabled?: boolean;
   tools?: CanonicalToolDefinition[];
 }
 

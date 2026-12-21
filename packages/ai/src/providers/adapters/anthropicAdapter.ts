@@ -12,10 +12,22 @@ import type {
 
 import { normalizeDiscoveredModel } from '../modelDiscovery';
 import {
+  applyMaxTokensToBody,
+  fetchWithMaxTokensFallback,
+  inferModelLimits,
+  resolveModelLimits,
+  resolveRequestMaxTokens,
+} from '../modelLimits';
+import {
   buildProviderFetchRequest,
   parseSseStream,
   throwForBadResponse,
 } from '../streamParsers';
+import {
+  applyThinkingControl,
+  fetchWithThinkingFallback,
+  resolveThinkingProfile,
+} from '../thinkingProfile';
 
 const ANTHROPIC_VERSION = '2023-06-01';
 
@@ -25,8 +37,9 @@ function buildAnthropicHeaders(
   const headers: Record<string, string> = {
     'anthropic-version': ANTHROPIC_VERSION,
   };
-  if (provider.apiKey && !provider.useProxy) {
-    headers['x-api-key'] = provider.apiKey;
+  const key = provider.apiKey?.trim();
+  if (key) {
+    headers['x-api-key'] = key;
   }
   return headers;
 }
@@ -122,15 +135,48 @@ export const anthropicAdapter: ProviderAdapter = {
     );
 
     const { messages, system } = toAnthropicMessages(request.messages);
+    const modelMeta = request.provider.fetchedModels.find(
+      (m) => m.id === request.model,
+    );
+    const modelLimits = resolveModelLimits(
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const effectiveMaxTokens =
+      resolveRequestMaxTokens(
+        request.provider.id,
+        request.model,
+        desiredMaxTokens,
+      ) ?? desiredMaxTokens;
     const body: Record<string, unknown> = {
-      max_tokens: request.maxTokens ?? 4096,
+      max_tokens: effectiveMaxTokens,
       messages,
       model: request.model,
       stream: true,
     };
     if (system) body.system = system;
-    if (request.temperature !== undefined)
+    if (request.temperature !== undefined) {
       body.temperature = request.temperature;
+    }
+    const thinkingProfile = resolveThinkingProfile(
+      request.provider,
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const injectedThinking =
+      request.thinkingEnabled === undefined
+        ? false
+        : applyThinkingControl(body, thinkingProfile, request.thinkingEnabled, {
+            maxTokens: effectiveMaxTokens,
+          });
+    applyMaxTokensToBody(
+      body,
+      'max_tokens',
+      typeof body.max_tokens === 'number'
+        ? body.max_tokens
+        : effectiveMaxTokens,
+    );
     if (request.tools && request.tools.length > 0) {
       body.tools = request.tools.map((tool) => ({
         description: tool.description,
@@ -139,11 +185,25 @@ export const anthropicAdapter: ProviderAdapter = {
       }));
     }
 
-    const res = await fetch(url, {
-      body: JSON.stringify(body),
-      headers,
-      method: 'POST',
-      signal: request.signal,
+    const res = await fetchWithMaxTokensFallback({
+      body,
+      field: 'max_tokens',
+      modelId: request.model,
+      providerId: request.provider.id,
+      requestedMaxTokens:
+        typeof body.max_tokens === 'number'
+          ? body.max_tokens
+          : effectiveMaxTokens,
+      send: (nextBody) =>
+        fetchWithThinkingFallback({
+          body: nextBody,
+          headers,
+          injectedThinking,
+          modelId: request.model,
+          providerId: request.provider.id,
+          signal: request.signal,
+          url,
+        }),
     });
     if (!res.ok) {
       await throwForBadResponse(
@@ -269,18 +329,20 @@ export const anthropicAdapter: ProviderAdapter = {
     const rawList: any[] = Array.isArray(payload?.data) ? payload.data : [];
     return rawList
       .filter((item) => item?.id)
-      .map((item) =>
-        normalizeDiscoveredModel(
+      .map((item) => {
+        const limits = inferModelLimits(String(item.id));
+        return normalizeDiscoveredModel(
           {
             id: String(item.id),
             name: String(item.display_name ?? item.id),
           },
           {
-            contextWindow: 200_000,
+            contextWindow: limits.contextWindow,
+            maxOutputTokens: limits.maxOutputTokens,
             supportsTools: true,
             supportsVision: true,
           },
-        ),
-      );
+        );
+      });
   },
 };

@@ -15,10 +15,22 @@ import {
   normalizeDiscoveredModel,
 } from '../modelDiscovery';
 import {
+  applyMaxTokensToBody,
+  fetchWithMaxTokensFallback,
+  resolveModelLimits,
+  resolveRequestMaxTokens,
+} from '../modelLimits';
+import {
   buildProviderFetchRequest,
   parseSseStream,
   throwForBadResponse,
 } from '../streamParsers';
+import {
+  applyThinkingControl,
+  fetchWithThinkingFallback,
+  resolveThinkingProfile,
+} from '../thinkingProfile';
+import { createLeakedMarkupStreamFilter } from '../toolCallMarkupFilter';
 
 function toOpenAiChatMessages(messages: CanonicalMessage[]) {
   return messages
@@ -62,8 +74,23 @@ function toOpenAiChatMessages(messages: CanonicalMessage[]) {
 }
 
 function buildAuthHeaders(provider: AiProviderConfig): Record<string, string> {
-  if (!provider.apiKey || provider.useProxy) return {};
-  return { Authorization: `Bearer ${provider.apiKey}` };
+  if (!provider.apiKey) return {};
+  const token = provider.apiKey.trim().replace(/^Bearer\s+/i, '');
+  if (!token) return {};
+  return { Authorization: `Bearer ${token}` };
+}
+
+/**
+ * 按 OpenAI 兼容服务商安全映射独立「思考」开关参数（同时支持显式开启与显式关闭）
+ */
+export function applyOpenAiThinkingParam(
+  body: Record<string, unknown>,
+  provider: AiProviderConfig,
+  model: string,
+  enabled: boolean,
+): boolean {
+  const profile = resolveThinkingProfile(provider, model);
+  return applyThinkingControl(body, profile, enabled);
 }
 
 export const openaiChatAdapter: ProviderAdapter = {
@@ -89,10 +116,32 @@ export const openaiChatAdapter: ProviderAdapter = {
     };
     if (request.temperature !== undefined)
       body.temperature = request.temperature;
-    if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
+    const modelMeta = request.provider.fetchedModels.find(
+      (m) => m.id === request.model,
+    );
+    const modelLimits = resolveModelLimits(
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const effectiveMaxTokens = resolveRequestMaxTokens(
+      request.provider.id,
+      request.model,
+      desiredMaxTokens,
+    );
+    applyMaxTokensToBody(body, 'max_tokens', effectiveMaxTokens);
     if (request.jsonMode) {
       body.response_format = { type: 'json_object' };
     }
+    const thinkingProfile = resolveThinkingProfile(
+      request.provider,
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const injectedThinking =
+      request.thinkingEnabled === undefined
+        ? false
+        : applyThinkingControl(body, thinkingProfile, request.thinkingEnabled);
     if (request.tools && request.tools.length > 0) {
       body.tools = request.tools.map((tool) => ({
         function: {
@@ -104,11 +153,22 @@ export const openaiChatAdapter: ProviderAdapter = {
       }));
     }
 
-    const res = await fetch(url, {
-      body: JSON.stringify(body),
-      headers,
-      method: 'POST',
-      signal: request.signal,
+    const res = await fetchWithMaxTokensFallback({
+      body,
+      field: 'max_tokens',
+      modelId: request.model,
+      providerId: request.provider.id,
+      requestedMaxTokens: effectiveMaxTokens,
+      send: (nextBody) =>
+        fetchWithThinkingFallback({
+          body: nextBody,
+          headers,
+          injectedThinking,
+          modelId: request.model,
+          providerId: request.provider.id,
+          signal: request.signal,
+          url,
+        }),
     });
     if (!res.ok) {
       await throwForBadResponse(
@@ -124,6 +184,7 @@ export const openaiChatAdapter: ProviderAdapter = {
       number,
       { arguments: string; id: string; name: string }
     >();
+    const markupFilter = createLeakedMarkupStreamFilter();
     let finishReason: string | undefined;
 
     for await (const evt of parseSseStream(res.body)) {
@@ -169,7 +230,10 @@ export const openaiChatAdapter: ProviderAdapter = {
         yield { delta: reasoning, type: 'reasoning_delta' };
       }
       if (typeof delta.content === 'string' && delta.content) {
-        yield { delta: delta.content, type: 'text_delta' };
+        const cleanChunk = markupFilter.push(delta.content);
+        if (cleanChunk) {
+          yield { delta: cleanChunk, type: 'text_delta' };
+        }
       }
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
@@ -191,6 +255,11 @@ export const openaiChatAdapter: ProviderAdapter = {
       }
     }
 
+    const flushedMarkup = markupFilter.flush();
+    if (flushedMarkup.text) {
+      yield { delta: flushedMarkup.text, type: 'text_delta' };
+    }
+
     const sortedIndices = Array.from(toolCallAcc.keys()).sort((a, b) => a - b);
     for (const index of sortedIndices) {
       const tc = toolCallAcc.get(index);
@@ -203,6 +272,15 @@ export const openaiChatAdapter: ProviderAdapter = {
         },
         type: 'tool_call',
       };
+    }
+
+    if (
+      sortedIndices.length === 0 &&
+      flushedMarkup.leakedToolCalls.length > 0
+    ) {
+      for (const tc of flushedMarkup.leakedToolCalls) {
+        yield { toolCall: tc, type: 'tool_call' };
+      }
     }
 
     yield { finishReason, type: 'done' };
@@ -248,11 +326,22 @@ export const openaiChatAdapter: ProviderAdapter = {
                 ? item.context_length
                 : typeof item?.max_model_len === 'number'
                   ? item.max_model_len
-                  : undefined,
+                  : typeof item?.context_window === 'number'
+                    ? item.context_window
+                    : undefined,
             description:
               typeof item?.description === 'string'
                 ? item.description
                 : undefined,
+            maxOutputTokens:
+              typeof item?.max_output_tokens === 'number'
+                ? item.max_output_tokens
+                : typeof item?.max_completion_tokens === 'number'
+                  ? item.max_completion_tokens
+                  : typeof item?.top_provider?.max_completion_tokens ===
+                      'number'
+                    ? item.top_provider.max_completion_tokens
+                    : undefined,
           },
         ),
       );

@@ -11,10 +11,21 @@ import type {
 } from '../types';
 
 import {
+  applyMaxTokensToBody,
+  fetchWithMaxTokensFallback,
+  resolveModelLimits,
+  resolveRequestMaxTokens,
+} from '../modelLimits';
+import {
   buildProviderFetchRequest,
   parseSseStream,
   throwForBadResponse,
 } from '../streamParsers';
+import {
+  applyThinkingControl,
+  fetchWithThinkingFallback,
+  resolveThinkingProfile,
+} from '../thinkingProfile';
 import { openaiChatAdapter } from './openaiChatAdapter';
 
 function toResponsesPayload(messages: CanonicalMessage[]) {
@@ -73,10 +84,12 @@ export const openaiResponsesAdapter: ProviderAdapter = {
   async *streamChat(
     request: ProviderChatRequest,
   ): AsyncGenerator<ProviderStreamEvent> {
-    const authHeaders: Record<string, string> =
-      request.provider.apiKey && !request.provider.useProxy
-        ? { Authorization: `Bearer ${request.provider.apiKey}` }
-        : {};
+    const authToken = request.provider.apiKey
+      ?.trim()
+      .replace(/^Bearer\s+/i, '');
+    const authHeaders: Record<string, string> = authToken
+      ? { Authorization: `Bearer ${authToken}` }
+      : {};
     const { headers, url } = buildProviderFetchRequest(
       request.provider,
       '/responses',
@@ -95,8 +108,29 @@ export const openaiResponsesAdapter: ProviderAdapter = {
     if (instructions) body.instructions = instructions;
     if (request.temperature !== undefined)
       body.temperature = request.temperature;
-    if (request.maxTokens !== undefined)
-      body.max_output_tokens = request.maxTokens;
+    const modelMeta = request.provider.fetchedModels.find(
+      (m) => m.id === request.model,
+    );
+    const modelLimits = resolveModelLimits(
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const effectiveMaxTokens = resolveRequestMaxTokens(
+      request.provider.id,
+      request.model,
+      desiredMaxTokens,
+    );
+    applyMaxTokensToBody(body, 'max_output_tokens', effectiveMaxTokens);
+    const thinkingProfile = resolveThinkingProfile(
+      request.provider,
+      request.model,
+      modelMeta?.capabilities,
+    );
+    const injectedThinking =
+      request.thinkingEnabled === undefined
+        ? false
+        : applyThinkingControl(body, thinkingProfile, request.thinkingEnabled);
     if (request.tools && request.tools.length > 0) {
       body.tools = request.tools.map((tool) => ({
         description: tool.description,
@@ -106,11 +140,22 @@ export const openaiResponsesAdapter: ProviderAdapter = {
       }));
     }
 
-    const res = await fetch(url, {
-      body: JSON.stringify(body),
-      headers,
-      method: 'POST',
-      signal: request.signal,
+    const res = await fetchWithMaxTokensFallback({
+      body,
+      field: 'max_output_tokens',
+      modelId: request.model,
+      providerId: request.provider.id,
+      requestedMaxTokens: effectiveMaxTokens,
+      send: (nextBody) =>
+        fetchWithThinkingFallback({
+          body: nextBody,
+          headers,
+          injectedThinking,
+          modelId: request.model,
+          providerId: request.provider.id,
+          signal: request.signal,
+          url,
+        }),
     });
     if (!res.ok) {
       await throwForBadResponse(

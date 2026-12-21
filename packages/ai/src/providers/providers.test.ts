@@ -308,4 +308,177 @@ describe('provider adapters', () => {
     const r1 = inferModelCapabilities('deepseek-r1');
     expect(r1.thinking).toBe(true);
   });
+
+  it('独立思考开关按 5 大协议显式发送开启/关闭参数，并支持 400 自动回退', async () => {
+    const registry = createDefaultProviderRegistry();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    // 1. openai-chat 不支持思考的模型关闭时不携带 thinking 字段
+    fetchSpy.mockResolvedValueOnce(makeStreamResponse(['data: [DONE]\n\n']));
+    for await (const _e of registry.get('openai-chat').streamChat({
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'gpt-4o-mini',
+      provider: makeProvider({ presetId: 'openai', protocol: 'openai-chat' }),
+      thinkingEnabled: false,
+    })) {
+      // consume
+    }
+    const offUnsupported = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
+    expect(offUnsupported.thinking).toBeUndefined();
+    expect(offUnsupported.enable_thinking).toBeUndefined();
+    expect(offUnsupported.reasoning_effort).toBeUndefined();
+
+    // 2. openai-chat (SCNet DeepSeek-V4.1) 关闭时显式发送 disabled
+    fetchSpy.mockResolvedValueOnce(makeStreamResponse(['data: [DONE]\n\n']));
+    for await (const _e of registry.get('openai-chat').streamChat({
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'DeepSeek-V4.1-Flash-1214-Event',
+      provider: makeProvider({ presetId: 'scnet', protocol: 'openai-chat' }),
+      thinkingEnabled: false,
+    })) {
+      // consume
+    }
+    expect(
+      JSON.parse(String(fetchSpy.mock.calls[1][1]?.body)).thinking,
+    ).toEqual({ type: 'disabled' });
+
+    // 3. openai-chat (dashscope qwen3) 开启/关闭显式透传 enable_thinking
+    fetchSpy.mockResolvedValueOnce(makeStreamResponse(['data: [DONE]\n\n']));
+    for await (const _e of registry.get('openai-chat').streamChat({
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'qwen3-max',
+      provider: makeProvider({
+        presetId: 'dashscope',
+        protocol: 'openai-chat',
+      }),
+      thinkingEnabled: true,
+    })) {
+      // consume
+    }
+    expect(
+      JSON.parse(String(fetchSpy.mock.calls[2][1]?.body)).enable_thinking,
+    ).toBe(true);
+
+    // 4. openai-responses (gpt-5)
+    fetchSpy.mockResolvedValueOnce(makeStreamResponse(['data: [DONE]\n\n']));
+    for await (const _e of registry.get('openai-responses').streamChat({
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'gpt-5',
+      provider: makeProvider({ protocol: 'openai-responses' }),
+      thinkingEnabled: true,
+    })) {
+      // consume
+    }
+    expect(
+      JSON.parse(String(fetchSpy.mock.calls[3][1]?.body)).reasoning,
+    ).toEqual({ effort: 'medium', summary: 'auto' });
+
+    // 5. anthropic-messages（移除 temperature 且保证 max_tokens > budget_tokens）
+    fetchSpy.mockResolvedValueOnce(makeStreamResponse([]));
+    for await (const _e of registry.get('anthropic-messages').streamChat({
+      maxTokens: 1024,
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'claude-3-7-sonnet',
+      provider: makeProvider({ protocol: 'anthropic-messages' }),
+      temperature: 0.3,
+      thinkingEnabled: true,
+    })) {
+      // consume
+    }
+    const anthBody = JSON.parse(String(fetchSpy.mock.calls[4][1]?.body));
+    expect(anthBody.temperature).toBeUndefined();
+    expect(anthBody.thinking).toEqual({ budget_tokens: 1024, type: 'enabled' });
+    expect(anthBody.max_tokens).toBeGreaterThan(
+      anthBody.thinking.budget_tokens,
+    );
+
+    // 6. google-gemini (flash 可显式关闭)
+    fetchSpy.mockResolvedValueOnce(makeStreamResponse(['data: [DONE]\n\n']));
+    for await (const _e of registry.get('google-gemini').streamChat({
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'gemini-2.5-flash',
+      provider: makeProvider({ protocol: 'google-gemini' }),
+      thinkingEnabled: false,
+    })) {
+      // consume
+    }
+    expect(
+      JSON.parse(String(fetchSpy.mock.calls[5][1]?.body)).generationConfig
+        .thinkingConfig,
+    ).toEqual({ thinkingBudget: 0 });
+
+    // 7. ollama-native (qwen3 显式关闭)
+    fetchSpy.mockResolvedValueOnce(
+      makeStreamResponse(['{"message":{"content":""},"done":true}\n']),
+    );
+    for await (const _e of registry.get('ollama-native').streamChat({
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'qwen3:8b',
+      provider: makeProvider({
+        apiKey: undefined,
+        baseUrl: 'http://localhost:11434',
+        protocol: 'ollama-native',
+      }),
+      thinkingEnabled: false,
+    })) {
+      // consume
+    }
+    expect(JSON.parse(String(fetchSpy.mock.calls[6][1]?.body)).think).toBe(
+      false,
+    );
+
+    // 8. 自定义网关返回 HTTP 400 thinking 参数不支持时自动剥离并重试 1 次
+    fetchSpy
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { message: 'Unknown parameter: thinking' },
+          }),
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(makeStreamResponse(['data: [DONE]\n\n']));
+    for await (const _e of registry.get('openai-chat').streamChat({
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'glm-5-custom',
+      provider: makeProvider({
+        id: 'custom_gw',
+        presetId: 'custom',
+        protocol: 'openai-chat',
+      }),
+      thinkingEnabled: false,
+    })) {
+      // consume
+    }
+    expect(
+      JSON.parse(String(fetchSpy.mock.calls[7][1]?.body)).thinking,
+    ).toEqual({ type: 'disabled' });
+    expect(
+      JSON.parse(String(fetchSpy.mock.calls[8][1]?.body)).thinking,
+    ).toBeUndefined();
+  });
+
+  it('代理模式下若传入独立 apiKey 仍透传规范化 Authorization 头', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(makeStreamResponse(['data: [DONE]\n\n']));
+    for await (const _e of createDefaultProviderRegistry()
+      .get('openai-chat')
+      .streamChat({
+        messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+        model: 'DeepSeek-V4.1-Flash-1214-Event',
+        provider: makeProvider({
+          apiKey: '  Bearer sk-test-key-0001  ',
+          proxyUrl: '/api/ai/proxy',
+          useProxy: true,
+        }),
+      })) {
+      // consume
+    }
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('/api/ai/proxy');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('Bearer sk-test-key-0001');
+    expect(headers['X-AI-Protocol']).toBe('openai-chat');
+  });
 });
