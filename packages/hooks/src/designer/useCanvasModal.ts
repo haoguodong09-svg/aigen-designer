@@ -305,8 +305,12 @@ export function useModalAdapter({
 
   function updateModelValue(value = false) {
     const next = Boolean(value);
+    const wasOpen = innerVisible.value;
     innerVisible.value = next;
     emit('update:modelValue', next);
+    if (!next && wasOpen) {
+      emit('close');
+    }
   }
 
   function handleOk() {
@@ -314,10 +318,11 @@ export function useModalAdapter({
   }
 
   function handleClose() {
-    emit('close');
-    if (isCanvasNode.value) {
+    if (isCanvasNode.value && innerVisible.value) {
       updateModelValue(false);
+      return;
     }
+    emit('close');
   }
 
   function open() {
