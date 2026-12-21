@@ -38,29 +38,31 @@ export default defineComponent({
   },
   setup(props, { slots }) {
     return () => {
-      const componentSchema = {
-        ...props.componentSchema,
-        header: props.componentSchema?.label ?? '',
-      } as ComponentSchema;
-      const children = componentSchema.children ?? [];
-      delete componentSchema.children;
-      delete componentSchema.slots;
+      const schemaProps = props.componentSchema?.props ?? {};
+      const children = props.componentSchema?.children ?? [];
 
-      let vNodeClildren: any = null;
-      vNodeClildren =
+      const vNodeChildren =
         children.length > 0
           ? () =>
               children.map((node: ComponentSchema) =>
                 renderSlot(slots, 'node', { componentSchema: node }),
               )
           : () => [renderSlot(slots, 'default')];
-      return h(ElCard, componentSchema, {
-        default: () => renderSlot(slots, 'edit-node', {}, vNodeClildren),
-        ...forwardNamedSlots(slots, props.componentSchema, [
-          'header',
-          'footer',
-        ]),
-      });
+      return h(
+        ElCard,
+        {
+          ...schemaProps,
+          'data-aigen-id': props.componentSchema?.id,
+          header: schemaProps.header ?? props.componentSchema?.label ?? '',
+        },
+        {
+          default: () => renderSlot(slots, 'edit-node', {}, vNodeChildren),
+          ...forwardNamedSlots(slots, props.componentSchema, [
+            'header',
+            'footer',
+          ]),
+        },
+      );
     };
   },
 });

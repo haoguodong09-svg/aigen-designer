@@ -17,13 +17,14 @@ const children = computed(() => {
 });
 
 const componentProps = computed(() => {
-  const schema = { ...props.componentSchema };
-  delete schema.children;
-
+  const schemaProps = props.componentSchema?.props ?? {};
   return {
-    ...schema,
-    ...props.componentSchema?.props,
-    name: props.componentSchema?.label,
+    ...schemaProps,
+    label:
+      schemaProps.label ??
+      props.componentSchema?.label ??
+      props.componentSchema?.id,
+    name: props.componentSchema?.id ?? props.componentSchema?.label,
   };
 });
 </script>

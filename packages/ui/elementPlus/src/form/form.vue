@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { ComponentSchema, FormDataModel } from '@aigen-designer/types';
 
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, useAttrs } from 'vue';
 
 import { provideBuilderDisabled, useForm } from '@aigen-designer/hooks';
 import { ElForm } from 'element-plus';
@@ -27,6 +27,7 @@ const props = withDefaults(
   },
 );
 
+const attrs = useAttrs();
 provideBuilderDisabled(computed(() => props.disabled));
 
 const form = ref<FormInstance | null>(null);
@@ -84,17 +85,21 @@ onMounted(async () => {
 });
 
 const formProps = computed(() => {
-  const recordProps = props.componentSchema!.props;
+  const recordProps = props.componentSchema?.props ?? {};
   let labelCol = recordProps.labelCol;
   let wrapperCol = recordProps.wrapperCol;
   if (recordProps.labelLayout === 'fixed') {
-    labelCol = {
-      style: `width:${typeof recordProps.labelWidth === 'number' ? `${recordProps.labelWidth}px` : recordProps.labelWidth}`,
-    };
+    const width =
+      typeof recordProps.labelWidth === 'number'
+        ? `${recordProps.labelWidth}px`
+        : recordProps.labelWidth;
+    labelCol = width ? { style: `width:${width}` } : labelCol;
     wrapperCol = { style: 'width:auto;flex:1' };
   }
   return {
+    ...attrs,
     ...recordProps,
+    ...(props.disabled ? { disabled: true } : {}),
     labelCol,
     wrapperCol,
   };

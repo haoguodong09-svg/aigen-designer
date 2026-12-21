@@ -3,7 +3,6 @@ import type { UploadProps, UploadUserFile } from 'element-plus';
 import { computed, defineComponent, h, ref, watch } from 'vue';
 
 import { pluginManager } from '@aigen-designer/manager';
-import { getUUID } from '@aigen-designer/utils';
 import { ElImageViewer, ElMessage, ElUpload } from 'element-plus';
 
 // 封装上传文件组件
@@ -28,14 +27,15 @@ export default defineComponent({
     watch(
       () => fileList.value,
       (list) => {
-        urlString = list
-          .filter((file) => file.status === 'success')
+        urlString = (list ?? [])
+          .filter((file) => file.status === 'success' && file.url)
           .map((file) => file.url)
           .join(',');
         emit('update:modelValue', urlString);
         emit('change', urlString);
       },
     );
+    let uidSeq = 1;
     // 处理传递进来的值
     watch(
       () => props.modelValue,
@@ -43,15 +43,16 @@ export default defineComponent({
         // urlString 等于 data 不进行处理
         if (urlString === modelValue) return;
 
-        if (modelValue === '') {
+        if (!modelValue) {
+          urlString = '';
           fileList.value = [];
           return;
         }
-        if (modelValue && fileList.value) {
+        if (fileList.value) {
           fileList.value = modelValue.split(',').map((url) => ({
             name: url,
             status: 'success',
-            uid: Number(getUUID(10)) as number,
+            uid: Date.now() + uidSeq++,
             url,
           }));
         }
@@ -77,13 +78,13 @@ export default defineComponent({
     };
 
     const handleSuccess: UploadProps['onSuccess'] = (
-      response,
-      uploadFile,
+      _response,
+      _uploadFile,
       uploadFiles,
     ) => {
       fileList.value = uploadFiles.map((file: any) => ({
         ...file,
-        url: file.response.data?.url ?? file.response.data,
+        url: file.response?.data?.url ?? file.response?.data ?? file.url,
       }));
     };
     const handleError: UploadProps['onError'] = (error) => {
@@ -107,17 +108,25 @@ export default defineComponent({
     // @ts-expect-error
     const getUploadProps = computed<UploadProps>(() => ({
       ...attrs,
-      accept: 'image/gif,image/jpeg,image/jpg,image/png,image/svg',
+      accept:
+        (attrs.accept as string | undefined) ??
+        'image/gif,image/jpeg,image/png,image/webp,image/svg+xml',
       action: pluginManager.global.uploadImage ?? attrs.action,
-      headers: pluginManager.global.axiosConfig?.headers,
+      beforeUpload:
+        (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
+      headers: {
+        ...pluginManager.global.axiosConfig?.headers,
+        ...(attrs.headers as Record<string, string> | undefined),
+      },
       limit: attrs.maxCount ?? attrs.limit,
-      onBeforeUpload: beforeUpload,
       onError: handleError,
       onPreview: handlePreview,
       onRemove: handleRemove,
       onSuccess: handleSuccess,
       'file-list': fileList.value,
-      'list-type': 'picture-card',
+      'list-type': (attrs['list-type'] ??
+        attrs.listType ??
+        'picture-card') as UploadProps['listType'],
     }));
 
     return () => {

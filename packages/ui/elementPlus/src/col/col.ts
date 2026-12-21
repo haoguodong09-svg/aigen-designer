@@ -16,21 +16,24 @@ export default defineComponent({
   },
   setup(props, { slots }) {
     return () => {
-      const componentSchema = {
-        ...props.componentSchema,
-        title: props.componentSchema?.label,
-      } as ComponentSchema;
-      const children = componentSchema.children ?? [];
-      delete componentSchema.children;
+      const schemaProps = props.componentSchema?.props ?? {};
+      const children = props.componentSchema?.children ?? [];
 
-      return h(ElCol, componentSchema, {
-        default: () =>
-          renderSlot(slots, 'edit-node', {}, () =>
-            children.map((node: ComponentSchema) =>
-              renderSlot(slots, 'node', { componentSchema: node }),
+      return h(
+        ElCol,
+        {
+          ...schemaProps,
+          'data-aigen-id': props.componentSchema?.id,
+        },
+        {
+          default: () =>
+            renderSlot(slots, 'edit-node', {}, () =>
+              children.map((node: ComponentSchema) =>
+                renderSlot(slots, 'node', { componentSchema: node }),
+              ),
             ),
-          ),
-      });
+        },
+      );
     };
   },
 });

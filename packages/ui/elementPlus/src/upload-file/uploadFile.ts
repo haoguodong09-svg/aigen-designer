@@ -3,7 +3,7 @@ import type { UploadProps, UploadUserFile } from 'element-plus';
 import { computed, defineComponent, h, ref, watch } from 'vue';
 
 import { pluginManager } from '@aigen-designer/manager';
-import { getFileNameByUrl, getUUID } from '@aigen-designer/utils';
+import { getFileNameByUrl } from '@aigen-designer/utils';
 import { ElButton, ElMessage, ElUpload } from 'element-plus';
 
 export default defineComponent({
@@ -20,16 +20,15 @@ export default defineComponent({
     watch(
       () => fileList.value,
       (list) => {
-        console.log('list', list);
-        urlString = list
-          .filter((file) => file.status === 'success')
+        urlString = (list ?? [])
+          .filter((file) => file.status === 'success' && file.url)
           .map((file) => file.url)
           .join(',');
         emit('update:modelValue', urlString);
         emit('change', urlString);
       },
     );
-    // 处理传递进来的值
+    let uidSeq = 1;
     // 处理传递进来的值
     watch(
       () => props.modelValue,
@@ -37,16 +36,17 @@ export default defineComponent({
         // urlString 等于 data 不进行处理
         if (urlString === modelValue) return;
 
-        if (modelValue === '') {
+        if (!modelValue) {
+          urlString = '';
           fileList.value = [];
           return;
         }
 
-        if (modelValue !== null && fileList.value !== null) {
+        if (fileList.value !== null) {
           fileList.value = modelValue.split(',').map((url) => ({
-            id: getUUID() as string,
             name: getFileNameByUrl(url),
             status: 'success',
+            uid: Date.now() + uidSeq++,
             url,
           }));
         }
@@ -76,13 +76,13 @@ export default defineComponent({
     };
 
     const handleSuccess: UploadProps['onSuccess'] = (
-      response,
-      uploadFile,
+      _response,
+      _uploadFile,
       uploadFiles,
     ) => {
       fileList.value = uploadFiles.map((file: any) => ({
         ...file,
-        url: file.response.data?.url ?? file.response.data,
+        url: file.response?.data?.url ?? file.response?.data ?? file.url,
       }));
     };
     const handleError: UploadProps['onError'] = (error) => {
@@ -95,9 +95,13 @@ export default defineComponent({
     const getUploadProps = computed<UploadProps>(() => ({
       ...attrs,
       action: pluginManager.global.uploadFile ?? attrs.action,
-      headers: pluginManager.global.axiosConfig?.headers,
+      beforeUpload:
+        (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
+      headers: {
+        ...pluginManager.global.axiosConfig?.headers,
+        ...(attrs.headers as Record<string, string> | undefined),
+      },
       limit: attrs.maxCount ?? attrs.limit,
-      onBeforeUpload: beforeUpload,
       onError: handleError,
       onRemove: handleRemove,
       onSuccess: handleSuccess,

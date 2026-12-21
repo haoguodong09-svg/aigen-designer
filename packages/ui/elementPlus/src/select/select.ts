@@ -32,7 +32,7 @@ export default defineComponent({
       const props: Record<string, any> = {
         ...attrs,
         key: String(attrs.multiple),
-        modelValue: attrs.modelValue ?? attrs.value,
+        modelValue: 'modelValue' in attrs ? attrs.modelValue : attrs.value,
         'onUpdate:modelValue': handleUpdate,
         placeholder: attrs.placeholder ?? '请选择',
         ref: selectRef,
@@ -42,7 +42,12 @@ export default defineComponent({
         ElSelect,
         props,
         options.map((option: any) =>
-          h(ElOption, { label: option.label, value: option.value }),
+          h(ElOption, {
+            disabled: option.disabled,
+            key: option.value,
+            label: option.label,
+            value: option.value,
+          }),
         ),
       );
     };

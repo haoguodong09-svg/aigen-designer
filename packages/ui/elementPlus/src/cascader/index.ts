@@ -6,7 +6,7 @@ export default {
     action: [
       {
         description: '获取当前选中节点',
-        type: 'getSelectedNodes',
+        type: 'getCheckedNodes',
       },
       {
         description: '切换 popper 可见状态',

@@ -11,7 +11,7 @@ export default {
         group: '外观与布局',
         label: '页签位置',
         props: {
-          allowClear: true,
+          clearable: true,
           options: [
             {
               label: 'top',
@@ -39,7 +39,7 @@ export default {
         group: '基础信息',
         label: '类型',
         props: {
-          allowClear: true,
+          clearable: true,
           options: [
             {
               label: '默认',

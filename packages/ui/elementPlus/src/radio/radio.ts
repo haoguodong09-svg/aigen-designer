@@ -13,24 +13,36 @@ export default defineComponent({
     }
 
     return () => {
+      const { options, radioButton, ...restAttrs } = attrs as Record<
+        string,
+        any
+      >;
       const props: Record<string, any> = {
-        ...attrs,
+        ...restAttrs,
         'onUpdate:modelValue': handleUpdate,
       };
       return h(ElRadioGroup, props, {
         default: () => [
-          props?.radioButton
-            ? props.options?.map((option: any) =>
+          radioButton
+            ? options?.map((option: any) =>
                 h(
                   ElRadioButton,
-                  { value: option.value },
+                  {
+                    disabled: option.disabled,
+                    key: option.value,
+                    value: option.value,
+                  },
                   { default: () => option.label },
                 ),
               )
-            : props.options?.map((option: any) =>
+            : options?.map((option: any) =>
                 h(
                   ElRadio,
-                  { value: option.value },
+                  {
+                    disabled: option.disabled,
+                    key: option.value,
+                    value: option.value,
+                  },
                   { default: () => option.label },
                 ),
               ),

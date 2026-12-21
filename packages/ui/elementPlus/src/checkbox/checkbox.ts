@@ -12,21 +12,32 @@ export default defineComponent({
       emit('update:modelValue', e);
     }
     return () => {
+      const { options, radioButton, ...restAttrs } = attrs as Record<
+        string,
+        any
+      >;
       const props: Record<string, any> = {
-        ...attrs,
+        ...restAttrs,
         'onUpdate:modelValue': handleUpdate,
       };
       return h(ElCheckboxGroup, props, {
         default: () => [
-          props?.radioButton
-            ? props.options?.map((option: any) =>
+          radioButton
+            ? options?.map((option: any) =>
                 h(ElCheckboxButton, {
+                  disabled: option.disabled,
+                  key: option.value,
                   label: option.label,
                   value: option.value,
                 }),
               )
-            : props.options?.map((option: any) =>
-                h(ElCheckbox, { label: option.label, value: option.value }),
+            : options?.map((option: any) =>
+                h(ElCheckbox, {
+                  disabled: option.disabled,
+                  key: option.value,
+                  label: option.label,
+                  value: option.value,
+                }),
               ),
         ],
       });

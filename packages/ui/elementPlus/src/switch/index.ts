@@ -124,24 +124,13 @@ export default {
 
 // 设置默认值
 function setDefaultValue(e: any) {
-  const defaultValue = e.values.props?.inactiveValue || false;
-  // 如果inactiveValue === ''，则在下一个事件循环中删除 inactiveValue 属性
+  e.values.props ??= {};
+  const defaultValue = e.values.props.inactiveValue ?? false;
   if (e.values.props.inactiveValue === '') {
     delete e.values.props.inactiveValue;
   }
-
-  // 如果activeValue === ''，则在下一个事件循环中删除 activeValue 属性
   if (e.values.props.activeValue === '') {
     delete e.values.props.activeValue;
   }
-
-  // 检查是否已经有了 props 对象，如果有，将默认值赋给 defaultValue 属性
-  if (e.values.props) {
-    e.values.props.defaultValue = defaultValue;
-  } else {
-    // 如果没有 props 对象，则创建一个新对象并添加 defaultValue 属性
-    e.values.props = {
-      defaultValue,
-    };
-  }
+  e.values.props.defaultValue = defaultValue;
 }

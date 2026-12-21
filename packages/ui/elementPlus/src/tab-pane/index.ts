@@ -5,8 +5,8 @@ export default {
   config: {
     attribute: [
       {
-        field: 'props.tab',
-        label: '垂直对齐方式',
+        field: 'props.label',
+        label: '标签标题',
         type: 'input',
       },
     ],
@@ -14,7 +14,7 @@ export default {
   defaultSchema: {
     label: '标签内容',
     props: {
-      tab: '标签',
+      label: '标签',
     },
     type: 'tab-pane',
     children: [],
