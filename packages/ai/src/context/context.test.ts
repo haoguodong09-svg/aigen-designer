@@ -162,6 +162,8 @@ describe('compactor & promptBuilder & knowledgeBase', () => {
     });
     expect(prompt).toContain('methods');
     expect(prompt).toContain('严禁生成或写入已废弃的 `script` 字段');
+    expect(prompt).toContain('node.on');
+    expect(prompt).toContain('this.find');
     expect(prompt).toContain('input (输入框)');
     expect(estimateTextTokens(prompt)).toBeGreaterThan(20);
   });

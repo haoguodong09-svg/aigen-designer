@@ -47,6 +47,7 @@ function createMockAdapter(
 function setupHarness(
   adapter: ProviderAdapter,
   options?: {
+    budget?: import('@aigen-designer/types').AgentLoopBudget;
     confirmPolicy?: 'ask-destructive' | 'ask-writes' | 'auto-session';
     maxToolRounds?: number;
     requestApproval?: () => Promise<'allow-once' | 'allow-session' | 'deny'>;
@@ -86,6 +87,7 @@ function setupHarness(
   );
   const traceCollector = new TraceCollector();
   const harness = new AgentHarness({
+    budget: options?.budget,
     checkpoints,
     getComponentConfig: bridge.getComponentConfig,
     getOverview: () => ({
@@ -211,7 +213,7 @@ describe('agentHarness', () => {
     expect(traceCollector.listAudits()[0].status).toBe('denied');
   });
 
-  it('重复工具调用指纹触发循环熔断', async () => {
+  it('重复工具调用先软干预提醒，持续重复才优雅暂停并收束 (loop_detected)', async () => {
     const adapter = createMockAdapter([
       () => [
         {
@@ -227,8 +229,21 @@ describe('agentHarness', () => {
         },
         { type: 'done' },
       ],
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'c3', name: 'get_page_overview' },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [
+        { delta: '已暂停并总结当前进展。', type: 'text_delta' },
+        { type: 'done' },
+      ],
     ]);
-    const { harness, provider } = setupHarness(adapter);
+    const { harness, provider } = setupHarness(adapter, {
+      budget: { maxRepeatInterventions: 1 },
+    });
     const res = await harness.runTurn({
       input: '死循环测试',
       messages: [],
@@ -236,8 +251,158 @@ describe('agentHarness', () => {
       model: 'mock-model',
       provider,
     });
-    expect(res.trace.status).toBe('failed');
-    expect(res.trace.error).toContain('循环熔断');
+    expect(res.trace.status).toBe('paused');
+    expect(res.trace.stopReason).toBe('loop_detected');
+    expect(res.trace.recoveryNudges).toBeGreaterThanOrEqual(1);
+    expect(
+      res.messages.some(
+        (m) => m.role === 'tool' && m.content.includes('repeated'),
+      ),
+    ).toBe(true);
+    expect(
+      res.messages.some((m) => m.content.includes('已暂停并总结当前进展')),
+    ).toBe(true);
+  });
+
+  it('只读工具并发执行且严格保持 role=tool 顺序配对', async () => {
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'r1', name: 'get_page_overview' },
+          type: 'tool_call',
+        },
+        {
+          toolCall: { arguments: '{}', id: 'r2', name: 'get_vars' },
+          type: 'tool_call',
+        },
+        {
+          toolCall: { arguments: '{}', id: 'r3', name: 'get_methods' },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '读取完成', type: 'text_delta' }, { type: 'done' }],
+    ]);
+    const { harness, provider } = setupHarness(adapter);
+    const res = await harness.runTurn({
+      input: '读取页面信息',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+    const toolMsgs = res.messages.filter((m) => m.role === 'tool');
+    expect(toolMsgs.map((m) => m.toolCallId)).toEqual(['r1', 'r2', 'r3']);
+    expect(res.trace.stopReason).toBe('end_turn');
+  });
+
+  it('预算触顶优雅暂停并结算计划，支持 isResume 断点续跑完成', async () => {
+    const adapter = createMockAdapter([
+      // Turn 1: 更新计划为进行中并添加一个按钮
+      () => [
+        {
+          toolCall: {
+            arguments: JSON.stringify({
+              steps: [
+                { id: 's1', status: 'in_progress', title: '创建按钮' },
+                { id: 's2', status: 'pending', title: '收尾验证' },
+              ],
+            }),
+            id: 'p1',
+            name: 'update_plan',
+          },
+          type: 'tool_call',
+        },
+        {
+          toolCall: {
+            arguments: '{"type":"button","targetId":"root","label":"A"}',
+            id: 'a1',
+            name: 'add_node',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Wrap-up turn after hitting maxTurns=1
+      () => [
+        { delta: '已完成创建按钮，等待继续。', type: 'text_delta' },
+        { type: 'done' },
+      ],
+      // Resume Turn: 完成计划
+      () => [
+        {
+          toolCall: {
+            arguments: JSON.stringify({
+              steps: [
+                { id: 's1', status: 'completed', title: '创建按钮' },
+                { id: 's2', status: 'completed', title: '收尾验证' },
+              ],
+            }),
+            id: 'p2',
+            name: 'update_plan',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '全部完成！', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { harness, provider } = setupHarness(adapter, {
+      budget: { maxTurns: 1, softWrapUpTurnsLeft: 1 },
+    });
+
+    const first = await harness.runTurn({
+      input: '搭建按钮并验证',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+    expect(first.trace.status).toBe('paused');
+    expect(first.trace.stopReason).toBe('budget_exhausted');
+    expect(harness.getPlan()[0].status).toBe('blocked');
+    // 验证软预算提醒注入了 system prompt 且未污染消息历史
+    expect(adapter.capturedRequests[0][0].content).toContain('本段仅剩');
+    expect(first.messages.some((m) => m.content.includes('本段仅剩'))).toBe(
+      false,
+    );
+
+    // 验证新 runTurn（isResume: true）保留原有 planSteps 并可正常继续推进
+    const resumedAdapter = createMockAdapter([
+      () => [
+        {
+          toolCall: {
+            arguments: JSON.stringify({
+              steps: [
+                { id: 's1', status: 'completed', title: '创建按钮' },
+                { id: 's2', status: 'completed', title: '收尾验证' },
+              ],
+            }),
+            id: 'p2',
+            name: 'update_plan',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '全部完成！', type: 'text_delta' }, { type: 'done' }],
+    ]);
+    const resumedHarness = setupHarness(resumedAdapter, {
+      budget: { maxTurns: 4 },
+    });
+    const resumedTurn = await resumedHarness.harness.runTurn({
+      input: '继续完成',
+      isResume: true,
+      messages: first.messages,
+      mode: 'agent',
+      model: 'mock-model',
+      provider: resumedHarness.provider,
+    });
+    expect(resumedTurn.trace.stopReason).toBe('end_turn');
+    expect(
+      resumedHarness.harness.getPlan().every((s) => s.status === 'completed'),
+    ).toBe(true);
   });
 
   it('写操作前自动创建检查点，支持一键回滚还原 PageSchema', async () => {

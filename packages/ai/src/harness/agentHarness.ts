@@ -1,5 +1,9 @@
 import type {
+  AgentLoopBudget,
+  AgentStopReason,
   AiAuditEntry,
+  AiContextAttachment,
+  AiContextRef,
   AiMode,
   AiProviderConfig,
   AiSchemaPatchProposal,
@@ -12,6 +16,7 @@ import type {
 
 import type { ComponentKnowledgeBase } from '../context/componentKnowledge';
 import type { ProviderAdapterRegistry } from '../providers/registry';
+import type { ProviderAdapter } from '../providers/types';
 import type {
   AiToolExecutionContext,
   ToolRegistry,
@@ -42,10 +47,17 @@ import {
   shouldCompactContext,
 } from '../context/tokenBudget';
 import { buildSchemaPatchProposal } from '../patch/schemaPatchEngine';
+import {
+  resolveHarnessTokenBudget,
+  resolveModelLimits,
+} from '../providers/modelLimits';
 import { redactSecrets, summarizeRedactedArgs } from '../security/redactor';
+import { LoopGuard, reconcilePlanSteps, resolveLoopBudget } from './loopGuard';
 import { verifyWorkspaceSchema } from './workspaceVerifier';
 
 export interface AgentHarnessOptions {
+  /** 标准多维运行预算 */
+  budget?: AgentLoopBudget;
   checkpoints: CheckpointManager;
   dataDictionary?: import('@aigen-designer/types').AiAssistantOptions['dataDictionary'];
   getComponentConfig: (
@@ -58,6 +70,7 @@ export interface AgentHarnessOptions {
   knowledgeBase: ComponentKnowledgeBase;
   maxConsecutiveErrors?: number;
   maxRepairRounds?: number;
+  /** 兼容旧参数：映射到 budget.maxTurns */
   maxToolRounds?: number;
   permissions: PermissionEngine;
   providerRegistry: ProviderAdapterRegistry;
@@ -128,24 +141,54 @@ function runWithTimeout<T>(
   });
 }
 
+function computeWorkspaceDigest(
+  overview: import('@aigen-designer/types').PageContextOverview,
+  planSteps: HarnessPlanStep[],
+): string {
+  const planSig = planSteps.map((s) => `${s.id}:${s.status}`).join(',');
+  return `${overview.nodeCount}|${overview.varNames.length}|${overview.methodNames.length}|${overview.reactiveRuleCount}|${overview.cssLength}|${planSig}`;
+}
+
+interface ToolCallExecutionOutcome {
+  auditEntry?: AiAuditEntry;
+  errorSig?: string;
+  madeProgress: boolean;
+  mutated: boolean;
+  nudgeMessage?: string;
+  pauseDecision?: {
+    message: string;
+    stopReason: Extract<
+      AgentStopReason,
+      'budget_exhausted' | 'loop_detected' | 'stalled'
+    >;
+  };
+  toolMsg: CanonicalMessage;
+}
+
 /**
  * 标准 Agent Harness 核心运行时（框架无关）：
- * Plan -> Stream -> Permission Gate -> Execute -> Observe -> Checkpoint -> Verify -> Repair
+ * Budget/Guard -> Plan -> Parallel Read / Gated Write -> Observe -> Checkpoint -> Verify -> Repair -> Wrap-Up
  */
 export class AgentHarness {
   private abortController: AbortController | null = null;
+  private readonly budget: Required<AgentLoopBudget>;
   private readonly listeners = new Set<EventListener>();
-  private readonly maxConsecutiveErrors: number;
   private readonly maxRepairRounds: number;
-  private readonly maxToolRounds: number;
   private planSteps: HarnessPlanStep[] = [];
   private status: HarnessStatus = 'idle';
   private readonly toolTimeoutMs: number;
 
   constructor(private readonly options: AgentHarnessOptions) {
-    this.maxToolRounds = options.maxToolRounds ?? 8;
+    this.budget = resolveLoopBudget(
+      {
+        ...(options.maxConsecutiveErrors === undefined
+          ? {}
+          : { maxConsecutiveErrors: options.maxConsecutiveErrors }),
+        ...options.budget,
+      },
+      options.maxToolRounds,
+    );
     this.toolTimeoutMs = options.toolTimeoutMs ?? 15_000;
-    this.maxConsecutiveErrors = options.maxConsecutiveErrors ?? 3;
     this.maxRepairRounds = options.maxRepairRounds ?? 2;
   }
 
@@ -162,37 +205,64 @@ export class AgentHarness {
   }
 
   /**
-   * 运行一次完整 Harness 回合（就地更新并返回一个全新的历史消息数组）
+   * 运行一次完整 Harness 回合（支持 isResume 保留既有 planSteps 断点续跑）
    */
   async runTurn(params: {
+    contextAttachments?: AiContextAttachment[];
     input: string;
+    isResume?: boolean;
     messages: CanonicalMessage[];
     mode: AiMode;
     model: string;
     provider: AiProviderConfig;
+    thinkingEnabled?: boolean;
   }): Promise<{
     messages: CanonicalMessage[];
     patch?: AiSchemaPatchProposal;
+    stopReason?: AgentStopReason;
     trace: HarnessRunTrace;
   }> {
     this.abort();
     const controller = new AbortController();
     this.abortController = controller;
 
-    const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    if (!params.isResume && params.messages.length === 0) {
+      this.planSteps = [];
+    }
+
+    const startedAt = Date.now();
+    const runId = `run_${startedAt}_${Math.random().toString(36).slice(2, 6)}`;
     const trace: HarnessRunTrace = {
       compactions: 0,
       id: runId,
       mode: params.mode,
       model: params.model,
       protocol: params.provider.protocol,
-      startedAt: Date.now(),
+      recoveryNudges: 0,
+      stallCount: 0,
+      startedAt,
       status: 'running',
       toolCallCount: 0,
       turnCount: 0,
       usage: { completionTokens: 0, promptTokens: 0, totalTokens: 0 },
       verificationWarnings: [],
+      wallClockMs: 0,
     };
+
+    const modelMeta = params.provider.fetchedModels.find(
+      (m) => m.id === params.model,
+    );
+    const modelLimits = resolveModelLimits(
+      params.model,
+      modelMeta?.capabilities,
+    );
+    const runBudget: Required<AgentLoopBudget> = {
+      ...this.budget,
+      ...(this.options.budget?.maxTotalTokens === undefined
+        ? { maxTotalTokens: resolveHarnessTokenBudget(modelLimits) }
+        : {}),
+    };
+    const guard = new LoopGuard({ budget: runBudget, now: startedAt });
     this.options.traceCollector.recordTrace(trace);
     this.emit({ runId, trace: { ...trace }, type: 'run_started' });
     this.setStatus(runId, 'planning');
@@ -202,8 +272,13 @@ export class AgentHarness {
     });
 
     const conversation: CanonicalMessage[] = [...params.messages];
+    const contextRefs: AiContextRef[] | undefined =
+      params.contextAttachments && params.contextAttachments.length > 0
+        ? params.contextAttachments.map(({ content: _c, ...meta }) => meta)
+        : undefined;
     const userMessage: CanonicalMessage = {
       content: params.input,
+      ...(contextRefs ? { contextRefs } : {}),
       createdAt: Date.now(),
       id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
@@ -211,34 +286,60 @@ export class AgentHarness {
     conversation.push(userMessage);
     this.emit({ message: userMessage, type: 'message_added' });
 
-    const modelMeta = params.provider.fetchedModels.find(
-      (m) => m.id === params.model,
+    const tokenBudget = resolveTokenBudget(
+      modelLimits.contextWindow,
+      modelLimits.maxOutputTokens,
     );
-    const budget = resolveTokenBudget(modelMeta?.capabilities.contextWindow);
-    const seenCallFingerprints = new Set<string>();
-    let consecutiveErrors = 0;
     let mutatedInRun = false;
     let repairAttempts = 0;
     let verificationFeedback: string[] | undefined;
+    let transientDirective: string | undefined;
     let createdCheckpointId: string | undefined;
     let proposedPatch: AiSchemaPatchProposal | undefined;
+
+    const finalizePlan = (stopReason: AgentStopReason) => {
+      const reconciled = reconcilePlanSteps(this.planSteps, stopReason);
+      if (reconciled !== this.planSteps) {
+        this.planSteps = reconciled;
+        this.emit({ steps: [...this.planSteps], type: 'plan_updated' });
+      }
+    };
+
+    const finishWithMetrics = (
+      status: HarnessRunTrace['status'],
+      stopReason: AgentStopReason,
+    ) => {
+      const metrics = guard.getMetrics();
+      trace.status = status;
+      trace.stopReason = stopReason;
+      trace.endedAt = Date.now();
+      trace.wallClockMs = trace.endedAt - startedAt;
+      trace.stallCount = metrics.stallCount;
+      trace.recoveryNudges = metrics.recoveryNudges;
+      this.options.traceCollector.recordTrace(trace);
+    };
 
     try {
       if (params.mode === 'schema-patch') {
         proposedPatch = await this.executeSchemaPatchFlow({
           controller,
           conversation,
+          maxTokens: modelLimits.maxOutputTokens,
           params,
           runId,
           trace,
         });
-        trace.status = 'completed';
-        trace.endedAt = Date.now();
-        this.options.traceCollector.recordTrace(trace);
+        finalizePlan('end_turn');
+        finishWithMetrics('completed', 'end_turn');
         this.setStatus(runId, 'completed');
         this.emit({ trace: { ...trace }, type: 'run_finished' });
         await this.options.hooks?.afterRun?.(trace);
-        return { messages: conversation, patch: proposedPatch, trace };
+        return {
+          messages: conversation,
+          patch: proposedPatch,
+          stopReason: 'end_turn',
+          trace,
+        };
       }
 
       // ── 标准 Agent / Ask ReAct 循环 ──
@@ -246,17 +347,51 @@ export class AgentHarness {
         params.provider.protocol,
       );
       const tools = this.options.toolRegistry.toProviderTools(params.mode);
+      let pauseReason: null | {
+        message: string;
+        stopReason: Extract<
+          AgentStopReason,
+          'budget_exhausted' | 'loop_detected' | 'stalled'
+        >;
+      } = null;
 
-      while (trace.turnCount < this.maxToolRounds) {
+      while (true) {
         if (controller.signal.aborted) {
           throw new DOMException('已中止', 'AbortError');
+        }
+
+        // 1. 多维预算与软上限预警检查
+        // 多轮 Tool Calling 每轮会重发前缀缓存（cachedTokens），熔断预算按真实未缓存新增消耗计
+        const effectiveTokens = Math.max(
+          0,
+          trace.usage.totalTokens - (trace.usage.cachedTokens ?? 0),
+        );
+        const preCheck = guard.checkPreTurnBudget({
+          toolCallCount: trace.toolCallCount,
+          totalTokens: effectiveTokens,
+          turnCount: trace.turnCount,
+        });
+        if (preCheck.action === 'pause') {
+          pauseReason = {
+            message: preCheck.message,
+            stopReason: preCheck.stopReason,
+          };
+          break;
+        }
+        if (preCheck.action === 'nudge') {
+          transientDirective = preCheck.message;
+          this.emit({
+            message: preCheck.message,
+            reason: preCheck.reason,
+            type: 'loop_nudge',
+          });
         }
 
         trace.turnCount += 1;
         this.options.traceCollector.recordTrace(trace);
 
-        // 上下文预算检查与自动压缩
-        if (shouldCompactContext(conversation, budget)) {
+        // 2. 上下文预算检查与自动压缩
+        if (shouldCompactContext(conversation, tokenBudget)) {
           const compacted = compactConversationMessages(conversation, {
             keepRecentTurns: 3,
           });
@@ -273,13 +408,18 @@ export class AgentHarness {
         }
 
         const systemPrompt = buildSystemPrompt({
+          contextAttachments: params.contextAttachments,
           currentPlan: this.planSteps,
           dataDictionary: this.options.dataDictionary,
           knowledgeBase: this.options.knowledgeBase,
           mode: params.mode,
           overview: this.options.getOverview(),
+          transientDirective,
           verificationFeedback,
         });
+        // 本轮消费后重置瞬时调度指令
+        transientDirective = undefined;
+
         const requestMessages = sanitizeMessagesForRequest(
           conversation,
           systemPrompt,
@@ -307,10 +447,12 @@ export class AgentHarness {
         let turnUsage;
 
         for await (const evt of adapter.streamChat({
+          maxTokens: modelLimits.maxOutputTokens,
           messages: requestMessages,
           model: params.model,
           provider: params.provider,
           signal: controller.signal,
+          thinkingEnabled: params.thinkingEnabled,
           tools,
         })) {
           switch (evt.type) {
@@ -353,6 +495,8 @@ export class AgentHarness {
 
         if (!assistantMessage.reasoningContent) {
           delete assistantMessage.reasoningContent;
+        } else if (!params.thinkingEnabled) {
+          assistantMessage.reasoningImplicit = true;
         }
         if (toolCalls.length > 0) {
           assistantMessage.toolCalls = toolCalls;
@@ -368,7 +512,7 @@ export class AgentHarness {
           usage: turnUsage,
         });
 
-        // 无工具调用：若本轮发生过修改则触发写后自检
+        // 3. 无工具调用：写后自检或自然结束
         if (toolCalls.length === 0) {
           if (mutatedInRun && repairAttempts < this.maxRepairRounds) {
             this.setStatus(runId, 'verifying');
@@ -394,354 +538,180 @@ export class AgentHarness {
           break;
         }
 
-        // 执行工具调用链（含风险门禁、重复熔断、超时与严格 role='tool' 持久化）
+        // 4. 分离「纯只读且免审批」调用（可并行）与「写入/删除/审批」调用（顺序执行）
+        const digestBefore = computeWorkspaceDigest(
+          this.options.getOverview(),
+          this.planSteps,
+        );
+        let turnMadeProgress = false;
+        const resultsByCallId = new Map<string, ToolCallExecutionOutcome>();
+
+        const parallelReads: CanonicalToolCall[] = [];
+        const serialCalls: CanonicalToolCall[] = [];
+
         for (const tc of toolCalls) {
+          const toolDef = this.options.toolRegistry.get(tc.name);
+          const isReadAllowed =
+            toolDef &&
+            this.options.toolRegistry.isEnabled(tc.name) &&
+            toolDef.riskLevel === 'read' &&
+            this.options.permissions.evaluate(
+              params.mode,
+              toolDef.name,
+              toolDef.riskLevel,
+            ) === 'allow';
+          if (isReadAllowed) {
+            parallelReads.push(tc);
+          } else {
+            serialCalls.push(tc);
+          }
+        }
+
+        // 并行执行只读工具
+        if (parallelReads.length > 0) {
+          const readOutcomes = await Promise.all(
+            parallelReads.map((tc) =>
+              this.executeSingleToolCall({
+                assistantId,
+                assistantMessage,
+                controller,
+                getCreatedCheckpointId: () => createdCheckpointId,
+                guard,
+                mode: params.mode,
+                onCheckpointCreated: (id) => {
+                  createdCheckpointId = id;
+                },
+                paramsInput: params.input,
+                runId,
+                tc,
+                trace,
+              }),
+            ),
+          );
+          for (const [i, parallelRead] of parallelReads.entries()) {
+            resultsByCallId.set(parallelRead.id, readOutcomes[i]);
+          }
+        }
+
+        // 顺序执行写/删/需审批工具
+        for (const tc of serialCalls) {
           if (controller.signal.aborted) {
             throw new DOMException('已中止', 'AbortError');
           }
-
-          const fingerprint = `${tc.name}::${canonicalizeArgs(tc.arguments)}`;
-          if (seenCallFingerprints.has(fingerprint)) {
-            const loopErr = `检测到重复工具调用 (${tc.name})，已触发循环熔断`;
-            const toolMsg: CanonicalMessage = {
-              content: JSON.stringify({ error: loopErr, ok: false }),
-              createdAt: Date.now(),
-              id: `tool_${tc.id}`,
-              role: 'tool',
-              toolCallId: tc.id,
-              toolDurationMs: 0,
-              toolError: true,
-              toolName: tc.name,
-            };
-            conversation.push(toolMsg);
-            this.emit({ message: toolMsg, type: 'message_added' });
-            throw new Error(loopErr);
-          }
-          seenCallFingerprints.add(fingerprint);
-
-          const toolDef = this.options.toolRegistry.get(tc.name);
-          const startedAt = Date.now();
-          let parsedArgs: Record<string, unknown> = {};
-          try {
-            parsedArgs = tc.arguments
-              ? (JSON.parse(tc.arguments) as Record<string, unknown>)
-              : {};
-          } catch {
-            const errText = `工具 ${tc.name} 参数 JSON 解析失败`;
-            const toolMsg: CanonicalMessage = {
-              content: JSON.stringify({ error: errText, ok: false }),
-              createdAt: Date.now(),
-              id: `tool_${tc.id}`,
-              role: 'tool',
-              toolCallId: tc.id,
-              toolDurationMs: 0,
-              toolError: true,
-              toolName: tc.name,
-            };
-            conversation.push(toolMsg);
-            this.emit({ message: toolMsg, type: 'message_added' });
-            consecutiveErrors += 1;
-            continue;
-          }
-
-          if (!toolDef || !this.options.toolRegistry.isEnabled(tc.name)) {
-            const errText = `工具不存在或已禁用: ${tc.name}`;
-            const toolMsg: CanonicalMessage = {
-              content: JSON.stringify({ error: errText, ok: false }),
-              createdAt: Date.now(),
-              id: `tool_${tc.id}`,
-              role: 'tool',
-              toolCallId: tc.id,
-              toolDurationMs: 0,
-              toolError: true,
-              toolName: tc.name,
-            };
-            conversation.push(toolMsg);
-            this.emit({ message: toolMsg, type: 'message_added' });
-            consecutiveErrors += 1;
-            continue;
-          }
-
-          const validationError = this.options.toolRegistry.validateArgs(
-            toolDef,
-            parsedArgs,
-          );
-          if (validationError) {
-            const toolMsg: CanonicalMessage = {
-              content: JSON.stringify({ error: validationError, ok: false }),
-              createdAt: Date.now(),
-              id: `tool_${tc.id}`,
-              role: 'tool',
-              toolCallId: tc.id,
-              toolDurationMs: 0,
-              toolError: true,
-              toolName: tc.name,
-            };
-            conversation.push(toolMsg);
-            this.emit({ message: toolMsg, type: 'message_added' });
-            consecutiveErrors += 1;
-            continue;
-          }
-
-          const execCtx: AiToolExecutionContext = {
-            getOverview: this.options.getOverview,
-            getPageSchema: this.options.getPageSchema,
-            getSelectedNode: this.options.getSelectedNode,
-            knowledgeBase: this.options.knowledgeBase,
+          const outcome = await this.executeSingleToolCall({
+            assistantId,
+            assistantMessage,
+            controller,
+            getCreatedCheckpointId: () => createdCheckpointId,
+            guard,
             mode: params.mode,
-            onUpdatePlan: (steps) => {
-              this.planSteps = steps;
-              this.emit({ steps: [...steps], type: 'plan_updated' });
+            onCheckpointCreated: (id) => {
+              createdCheckpointId = id;
             },
-            signal: controller.signal,
-          };
+            paramsInput: params.input,
+            runId,
+            tc,
+            trace,
+          });
+          resultsByCallId.set(tc.id, outcome);
+          if (outcome.pauseDecision) {
+            pauseReason = outcome.pauseDecision;
+          }
+        }
 
-          // 权限评估与审批门禁
-          const decision = this.options.permissions.evaluate(
-            params.mode,
-            toolDef.name,
-            toolDef.riskLevel,
-          );
-          let approvalTag: AiAuditEntry['approval'] = 'allowed-policy';
-
-          if (decision === 'deny') {
-            const denyEntry: AiAuditEntry = {
-              approval: 'denied',
-              argsSummary: summarizeRedactedArgs(parsedArgs),
-              durationMs: 0,
-              error: `当前模式 (${params.mode}) 或权限规则禁止执行 ${toolDef.name}`,
-              id: `audit_${Date.now()}_${tc.id}`,
-              mode: params.mode,
-              riskLevel: toolDef.riskLevel,
-              status: 'denied',
-              timestamp: Date.now(),
-              toolCallId: tc.id,
-              toolName: toolDef.name,
-            };
-            this.options.traceCollector.recordAudit(denyEntry);
-            const toolMsg: CanonicalMessage = {
-              content: JSON.stringify({
-                error: denyEntry.error,
-                ok: false,
-                rejected: true,
-              }),
-              createdAt: Date.now(),
-              id: `tool_${tc.id}`,
-              role: 'tool',
-              toolCallId: tc.id,
-              toolDurationMs: 0,
-              toolError: true,
-              toolName: tc.name,
-            };
-            conversation.push(toolMsg);
-            this.emit({ message: toolMsg, type: 'message_added' });
+        // 严格按原始 toolCalls 顺序写入 role='tool' 消息，保障协议配对
+        for (const tc of toolCalls) {
+          const outcome = resultsByCallId.get(tc.id);
+          if (!outcome) continue;
+          conversation.push(outcome.toolMsg);
+          this.emit({ message: outcome.toolMsg, type: 'message_added' });
+          if (outcome.auditEntry) {
             this.emit({
-              entry: denyEntry,
-              resultText: toolMsg.content,
+              entry: outcome.auditEntry,
+              resultText: outcome.toolMsg.content,
               type: 'tool_finished',
             });
-            continue;
           }
-
-          if (decision === 'ask') {
-            this.setStatus(runId, 'awaiting_approval');
-            const impact = toolDef.summarizeImpact?.(parsedArgs, execCtx) ?? {
-              details: [summarizeRedactedArgs(parsedArgs)],
-              headline: `执行 ${toolDef.name}`,
-              riskLevel: toolDef.riskLevel,
-            };
-            const req: ApprovalRequest = {
-              args: parsedArgs,
-              id: `appr_${Date.now()}_${tc.id}`,
-              impact,
-              toolCallId: tc.id,
-              toolName: toolDef.name,
-            };
-            this.emit({ request: req, type: 'approval_required' });
-            const answer = await this.options.requestApproval(
-              req,
-              controller.signal,
-            );
-            this.emit({
-              decision: answer,
-              requestId: req.id,
-              type: 'approval_resolved',
-            });
-
-            if (answer === 'deny') {
-              const denyEntry: AiAuditEntry = {
-                approval: 'denied',
-                argsSummary: summarizeRedactedArgs(parsedArgs),
-                durationMs: Date.now() - startedAt,
-                error: '用户已拒绝本次操作',
-                id: `audit_${Date.now()}_${tc.id}`,
-                mode: params.mode,
-                riskLevel: toolDef.riskLevel,
-                status: 'denied',
-                timestamp: Date.now(),
-                toolCallId: tc.id,
-                toolName: tc.name,
-              };
-              this.options.traceCollector.recordAudit(denyEntry);
-              const toolMsg: CanonicalMessage = {
-                content: JSON.stringify({
-                  error: '用户已拒绝执行该操作，请停止重试并说明已取消',
-                  ok: false,
-                  rejected: true,
-                }),
-                createdAt: Date.now(),
-                id: `tool_${tc.id}`,
-                role: 'tool',
-                toolCallId: tc.id,
-                toolDurationMs: denyEntry.durationMs,
-                toolError: true,
-                toolName: tc.name,
-              };
-              conversation.push(toolMsg);
-              this.emit({ message: toolMsg, type: 'message_added' });
-              this.emit({
-                entry: denyEntry,
-                resultText: toolMsg.content,
-                type: 'tool_finished',
-              });
-              continue;
-            }
-            if (answer === 'allow-session') {
-              this.options.permissions.allowForSession(toolDef.name);
-              approvalTag = 'allowed-session';
-            } else {
-              approvalTag = 'allowed-user';
-            }
+          if (outcome.mutated) {
+            mutatedInRun = true;
+            guard.resetRepeatCounts();
           }
-
-          // 首次写操作前创建事务检查点
-          if (toolDef.riskLevel !== 'read' && !createdCheckpointId) {
-            const ckpt = this.options.checkpoints.create(
-              this.options.getPageSchema(),
-              params.input.slice(0, 28) || 'AI 修改前',
-              assistantId,
-              `执行 ${toolDef.name} 前快照`,
-            );
-            createdCheckpointId = ckpt.id;
-            assistantMessage.checkpointId = ckpt.id;
-            this.emit({
-              message: { ...assistantMessage },
-              type: 'message_updated',
-            });
-            this.emit({ checkpoint: ckpt, type: 'checkpoint_created' });
-            await this.options.hooks?.onCheckpoint?.(ckpt);
+          if (outcome.madeProgress) turnMadeProgress = true;
+          if (outcome.nudgeMessage) {
+            transientDirective = outcome.nudgeMessage;
           }
-
-          this.setStatus(runId, 'executing_tools');
-          trace.toolCallCount += 1;
-          await this.options.hooks?.beforeToolCall?.({
-            args: parsedArgs,
-            toolName: toolDef.name,
-          });
-          this.emit({
-            args: parsedArgs,
-            toolCallId: tc.id,
-            toolName: toolDef.name,
-            type: 'tool_started',
-          });
-
-          let status: AiAuditEntry['status'] = 'succeeded';
-          let serializedResult = '';
-          let toolError = false;
-          let errMsg: string | undefined;
-
-          try {
-            const result = await runWithTimeout(
-              Promise.resolve(toolDef.execute(parsedArgs, execCtx)),
-              this.toolTimeoutMs,
-              controller.signal,
-            );
-            if (result.mutated) mutatedInRun = true;
-            if (result.ok) {
-              consecutiveErrors = 0;
-            } else {
-              toolError = true;
-              status = 'failed';
-              errMsg = result.error;
-              consecutiveErrors += 1;
-            }
-            serializedResult = JSON.stringify(result);
-          } catch (error) {
-            toolError = true;
-            consecutiveErrors += 1;
-            const rawErr =
-              error instanceof Error ? error.message : String(error);
-            if (rawErr.startsWith('TOOL_TIMEOUT')) {
-              status = 'timeout';
-            } else if (rawErr === 'TOOL_ABORTED') {
-              status = 'aborted';
-            } else {
-              status = 'failed';
-            }
-            errMsg = redactSecrets(rawErr);
-            serializedResult = JSON.stringify({ error: errMsg, ok: false });
+          if (!pauseReason && outcome.pauseDecision) {
+            pauseReason = outcome.pauseDecision;
           }
+        }
 
-          const truncated = truncateToolOutput(serializedResult);
-          const durationMs = Date.now() - startedAt;
+        if (pauseReason) {
+          break;
+        }
 
-          const auditEntry: AiAuditEntry = {
-            approval: approvalTag,
-            argsSummary: summarizeRedactedArgs(parsedArgs),
-            durationMs,
-            error: errMsg,
-            id: `audit_${Date.now()}_${tc.id}`,
-            mode: params.mode,
-            riskLevel: toolDef.riskLevel,
-            status,
-            timestamp: Date.now(),
-            toolCallId: tc.id,
-            toolName: toolDef.name,
+        // 5. 评估本轮是否取得实质进展（避免无意义的重复/空转）
+        const digestAfter = computeWorkspaceDigest(
+          this.options.getOverview(),
+          this.planSteps,
+        );
+        const progressDecision = guard.recordTurnProgress(
+          turnMadeProgress || digestAfter !== digestBefore,
+        );
+        if (progressDecision.action === 'pause') {
+          pauseReason = {
+            message: progressDecision.message,
+            stopReason: progressDecision.stopReason,
           };
-          this.options.traceCollector.recordAudit(auditEntry);
-          await this.options.hooks?.afterToolCall?.(auditEntry);
-
-          const toolMsg: CanonicalMessage = {
-            content: truncated.text,
-            createdAt: Date.now(),
-            id: `tool_${tc.id}`,
-            role: 'tool',
-            toolCallId: tc.id,
-            toolDurationMs: durationMs,
-            toolError,
-            toolName: tc.name,
-          };
-          conversation.push(toolMsg);
-          this.emit({ message: toolMsg, type: 'message_added' });
-          this.emit({
-            entry: auditEntry,
-            resultText: truncated.text,
-            type: 'tool_finished',
-          });
-
-          if (consecutiveErrors >= this.maxConsecutiveErrors) {
-            throw new Error(
-              `连续 ${consecutiveErrors} 次工具调用失败，已触发错误熔断`,
-            );
-          }
+          break;
         }
       }
 
-      trace.status = 'completed';
-      trace.endedAt = Date.now();
-      this.options.traceCollector.recordTrace(trace);
+      // 6. 暂停态：结算计划 + 执行无工具优雅收束轮次
+      if (pauseReason) {
+        finalizePlan(pauseReason.stopReason);
+        const summary = await this.executeWrapUpTurn({
+          adapter,
+          controller,
+          conversation,
+          maxTokens: modelLimits.maxOutputTokens,
+          params,
+          pauseMessage: pauseReason.message,
+          runId,
+          stopReason: pauseReason.stopReason,
+          trace,
+        });
+        finishWithMetrics('paused', pauseReason.stopReason);
+        this.setStatus(runId, 'paused');
+        this.emit({
+          reason: pauseReason.stopReason,
+          summary,
+          type: 'run_paused',
+        });
+        this.emit({ trace: { ...trace }, type: 'run_finished' });
+        await this.options.hooks?.afterRun?.(trace);
+        return {
+          messages: conversation,
+          stopReason: pauseReason.stopReason,
+          trace,
+        };
+      }
+
+      // 自然结束：同样结算模型遗忘关闭的悬空 in_progress 步骤
+      finalizePlan('end_turn');
+      finishWithMetrics('completed', 'end_turn');
       this.setStatus(runId, 'completed');
       this.emit({ trace: { ...trace }, type: 'run_finished' });
       await this.options.hooks?.afterRun?.(trace);
-      return { messages: conversation, trace };
+      return { messages: conversation, stopReason: 'end_turn', trace };
     } catch (error) {
       const isAbort =
         controller.signal.aborted ||
         (error instanceof Error && error.name === 'AbortError');
       const errObj = error instanceof Error ? error : new Error(String(error));
+      const stopReason: AgentStopReason = isAbort ? 'aborted' : 'error';
 
-      trace.status = isAbort ? 'aborted' : 'failed';
-      trace.endedAt = Date.now();
+      finalizePlan(stopReason);
+      finishWithMetrics(isAbort ? 'aborted' : 'failed', stopReason);
       trace.error = isAbort ? '用户已中止' : redactSecrets(errObj.message);
       this.options.traceCollector.recordTrace(trace);
 
@@ -771,7 +741,7 @@ export class AgentHarness {
       this.setStatus(runId, isAbort ? 'aborted' : 'failed');
       this.emit({ trace: { ...trace }, type: 'run_finished' });
       await this.options.hooks?.afterRun?.(trace);
-      return { messages: conversation, trace };
+      return { messages: conversation, stopReason, trace };
     } finally {
       if (this.abortController === controller) {
         this.abortController = null;
@@ -795,11 +765,14 @@ export class AgentHarness {
   private async executeSchemaPatchFlow(args: {
     controller: AbortController;
     conversation: CanonicalMessage[];
+    maxTokens: number;
     params: {
+      contextAttachments?: AiContextAttachment[];
       input: string;
       mode: AiMode;
       model: string;
       provider: AiProviderConfig;
+      thinkingEnabled?: boolean;
     };
     runId: string;
     trace: HarnessRunTrace;
@@ -808,6 +781,7 @@ export class AgentHarness {
       args.params.provider.protocol,
     );
     const systemPrompt = buildSystemPrompt({
+      contextAttachments: args.params.contextAttachments,
       dataDictionary: this.options.dataDictionary,
       knowledgeBase: this.options.knowledgeBase,
       mode: 'schema-patch',
@@ -840,10 +814,12 @@ export class AgentHarness {
 
     for await (const evt of adapter.streamChat({
       jsonMode: false,
+      maxTokens: args.maxTokens,
       messages: requestMessages,
       model: args.params.model,
       provider: args.params.provider,
       signal: args.controller.signal,
+      thinkingEnabled: args.params.thinkingEnabled,
     })) {
       switch (evt.type) {
         case 'reasoning_delta': {
@@ -884,13 +860,13 @@ export class AgentHarness {
         assistantMsg.content,
       );
     } catch (firstError) {
-      // 最多自动修复一次
       const fixPrompt = buildJsonFixPrompt(
         assistantMsg.content,
         firstError instanceof Error ? firstError.message : String(firstError),
       );
       let fixedText = '';
       for await (const evt of adapter.streamChat({
+        maxTokens: args.maxTokens,
         messages: sanitizeMessagesForRequest(
           [
             {
@@ -922,6 +898,534 @@ export class AgentHarness {
     this.emit({ message: { ...assistantMsg }, type: 'message_updated' });
     this.emit({ proposal, type: 'patch_proposed' });
     return proposal;
+  }
+
+  private async executeSingleToolCall(args: {
+    assistantId: string;
+    assistantMessage: CanonicalMessage;
+    controller: AbortController;
+    getCreatedCheckpointId: () => string | undefined;
+    guard: LoopGuard;
+    mode: AiMode;
+    onCheckpointCreated: (id: string) => void;
+    paramsInput: string;
+    runId: string;
+    tc: CanonicalToolCall;
+    trace: HarnessRunTrace;
+  }): Promise<ToolCallExecutionOutcome> {
+    const {
+      assistantId,
+      assistantMessage,
+      controller,
+      guard,
+      mode,
+      paramsInput,
+      runId,
+      tc,
+      trace,
+    } = args;
+
+    const repeatCheck = guard.checkToolCallRepeat(
+      tc.name,
+      canonicalizeArgs(tc.arguments),
+    );
+    if (repeatCheck.action === 'nudge') {
+      this.emit({
+        message: repeatCheck.message,
+        reason: repeatCheck.reason,
+        type: 'loop_nudge',
+      });
+      return {
+        madeProgress: false,
+        mutated: false,
+        nudgeMessage: repeatCheck.message,
+        toolMsg: {
+          content: JSON.stringify({
+            hint: repeatCheck.message,
+            ok: false,
+            repeated: true,
+          }),
+          createdAt: Date.now(),
+          id: `tool_${tc.id}`,
+          role: 'tool',
+          toolCallId: tc.id,
+          toolDurationMs: 0,
+          toolError: true,
+          toolName: tc.name,
+        },
+      };
+    }
+    if (repeatCheck.action === 'pause') {
+      return {
+        madeProgress: false,
+        mutated: false,
+        pauseDecision: {
+          message: repeatCheck.message,
+          stopReason: repeatCheck.stopReason,
+        },
+        toolMsg: {
+          content: JSON.stringify({
+            error: repeatCheck.message,
+            ok: false,
+            paused: true,
+          }),
+          createdAt: Date.now(),
+          id: `tool_${tc.id}`,
+          role: 'tool',
+          toolCallId: tc.id,
+          toolDurationMs: 0,
+          toolError: true,
+          toolName: tc.name,
+        },
+      };
+    }
+
+    const toolDef = this.options.toolRegistry.get(tc.name);
+    const startedAt = Date.now();
+    let parsedArgs: Record<string, unknown> = {};
+    try {
+      parsedArgs = tc.arguments
+        ? (JSON.parse(tc.arguments) as Record<string, unknown>)
+        : {};
+    } catch {
+      const errText = `工具 ${tc.name} 参数 JSON 解析失败`;
+      const errDecision = guard.recordToolError(`json:${tc.name}`);
+      return {
+        errorSig: `json:${tc.name}`,
+        madeProgress: false,
+        mutated: false,
+        ...(errDecision.action === 'nudge'
+          ? { nudgeMessage: errDecision.message }
+          : {}),
+        ...(errDecision.action === 'pause'
+          ? {
+              pauseDecision: {
+                message: errDecision.message,
+                stopReason: errDecision.stopReason,
+              },
+            }
+          : {}),
+        toolMsg: {
+          content: JSON.stringify({ error: errText, ok: false }),
+          createdAt: Date.now(),
+          id: `tool_${tc.id}`,
+          role: 'tool',
+          toolCallId: tc.id,
+          toolDurationMs: 0,
+          toolError: true,
+          toolName: tc.name,
+        },
+      };
+    }
+
+    if (!toolDef || !this.options.toolRegistry.isEnabled(tc.name)) {
+      const errText = `工具不存在或已禁用: ${tc.name}`;
+      const errDecision = guard.recordToolError(`disabled:${tc.name}`);
+      return {
+        errorSig: `disabled:${tc.name}`,
+        madeProgress: false,
+        mutated: false,
+        ...(errDecision.action === 'nudge'
+          ? { nudgeMessage: errDecision.message }
+          : {}),
+        ...(errDecision.action === 'pause'
+          ? {
+              pauseDecision: {
+                message: errDecision.message,
+                stopReason: errDecision.stopReason,
+              },
+            }
+          : {}),
+        toolMsg: {
+          content: JSON.stringify({ error: errText, ok: false }),
+          createdAt: Date.now(),
+          id: `tool_${tc.id}`,
+          role: 'tool',
+          toolCallId: tc.id,
+          toolDurationMs: 0,
+          toolError: true,
+          toolName: tc.name,
+        },
+      };
+    }
+
+    const validationError = this.options.toolRegistry.validateArgs(
+      toolDef,
+      parsedArgs,
+    );
+    if (validationError) {
+      const errDecision = guard.recordToolError(
+        `validate:${tc.name}:${validationError.slice(0, 40)}`,
+      );
+      return {
+        errorSig: `validate:${tc.name}`,
+        madeProgress: false,
+        mutated: false,
+        ...(errDecision.action === 'nudge'
+          ? { nudgeMessage: errDecision.message }
+          : {}),
+        ...(errDecision.action === 'pause'
+          ? {
+              pauseDecision: {
+                message: errDecision.message,
+                stopReason: errDecision.stopReason,
+              },
+            }
+          : {}),
+        toolMsg: {
+          content: JSON.stringify({ error: validationError, ok: false }),
+          createdAt: Date.now(),
+          id: `tool_${tc.id}`,
+          role: 'tool',
+          toolCallId: tc.id,
+          toolDurationMs: 0,
+          toolError: true,
+          toolName: tc.name,
+        },
+      };
+    }
+
+    const execCtx: AiToolExecutionContext = {
+      getOverview: this.options.getOverview,
+      getPageSchema: this.options.getPageSchema,
+      getSelectedNode: this.options.getSelectedNode,
+      knowledgeBase: this.options.knowledgeBase,
+      mode,
+      onUpdatePlan: (steps) => {
+        this.planSteps = steps;
+        this.emit({ steps: [...steps], type: 'plan_updated' });
+      },
+      signal: controller.signal,
+    };
+
+    const decision = this.options.permissions.evaluate(
+      mode,
+      toolDef.name,
+      toolDef.riskLevel,
+    );
+    let approvalTag: AiAuditEntry['approval'] = 'allowed-policy';
+
+    if (decision === 'deny') {
+      const denyEntry: AiAuditEntry = {
+        approval: 'denied',
+        argsSummary: summarizeRedactedArgs(parsedArgs),
+        durationMs: 0,
+        error: `当前模式 (${mode}) 或权限规则禁止执行 ${toolDef.name}`,
+        id: `audit_${Date.now()}_${tc.id}`,
+        mode,
+        riskLevel: toolDef.riskLevel,
+        status: 'denied',
+        timestamp: Date.now(),
+        toolCallId: tc.id,
+        toolName: toolDef.name,
+      };
+      this.options.traceCollector.recordAudit(denyEntry);
+      return {
+        auditEntry: denyEntry,
+        madeProgress: false,
+        mutated: false,
+        toolMsg: {
+          content: JSON.stringify({
+            error: denyEntry.error,
+            ok: false,
+            rejected: true,
+          }),
+          createdAt: Date.now(),
+          id: `tool_${tc.id}`,
+          role: 'tool',
+          toolCallId: tc.id,
+          toolDurationMs: 0,
+          toolError: true,
+          toolName: tc.name,
+        },
+      };
+    }
+
+    if (decision === 'ask') {
+      this.setStatus(runId, 'awaiting_approval');
+      const impact = toolDef.summarizeImpact?.(parsedArgs, execCtx) ?? {
+        details: [summarizeRedactedArgs(parsedArgs)],
+        headline: `执行 ${toolDef.name}`,
+        riskLevel: toolDef.riskLevel,
+      };
+      const req: ApprovalRequest = {
+        args: parsedArgs,
+        id: `appr_${Date.now()}_${tc.id}`,
+        impact,
+        toolCallId: tc.id,
+        toolName: toolDef.name,
+      };
+      this.emit({ request: req, type: 'approval_required' });
+      const answer = await this.options.requestApproval(req, controller.signal);
+      this.emit({
+        decision: answer,
+        requestId: req.id,
+        type: 'approval_resolved',
+      });
+
+      if (answer === 'deny') {
+        const denyEntry: AiAuditEntry = {
+          approval: 'denied',
+          argsSummary: summarizeRedactedArgs(parsedArgs),
+          durationMs: Date.now() - startedAt,
+          error: '用户已拒绝本次操作',
+          id: `audit_${Date.now()}_${tc.id}`,
+          mode,
+          riskLevel: toolDef.riskLevel,
+          status: 'denied',
+          timestamp: Date.now(),
+          toolCallId: tc.id,
+          toolName: toolDef.name,
+        };
+        this.options.traceCollector.recordAudit(denyEntry);
+        return {
+          auditEntry: denyEntry,
+          madeProgress: false,
+          mutated: false,
+          toolMsg: {
+            content: JSON.stringify({
+              error: '用户已拒绝执行该操作，请停止重试并说明已取消',
+              ok: false,
+              rejected: true,
+            }),
+            createdAt: Date.now(),
+            id: `tool_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            toolDurationMs: denyEntry.durationMs,
+            toolError: true,
+            toolName: tc.name,
+          },
+        };
+      }
+      if (answer === 'allow-session') {
+        this.options.permissions.allowForSession(toolDef.name);
+        approvalTag = 'allowed-session';
+      } else {
+        approvalTag = 'allowed-user';
+      }
+    }
+
+    // 首次写操作前创建事务检查点
+    if (toolDef.riskLevel !== 'read' && !args.getCreatedCheckpointId()) {
+      const ckpt = this.options.checkpoints.create(
+        this.options.getPageSchema(),
+        paramsInput.slice(0, 28) || 'AI 修改前',
+        assistantId,
+        `执行 ${toolDef.name} 前快照`,
+      );
+      args.onCheckpointCreated(ckpt.id);
+      assistantMessage.checkpointId = ckpt.id;
+      this.emit({
+        message: { ...assistantMessage },
+        type: 'message_updated',
+      });
+      this.emit({ checkpoint: ckpt, type: 'checkpoint_created' });
+      await this.options.hooks?.onCheckpoint?.(ckpt);
+    }
+
+    this.setStatus(runId, 'executing_tools');
+    trace.toolCallCount += 1;
+    await this.options.hooks?.beforeToolCall?.({
+      args: parsedArgs,
+      toolName: toolDef.name,
+    });
+    this.emit({
+      args: parsedArgs,
+      toolCallId: tc.id,
+      toolName: toolDef.name,
+      type: 'tool_started',
+    });
+
+    let status: AiAuditEntry['status'] = 'succeeded';
+    let serializedResult = '';
+    let toolError = false;
+    let errMsg: string | undefined;
+    let mutated = false;
+    let guardDecision: ReturnType<LoopGuard['recordToolError']> | undefined;
+
+    try {
+      const result = await runWithTimeout(
+        Promise.resolve(toolDef.execute(parsedArgs, execCtx)),
+        this.toolTimeoutMs,
+        controller.signal,
+      );
+      if (result.mutated) mutated = true;
+      if (result.ok) {
+        guard.recordToolSuccess();
+      } else {
+        toolError = true;
+        status = 'failed';
+        errMsg = result.error;
+        guardDecision = guard.recordToolError(
+          `exec:${toolDef.name}:${(errMsg ?? '').slice(0, 40)}`,
+        );
+      }
+      serializedResult = JSON.stringify(result);
+    } catch (error) {
+      toolError = true;
+      const rawErr = error instanceof Error ? error.message : String(error);
+      if (rawErr.startsWith('TOOL_TIMEOUT')) {
+        status = 'timeout';
+      } else if (rawErr === 'TOOL_ABORTED') {
+        status = 'aborted';
+      } else {
+        status = 'failed';
+      }
+      errMsg = redactSecrets(rawErr);
+      guardDecision = guard.recordToolError(`throw:${toolDef.name}:${status}`);
+      serializedResult = JSON.stringify({ error: errMsg, ok: false });
+    }
+
+    const truncated = truncateToolOutput(serializedResult);
+    const durationMs = Date.now() - startedAt;
+
+    const auditEntry: AiAuditEntry = {
+      approval: approvalTag,
+      argsSummary: summarizeRedactedArgs(parsedArgs),
+      durationMs,
+      error: errMsg,
+      id: `audit_${Date.now()}_${tc.id}`,
+      mode,
+      riskLevel: toolDef.riskLevel,
+      status,
+      timestamp: Date.now(),
+      toolCallId: tc.id,
+      toolName: toolDef.name,
+    };
+    this.options.traceCollector.recordAudit(auditEntry);
+    await this.options.hooks?.afterToolCall?.(auditEntry);
+
+    if (guardDecision?.action === 'nudge') {
+      this.emit({
+        message: guardDecision.message,
+        reason: guardDecision.reason,
+        type: 'loop_nudge',
+      });
+    }
+
+    return {
+      auditEntry,
+      madeProgress: !toolError,
+      mutated,
+      ...(guardDecision?.action === 'nudge'
+        ? { nudgeMessage: guardDecision.message }
+        : {}),
+      ...(guardDecision?.action === 'pause'
+        ? {
+            pauseDecision: {
+              message: guardDecision.message,
+              stopReason: guardDecision.stopReason,
+            },
+          }
+        : {}),
+      toolMsg: {
+        content: truncated.text,
+        createdAt: Date.now(),
+        id: `tool_${tc.id}`,
+        role: 'tool',
+        toolCallId: tc.id,
+        toolDurationMs: durationMs,
+        toolError,
+        toolName: tc.name,
+      },
+    };
+  }
+
+  private async executeWrapUpTurn(args: {
+    adapter: ProviderAdapter;
+    controller: AbortController;
+    conversation: CanonicalMessage[];
+    maxTokens: number;
+    params: {
+      contextAttachments?: AiContextAttachment[];
+      mode: AiMode;
+      model: string;
+      provider: AiProviderConfig;
+      thinkingEnabled?: boolean;
+    };
+    pauseMessage: string;
+    runId: string;
+    stopReason: Extract<
+      AgentStopReason,
+      'budget_exhausted' | 'loop_detected' | 'stalled'
+    >;
+    trace: HarnessRunTrace;
+  }): Promise<string> {
+    const {
+      adapter,
+      controller,
+      conversation,
+      params,
+      pauseMessage,
+      runId,
+      stopReason,
+      trace,
+    } = args;
+
+    this.setStatus(runId, 'wrapping_up');
+    const wrapUpId = `wrapup_${Date.now()}`;
+    const wrapUpMsg: CanonicalMessage = {
+      content: '',
+      createdAt: Date.now(),
+      id: wrapUpId,
+      role: 'assistant',
+    };
+    conversation.push(wrapUpMsg);
+    this.emit({ message: { ...wrapUpMsg }, type: 'message_added' });
+
+    const directive = [
+      `本段运行已因「${stopReason}」暂停：${pauseMessage}`,
+      '当前禁止调用任何工具。请基于已有工具输出和任务计划，简洁输出：',
+      '1. 已完成的具体改动；',
+      '2. 尚未完成或受阻的步骤；',
+      '3. 点击「继续执行」后建议的下一步动作。',
+    ].join('\n');
+
+    try {
+      const systemPrompt = buildSystemPrompt({
+        contextAttachments: params.contextAttachments,
+        currentPlan: this.planSteps,
+        dataDictionary: this.options.dataDictionary,
+        knowledgeBase: this.options.knowledgeBase,
+        mode: params.mode,
+        overview: this.options.getOverview(),
+        transientDirective: directive,
+      });
+      const requestMessages = sanitizeMessagesForRequest(
+        conversation.slice(0, -1),
+        systemPrompt,
+      );
+
+      for await (const evt of adapter.streamChat({
+        maxTokens: args.maxTokens,
+        messages: requestMessages,
+        model: params.model,
+        provider: params.provider,
+        signal: controller.signal,
+        thinkingEnabled: false,
+      })) {
+        if (evt.type === 'text_delta') {
+          wrapUpMsg.content += evt.delta;
+          this.emit({
+            messageId: wrapUpId,
+            text: evt.delta,
+            type: 'text_delta',
+          });
+        } else if (evt.type === 'usage') {
+          wrapUpMsg.usage = evt.usage;
+          this.options.traceCollector.addUsage(trace, evt.usage);
+        }
+      }
+    } catch {
+      // 收束请求失败时优雅降级为确定性状态说明
+    }
+
+    if (!wrapUpMsg.content.trim()) {
+      wrapUpMsg.content = `${pauseMessage}（已完成 ${trace.toolCallCount} 次工具操作，当前画布结果已保留，点击「继续执行」可接着完成剩余步骤。）`;
+    }
+    this.emit({ message: { ...wrapUpMsg }, type: 'message_updated' });
+    return pauseMessage;
   }
 
   private setStatus(runId: string, next: HarnessStatus): void {

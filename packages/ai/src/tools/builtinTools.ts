@@ -404,6 +404,8 @@ export function createBuiltinTools(
             type: 'object',
           },
           position: {
+            description:
+              'in=插入目标容器内部末尾（向表单/容器内追加子组件必须用 in）；top/bottom/left/right=插入到目标节点同级前后（会成为兄弟节点，而非容器子节点）',
             enum: ['in', 'top', 'bottom', 'left', 'right'],
             type: 'string',
           },
@@ -428,6 +430,202 @@ export function createBuiltinTools(
             `插入方位: ${String(args.position ?? 'in')}`,
           ],
           headline: `新增组件 ${nodeType}`,
+          riskLevel: 'write',
+        };
+      },
+    },
+    {
+      description:
+        '向同一目标节点批量插入多个组件节点（一次调用完成多字段搭建，仅产生一条撤销记录并返回逐项结果）',
+      domain: 'canvas',
+      execute(args) {
+        const targetId =
+          typeof args.targetId === 'string' && args.targetId.trim()
+            ? args.targetId.trim()
+            : (bridge.pageSchema.schemas?.[0]?.id ?? 'root');
+        const position = (
+          args.position === 'top' ||
+          args.position === 'bottom' ||
+          args.position === 'left' ||
+          args.position === 'right'
+            ? args.position
+            : 'in'
+        ) as PositionType;
+        const slotName =
+          typeof args.slotName === 'string' && args.slotName.trim()
+            ? args.slotName.trim()
+            : undefined;
+        const rawItems = Array.isArray(args.items) ? args.items : [];
+        if (rawItems.length === 0) {
+          return { error: 'items 不能为空数组', ok: false };
+        }
+
+        const results: Array<{
+          error?: string;
+          field?: string;
+          id?: string;
+          index: number;
+          ok: boolean;
+          type?: string;
+        }> = [];
+        let addedCount = 0;
+        let lastAdded: ComponentSchema | undefined;
+        let cursorTargetId = targetId;
+
+        for (const [index, raw] of rawItems.entries()) {
+          const item = (raw ?? {}) as Record<string, unknown>;
+          let newNode: ComponentSchema;
+
+          if (item.node && typeof item.node === 'object') {
+            const normalizedList = normalizeAiNodeList([
+              deepClone(item.node as ComponentSchema),
+            ]);
+            if (normalizedList.length === 0) {
+              results.push({
+                error: '不能插入空的 form-item 节点，请直接插入输入控件',
+                index,
+                ok: false,
+              });
+              continue;
+            }
+            newNode = normalizedList[0];
+          } else {
+            const type = String(item.type ?? '').trim();
+            const cfg = bridge.getComponentConfig(type);
+            if (!cfg?.defaultSchema) {
+              results.push({
+                error: `未知组件类型: ${type}`,
+                index,
+                ok: false,
+                type,
+              });
+              continue;
+            }
+            newNode = deepClone(cfg.defaultSchema);
+            if (typeof item.label === 'string') newNode.label = item.label;
+            if (typeof item.field === 'string') newNode.field = item.field;
+            if (Array.isArray(item.rules)) {
+              newNode.rules = deepClone(item.rules) as ComponentSchema['rules'];
+            }
+            if (item.props && typeof item.props === 'object') {
+              newNode.props = {
+                ...newNode.props,
+                ...(item.props as Record<string, unknown>),
+              };
+            }
+          }
+
+          if (!newNode.type) {
+            results.push({ error: '节点缺少 type 字段', index, ok: false });
+            continue;
+          }
+          assignIdsRecursively(newNode);
+
+          const ok = insertSchema(
+            bridge.pageSchema.schemas,
+            cursorTargetId,
+            newNode,
+            position,
+            slotName,
+            {
+              validateChild: (parent, child) =>
+                safeValidateChild(bridge, parent, child),
+            },
+          );
+          if (!ok) {
+            results.push({
+              error: `插入失败：目标节点 ${cursorTargetId} 不存在或违反父子约束`,
+              index,
+              ok: false,
+              type: newNode.type,
+            });
+            continue;
+          }
+          // 同级向后插入（bottom/right）时推进游标，保持 items 原始顺序不被反转
+          if ((position === 'bottom' || position === 'right') && newNode.id) {
+            cursorTargetId = newNode.id;
+          }
+          addedCount += 1;
+          lastAdded = newNode;
+          results.push({
+            field: newNode.field,
+            id: newNode.id,
+            index,
+            ok: true,
+            type: newNode.type,
+          });
+        }
+
+        if (addedCount > 0) {
+          if (lastAdded) bridge.setSelectedNode(lastAdded);
+          bridge.pushHistory(`AI 批量添加 ${addedCount} 个组件`, true);
+        }
+
+        const failedCount = rawItems.length - addedCount;
+        return {
+          data: {
+            addedCount,
+            failedCount,
+            position,
+            results,
+            targetId,
+          },
+          ...(addedCount === 0 ? { error: '批量插入全部失败' } : {}),
+          mutated: addedCount > 0,
+          ok: addedCount > 0,
+        };
+      },
+      name: 'batch_add_nodes',
+      parameters: {
+        properties: {
+          position: {
+            description:
+              'in=插入目标容器内部末尾（向表单/容器内追加子组件必须用 in）；top/bottom/left/right=插入到目标节点同级前后（会成为兄弟节点，而非容器子节点）',
+            enum: ['in', 'top', 'bottom', 'left', 'right'],
+            type: 'string',
+          },
+          slotName: { type: 'string' },
+          targetId: { description: '目标节点 ID，默认为 root', type: 'string' },
+          items: {
+            description:
+              '待插入的节点数组，每项可传 type/label/field/props/rules 或完整 node 对象',
+            type: 'array',
+            items: {
+              properties: {
+                field: { type: 'string' },
+                label: { type: 'string' },
+                node: { type: 'object' },
+                props: { type: 'object' },
+                rules: { type: 'array' },
+                type: { type: 'string' },
+              },
+              type: 'object',
+            },
+          },
+        },
+        required: ['items'],
+        type: 'object',
+      },
+      riskLevel: 'write',
+      summarizeImpact(args) {
+        const items = Array.isArray(args.items) ? args.items : [];
+        const types = items
+          .map((item) => {
+            const obj = item as Record<string, unknown>;
+            return String(
+              (obj?.node as ComponentSchema | undefined)?.type ??
+                obj?.type ??
+                '?',
+            );
+          })
+          .slice(0, 8);
+        return {
+          details: [
+            `目标节点: ${String(args.targetId ?? 'root')}`,
+            `待插入数量: ${items.length}`,
+            `组件列表: ${types.join(', ')}${items.length > 8 ? '…' : ''}`,
+          ],
+          headline: `批量新增 ${items.length} 个组件`,
           riskLevel: 'write',
         };
       },
@@ -516,6 +714,8 @@ export function createBuiltinTools(
       parameters: {
         properties: {
           position: {
+            description:
+              'in=移入目标容器内部末尾（放入表单/容器内必须用 in）；top/bottom/left/right=移至目标节点同级前后（会成为兄弟节点）',
             enum: ['in', 'top', 'bottom', 'left', 'right'],
             type: 'string',
           },
@@ -718,7 +918,7 @@ export function createBuiltinTools(
     },
     {
       description:
-        '新增或修改页面 JS 方法（强约束为 { type: "JSFunction", value: string }）',
+        '新增或修改页面 JS 方法（强约束为 { type: "JSFunction", value: string }）。方法内 this 仅提供 find(id)/find(value, field)、state、pluginManager、publicMethods（严禁使用 this.$form / this.$message / this.$refs）；绑定事件请写入节点 node.on: { eventName: [{ type: "custom", methodName }] }',
       domain: 'methods',
       execute(args) {
         const name = String(args.name ?? '').trim();

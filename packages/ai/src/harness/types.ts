@@ -1,4 +1,5 @@
 import type {
+  AgentStopReason,
   AiAuditEntry,
   AiMode,
   AiSchemaPatchProposal,
@@ -20,9 +21,11 @@ export type HarnessStatus =
   | 'executing_tools'
   | 'failed'
   | 'idle'
+  | 'paused'
   | 'planning'
   | 'streaming'
-  | 'verifying';
+  | 'verifying'
+  | 'wrapping_up';
 
 export interface PermissionRule {
   decision: PermissionDecision;
@@ -75,10 +78,16 @@ export type HarnessEvent =
   | { entry: AiAuditEntry; resultText: string; type: 'tool_finished' }
   | { message: CanonicalMessage; type: 'message_added' }
   | { message: CanonicalMessage; type: 'message_updated' }
+  | {
+      message: string;
+      reason: 'approaching_budget' | 'repeat_call' | 'repeat_error';
+      type: 'loop_nudge';
+    }
   | { message: string; status?: number; type: 'error' }
   | { messageId: string; text: string; type: 'reasoning_delta' }
   | { messageId: string; text: string; type: 'text_delta' }
   | { proposal: AiSchemaPatchProposal; type: 'patch_proposed' }
+  | { reason: AgentStopReason; summary: string; type: 'run_paused' }
   | { request: ApprovalRequest; type: 'approval_required' }
   | { runId: string; status: HarnessStatus; type: 'status_changed' }
   | { runId: string; trace: HarnessRunTrace; type: 'run_started' }

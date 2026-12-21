@@ -86,18 +86,103 @@ function createCtx(bridge: DesignerHostBridge) {
   };
 }
 
-describe('builtinTools (20 tools)', () => {
-  it('注册恰好 20 个工具，且 ask 模式仅暴露 read 工具', () => {
+describe('builtinTools (21 tools)', () => {
+  it('注册恰好 21 个工具，且 ask 模式仅暴露 read 工具', () => {
     const bridge = createTestBridge();
     const registry = new ToolRegistry();
     registry.registerAll(createBuiltinTools(bridge));
-    expect(registry.list()).toHaveLength(20);
+    expect(registry.list()).toHaveLength(21);
     const askTools = registry.toProviderTools('ask');
     expect(
       askTools.every((t) => registry.get(t.name)?.riskLevel === 'read'),
     ).toBe(true);
     expect(askTools.some((t) => t.name === 'add_node')).toBe(false);
+    expect(askTools.some((t) => t.name === 'batch_add_nodes')).toBe(false);
     expect(askTools.some((t) => t.name === 'delete_node')).toBe(false);
+  });
+
+  it('batch_add_nodes 一次性插入多节点、仅写入一次历史并返回逐项结果', async () => {
+    const bridge = createTestBridge();
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const ctx = createCtx(bridge);
+    const batchAdd = registry.get('batch_add_nodes');
+    if (!batchAdd) throw new Error('missing batch_add_nodes');
+
+    const res = await batchAdd.execute(
+      {
+        targetId: 'root',
+        items: [
+          {
+            field: 'name',
+            label: '姓名',
+            rules: [{ message: '请输入姓名', required: true }],
+            type: 'input',
+          },
+          { type: 'unknown_widget' },
+          { label: '提交', type: 'button' },
+        ],
+      },
+      ctx,
+    );
+
+    expect(res.ok).toBe(true);
+    expect(res.mutated).toBe(true);
+    const data = res.data as {
+      addedCount: number;
+      failedCount: number;
+      results: Array<{ ok: boolean }>;
+    };
+    expect(data.addedCount).toBe(2);
+    expect(data.failedCount).toBe(1);
+    expect(data.results.map((r) => r.ok)).toEqual([true, false, true]);
+    expect(bridge.pageSchema.schemas[0].children).toHaveLength(2);
+    expect(bridge.pageSchema.schemas[0].children?.[0].rules).toHaveLength(1);
+    expect(bridge.pushHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('batch_add_nodes 在 position="bottom" 时保持 items 顺序不反转', async () => {
+    const bridge = createTestBridge({
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          label: '页面',
+          props: {},
+          type: 'page',
+          children: [
+            {
+              id: 'anchor',
+              input: true,
+              label: '锚点',
+              type: 'input',
+            },
+          ],
+        },
+      ],
+      vars: {},
+    });
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const batchAdd = registry.get('batch_add_nodes');
+    if (!batchAdd) throw new Error('missing batch_add_nodes');
+
+    const res = await batchAdd.execute(
+      {
+        position: 'bottom',
+        targetId: 'anchor',
+        items: [
+          { field: 'startTime', label: '开始时间', type: 'input' },
+          { field: 'endTime', label: '结束时间', type: 'input' },
+        ],
+      },
+      createCtx(bridge),
+    );
+
+    expect(res.ok).toBe(true);
+    const labels = bridge.pageSchema.schemas[0].children?.map((c) => c.label);
+    expect(labels).toEqual(['锚点', '开始时间', '结束时间']);
   });
 
   it('add_node 校验父子白名单并自动生成 id/field 与写入历史', async () => {

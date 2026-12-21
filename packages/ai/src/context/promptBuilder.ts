@@ -1,5 +1,6 @@
 import type {
   AiAssistantOptions,
+  AiContextAttachment,
   AiMode,
   HarnessPlanStep,
   PageContextOverview,
@@ -9,13 +10,37 @@ import type {
 import type { ComponentKnowledgeBase } from './componentKnowledge';
 
 export interface BuildPromptInput {
+  contextAttachments?: AiContextAttachment[];
   currentPlan?: HarnessPlanStep[];
   dataDictionary?: AiAssistantOptions['dataDictionary'];
   knowledgeBase: ComponentKnowledgeBase;
   mode: AiMode;
   overview: PageContextOverview;
   pageSchema?: PageSchema;
+  transientDirective?: string;
   verificationFeedback?: string[];
+}
+
+const MAX_ATTACHMENT_CHARS = 2000;
+const MAX_TOTAL_ATTACHMENT_CHARS = 6000;
+
+function formatContextAttachments(attachments?: AiContextAttachment[]): string {
+  if (!attachments || attachments.length === 0) return '';
+  let remaining = MAX_TOTAL_ATTACHMENT_CHARS;
+  const blocks: string[] = [];
+  for (const item of attachments) {
+    if (remaining <= 0) break;
+    const raw = (item.content ?? '').trim();
+    const limit = Math.min(MAX_ATTACHMENT_CHARS, remaining);
+    const body =
+      raw.length > limit ? `${raw.slice(0, limit)}\n...(内容过长已截断)` : raw;
+    remaining -= Math.min(raw.length, limit);
+    const header = `### @${item.label} [${item.kind}:${item.id}]${item.subtitle ? ` (${item.subtitle})` : ''}`;
+    blocks.push(body ? `${header}\n${body}` : header);
+  }
+  return blocks.length > 0
+    ? `## 用户显式引用的上下文 (@)\n${blocks.join('\n\n')}`
+    : '';
 }
 
 function formatDataDictionary(
@@ -38,16 +63,22 @@ function formatDataDictionary(
  */
 export function buildSystemPrompt(input: BuildPromptInput): string {
   const {
+    contextAttachments,
     currentPlan,
     dataDictionary,
     knowledgeBase,
     mode,
     overview,
     pageSchema,
+    transientDirective,
     verificationFeedback,
   } = input;
   const manifest = knowledgeBase.formatManifestForPrompt(60);
   const dictBlock = formatDataDictionary(dataDictionary);
+  const attachmentsBlock = formatContextAttachments(contextAttachments);
+  const directiveBlock = transientDirective
+    ? `## 当前轮次调度提醒\n${transientDirective}`
+    : '';
 
   const schemaContract = [
     '## aigen-designer Schema 硬性规范',
@@ -57,6 +88,9 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     '- **严禁生成 `form-item` 节点**：设计器会为表单输入组件（`input`/`select`/`number`/`date` 等）自动包裹 FormItem（`form-item` 本身不会渲染 `children`）。请将输入控件与按钮直接放入 `form.children`，在输入控件上设置 `input: true`, `field: "字段名"`, `label: "显示标签"`（不要把字段名塞进 `props.name`）。',
     '- **校验规则 `rules` 必须放在输入控件节点顶层 `node.rules`**（如 `{ id, type: "input", input: true, field: "name", label: "姓名", rules: [{ required: true, message: "请输入姓名", trigger: "blur" }], props: { ... } }`），**不要**放在 `props.rules`；`form` 设置 `labelWidth` 时需同时设置 `labelLayout: "fixed"`。',
     '- **按钮文字写在顶层 `label` 字段**（如 `{ type: "button", label: "提交", props: { type: "primary" } }`），不要写在 `props.text`。',
+    '- **事件绑定必须使用顶层 `node.on`（严禁使用 `node.events`）**：每个事件名的值必须是动作数组 `ActionsModel[]`。调用 `methods` 中自定义函数必须写成 `{ "type": "custom", "methodName": "方法名" }`（可选 `args`），**严禁**写 `{ "type": "action", "value": "..." }`；其他合法 `type` 仅限 `"component" | "custom" | "public" | "api" | "event" | "navigate"`。',
+    '- **页面方法 `methods` 运行时 `this` 上下文**：仅提供 `this.find(id)`、`this.find(value, queryField)`（如 `this.find("leave_form")` 或 `this.find("leaveForm", "props.name")`）、`this.findAll`、`this.findInstance`、`this.findInstanceAll`、`this.state`、`this.pluginManager`、`this.publicMethods`；**严禁臆造 `this.$form`、`this.$message`、`this.$notification`、`this.$refs`**。表单代理实例暴露 `getData()`、`setData(data)`、`validate()`、`resetData()`。',
+    '- **日期时间选择器**：统一使用 `type: "date"` + `props.showTime: true` + `props.format` / `props.valueFormat`（如 `"YYYY-MM-DD HH:mm:ss"`），不要臆造 `props.type: "datetime"`。',
     '- 在 `schema-patch` 模式下，优先直接往 `/schemas/0/children/-` 插入包含完整 `children` 的容器节点（如整个 `form` 对象），避免拆成过多依赖下标的零碎操作。',
     '- 遵守组件 `parents` / `children` 白名单与 `slots` 约束。',
   ].join('\n');
@@ -94,6 +128,7 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
       '每个操作对象仅允许 `op` 为 `"add" | "remove" | "replace"`，包含 JSON Pointer `path`，`add`/`replace` 包含 `value`。',
       schemaContract,
       workspaceBlock,
+      attachmentsBlock,
       '## 可用组件摘要',
       manifest,
       dictBlock,
@@ -110,6 +145,7 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
       '如需实际修改，请建议用户切换至 Agent 模式。',
       schemaContract,
       workspaceBlock,
+      attachmentsBlock,
       '## 可用组件摘要',
       manifest,
       dictBlock,
@@ -122,14 +158,18 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
   return [
     '你是 aigen-designer 的低代码页面构建 Agent，遵循 Plan → Execute → Observe → Verify → Repair 循环。',
     '## 工作准则',
-    '1. 多步构建任务先调用 `update_plan` 拆分步骤，执行期间保持状态更新。',
-    '2. **先查再改**：添加或修改节点前先确认父节点 ID，必要时调用 `get_component_detail` 查清属性/插槽/约束，切忌臆造不存在的组件类型或属性。',
-    '3. 若某个写/删操作被用户拒绝，立刻尊重用户决定并简洁收束，不要反复重试同一操作。',
-    '4. 每次批量修改结束后简明汇总改动内容及可验证点。',
+    '1. 多步构建任务先调用 `update_plan` 拆分步骤；每完成一步或结束前务必将对应步骤更新为 `completed`。',
+    '2. **读操作并行**：需要查询多个组件详情时，在**同一轮**并行发出全部 `get_component_detail` 调用。',
+    '3. **优先批量构建**：往同一容器添加 2 个及以上节点时优先调用 `batch_add_nodes` 一次插入，或在 `add_node` 中传入含完整 `children` 的容器子树，避免逐个字段往返；**向表单/容器内追加节点必须同时显式传入 `targetId`（如 `targetId: "leave_form"`）和 `position: "in"`**（`bottom` 表示同级下方兄弟节点，会跑到容器外！）。',
+    '4. **先查再改**：添加或修改节点前先确认父节点 ID 与组件属性/插槽/约束，切忌臆造不存在的组件类型或属性。',
+    '5. 若某个写/删操作被用户拒绝，立刻尊重用户决定并简洁收束，不要反复重试同一操作。',
+    '6. 每次批量修改结束后简明汇总改动内容及可验证点。',
     schemaContract,
     workspaceBlock,
+    attachmentsBlock,
     planBlock.trim(),
     verifyBlock.trim(),
+    directiveBlock,
     '## 可用组件摘要（详情请按需调用 get_component_detail）',
     manifest,
     dictBlock,

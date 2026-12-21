@@ -45,12 +45,20 @@ export interface TokenBudgetConfig {
   reserveOutputTokens: number;
 }
 
-export function resolveTokenBudget(contextWindow = 64_000): TokenBudgetConfig {
+export function resolveTokenBudget(
+  contextWindow = 64_000,
+  maxOutputTokens?: number,
+): TokenBudgetConfig {
   const safeWindow = Math.max(8192, contextWindow);
+  const defaultReserve = Math.min(8192, Math.floor(safeWindow * 0.15));
+  const reserveOutputTokens =
+    maxOutputTokens && maxOutputTokens > 0
+      ? Math.min(maxOutputTokens, Math.floor(safeWindow * 0.25))
+      : defaultReserve;
   return {
     compactionThresholdRatio: 0.75,
     contextWindow: safeWindow,
-    reserveOutputTokens: Math.min(8192, Math.floor(safeWindow * 0.15)),
+    reserveOutputTokens,
   };
 }
 

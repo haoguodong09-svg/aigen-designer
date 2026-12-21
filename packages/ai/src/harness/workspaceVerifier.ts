@@ -6,9 +6,22 @@ import type {
 
 import { normalizeImportedPageSchema } from '@aigen-designer/utils';
 
+const VALID_ACTION_TYPES = new Set([
+  'api',
+  'component',
+  'custom',
+  'event',
+  'navigate',
+  'public',
+]);
+
+const HALLUCINATED_THIS_API_RE =
+  /\bthis\.\$(form|message|notification|refs)\b/g;
+
 /**
  * 写后自检钩子（Workspace Verifier）：
- * 自动检查 Schema 结构合法性、重复 ID、约束白名单、废弃 script 字段及悬挂联动规则，
+ * 自动检查 Schema 结构合法性、重复 ID、约束白名单、废弃 script 字段、
+ * 事件绑定协议（node.on vs node.events）、方法体幻觉 API（this.$form 等）及悬挂联动规则，
  * 发现警告时反馈给 Agent 进行有限次自修复。
  */
 export function verifyWorkspaceSchema(
@@ -29,8 +42,72 @@ export function verifyWorkspaceSchema(
     );
   }
 
+  const methodsMap = schema.methods ?? {};
+  const methodNames = new Set(Object.keys(methodsMap));
+
+  for (const [name, def] of Object.entries(methodsMap)) {
+    if (!def || def.type !== 'JSFunction' || typeof def.value !== 'string') {
+      continue;
+    }
+    const hits = new Set<string>();
+    for (const match of def.value.matchAll(HALLUCINATED_THIS_API_RE)) {
+      hits.add(`this.$${match[1]}`);
+    }
+    if (hits.size > 0) {
+      warnings.push(
+        `方法 ${name} 调用了运行时不存在的上下文 API（${[...hits].join(', ')}），请改用 this.find(id) 操作表单/组件实例`,
+      );
+    }
+  }
+
   const seenIds = new Set<string>();
   const fields = new Set<string>();
+
+  const verifyNodeEvents = (node: ComponentSchema) => {
+    const nodeLabel = `${node.type}#${node.id ?? '?'}`;
+
+    if ('events' in (node as unknown as Record<string, unknown>)) {
+      warnings.push(
+        `节点 ${nodeLabel} 使用了无效的 events 字段，运行时只监听 node.on，请改为 on: { [eventName]: [{ type: "custom", methodName: "..." }] }`,
+      );
+    }
+
+    if (node.on && typeof node.on === 'object') {
+      for (const [eventName, actions] of Object.entries(node.on)) {
+        if (!Array.isArray(actions)) {
+          warnings.push(
+            `节点 ${nodeLabel} 的 on.${eventName} 必须是动作数组 ActionsModel[]`,
+          );
+          continue;
+        }
+        for (const action of actions) {
+          if (!action || typeof action !== 'object') {
+            warnings.push(
+              `节点 ${nodeLabel} 的 on.${eventName} 存在非对象动作项`,
+            );
+            continue;
+          }
+          if (!VALID_ACTION_TYPES.has(String(action.type ?? ''))) {
+            warnings.push(
+              `节点 ${nodeLabel} 的 on.${eventName} 使用了无效动作 type "${String(action.type ?? '')}"（合法值: component/custom/public/api/event/navigate）`,
+            );
+            continue;
+          }
+          if (action.type === 'custom') {
+            if (!action.methodName) {
+              warnings.push(
+                `节点 ${nodeLabel} 的 on.${eventName} 缺少 custom 动作的 methodName`,
+              );
+            } else if (!methodNames.has(action.methodName)) {
+              warnings.push(
+                `节点 ${nodeLabel} 的 on.${eventName} 引用了不存在的方法: ${action.methodName}`,
+              );
+            }
+          }
+        }
+      }
+    }
+  };
 
   const walk = (node: ComponentSchema, parent: ComponentSchema | null) => {
     if (!node || !node.type) {
@@ -42,6 +119,14 @@ export function verifyWorkspaceSchema(
         `检测到内部封装组件 ${node.type}#${node.id ?? '?'}：它不会渲染 children，请改为将输入控件直接放入 form.children`,
       );
     }
+    if (
+      node.type === 'date' &&
+      (node.props?.type === 'datetime' || node.props?.type === 'datetimerange')
+    ) {
+      warnings.push(
+        `节点 ${node.type}#${node.id ?? '?'} 使用了 props.type="${String(node.props.type)}"，请优先改为 props.type="date"（或 "daterange"）并配合 props.showTime=true`,
+      );
+    }
     if (node.id) {
       if (seenIds.has(node.id)) {
         warnings.push(`存在重复节点 ID: ${node.id}`);
@@ -49,6 +134,8 @@ export function verifyWorkspaceSchema(
       seenIds.add(node.id);
     }
     if (node.field) fields.add(node.field);
+
+    verifyNodeEvents(node);
 
     if (parent) {
       const parentCfg = getComponentConfig(parent.type);

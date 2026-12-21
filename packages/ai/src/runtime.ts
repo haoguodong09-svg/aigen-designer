@@ -1,8 +1,10 @@
 import type { PluginManager } from '@aigen-designer/manager';
 import type {
+  AgentStopReason,
   AiAssistantOptions,
   AiAuditEntry,
   AiConfirmPolicy,
+  AiContextAttachment,
   AiMode,
   AiProviderConfig,
   AiSchemaPatchProposal,
@@ -75,8 +77,10 @@ export interface AiRuntimeController {
   discoverModelsForProvider: (
     provider: AiProviderConfig,
   ) => Promise<DiscoveredModel[]>;
+  dismissPausedRun: () => void;
   harnessStatus: import('vue').Ref<HarnessStatus>;
   isOpen: import('vue').Ref<boolean>;
+  knowledgeBase: ComponentKnowledgeBase;
   lastError: import('vue').Ref<null | string>;
   mcpStates: import('vue').Ref<ExternalMcpServerState[]>;
   nodeCopilotBusy: import('vue').Ref<boolean>;
@@ -85,6 +89,10 @@ export interface AiRuntimeController {
   nodeCopilotTargetId: import('vue').Ref<null | string>;
   openDrawer: () => void;
   openNodeCopilot: (nodeId: string) => void;
+  pausedRun: import('vue').Ref<null | {
+    reason: AgentStopReason;
+    summary: string;
+  }>;
   pendingApproval: import('vue').Ref<ApprovalRequest | null>;
   permissions: PermissionEngine;
   planSteps: import('vue').Ref<HarnessPlanStep[]>;
@@ -95,11 +103,16 @@ export interface AiRuntimeController {
   removeMcpServer: (serverId: string) => Promise<void>;
   resolveApproval: (decision: ApprovalResponse) => void;
   restoreCheckpoint: (checkpointId: string) => boolean;
+  resumeRun: () => Promise<void>;
   runNodeCopilot: (instruction: string) => Promise<void>;
   saveProviderApiKey: (providerId: string, plainKey: string) => Promise<void>;
-  sendMessage: (text: string) => Promise<void>;
+  sendMessage: (
+    text: string,
+    contextAttachments?: AiContextAttachment[],
+  ) => Promise<void>;
   setConfirmPolicy: (policy: AiConfirmPolicy) => void;
   setMode: (mode: AiMode) => void;
+  setThinkingEnabled: (enabled: boolean) => void;
   settings: import('vue').Ref<PersistedAiSettings>;
   setToolEnabled: (name: string, enabled: boolean) => void;
   stopRun: () => void;
@@ -166,6 +179,9 @@ export function createAiRuntime(
   const lastError = ref<null | string>(null);
   const harnessStatus = ref<HarnessStatus>('idle');
   const planSteps = ref<HarnessPlanStep[]>([]);
+  const pausedRun = ref<null | { reason: AgentStopReason; summary: string }>(
+    null,
+  );
   const pendingApproval = ref<ApprovalRequest | null>(null);
   const traces = ref<HarnessRunTrace[]>([]);
   const audits = ref<AiAuditEntry[]>([]);
@@ -243,6 +259,7 @@ export function createAiRuntime(
   );
 
   const harness = new AgentHarness({
+    budget: options.budget,
     checkpoints,
     dataDictionary: options.dataDictionary,
     getComponentConfig: bridge.getComponentConfig,
@@ -250,7 +267,7 @@ export function createAiRuntime(
     getPageSchema: () => host.pageSchema,
     getSelectedNode: () => host.state.selectedNode,
     knowledgeBase,
-    maxToolRounds: options.maxToolRounds ?? 8,
+    maxToolRounds: options.maxToolRounds ?? 16,
     permissions,
     providerRegistry,
     requestApproval(request, signal) {
@@ -316,6 +333,11 @@ export function createAiRuntime(
 
         break;
       }
+      case 'run_paused': {
+        pausedRun.value = { reason: evt.reason, summary: evt.summary };
+
+        break;
+      }
       case 'status_changed': {
         harnessStatus.value = evt.status;
 
@@ -364,10 +386,12 @@ export function createAiRuntime(
   }
 
   async function saveProviderApiKey(providerId: string, plainKey: string) {
-    await vault.setSecret(`provider:${providerId}`, plainKey);
+    const cleanedKey = plainKey.trim().replace(/^Bearer\s+/i, '');
+    await vault.setSecret(`provider:${providerId}`, cleanedKey);
     const provider = settings.value.providers.find((p) => p.id === providerId);
     if (provider) {
       provider.apiKeyVaultId = `provider:${providerId}`;
+      settings.value = { ...settings.value };
       persistSettings();
     }
   }
@@ -375,9 +399,6 @@ export function createAiRuntime(
   async function resolveRuntimeProvider(
     provider: AiProviderConfig,
   ): Promise<AiProviderConfig> {
-    if (provider.useProxy && provider.proxyUrl) {
-      return { ...provider, apiKey: undefined };
-    }
     const vaultId = provider.apiKeyVaultId ?? `provider:${provider.id}`;
     const apiKey = await vault.getSecret(vaultId);
     return { ...provider, apiKey };
@@ -415,6 +436,11 @@ export function createAiRuntime(
     persistSettings();
   }
 
+  function setThinkingEnabled(enabled: boolean) {
+    settings.value.thinkingEnabled = enabled;
+    persistSettings();
+  }
+
   function setConfirmPolicy(policy: AiConfirmPolicy) {
     settings.value.confirmPolicy = policy;
     permissions.setPolicy(policy);
@@ -434,6 +460,7 @@ export function createAiRuntime(
     conversations.value.unshift(conv);
     activeConversationId.value = conv.id;
     planSteps.value = [];
+    pausedRun.value = null;
     lastError.value = null;
     saveConversations(conversations.value);
   }
@@ -445,6 +472,7 @@ export function createAiRuntime(
     const conv = conversations.value.find((c) => c.id === id);
     if (conv) settings.value.mode = conv.mode;
     planSteps.value = [];
+    pausedRun.value = null;
     lastError.value = null;
   }
 
@@ -469,10 +497,15 @@ export function createAiRuntime(
     if (approvalResolver) approvalResolver('deny');
   }
 
-  async function sendMessage(text: string) {
+  async function sendMessage(
+    text: string,
+    contextAttachments?: AiContextAttachment[],
+    isResume = false,
+  ) {
     const trimmed = text.trim();
     if (!trimmed) return;
     lastError.value = null;
+    pausedRun.value = null;
 
     const provider = activeProvider.value;
     if (!provider) {
@@ -501,12 +534,28 @@ export function createAiRuntime(
     const historyBefore = conv.messages.slice();
 
     await harness.runTurn({
+      contextAttachments,
       input: trimmed,
+      isResume,
       messages: historyBefore,
       mode: settings.value.mode,
       model: settings.value.activeModel || provider.model,
       provider: runtimeProvider,
+      thinkingEnabled: Boolean(settings.value.thinkingEnabled),
     });
+  }
+
+  async function resumeRun() {
+    if (!pausedRun.value) return;
+    await sendMessage(
+      '继续完成当前未完成的计划步骤（从当前画布状态与已有任务计划继续，不要重复已完成的改动）。',
+      undefined,
+      true,
+    );
+  }
+
+  function dismissPausedRun() {
+    pausedRun.value = null;
   }
 
   function restoreCheckpoint(checkpointId: string): boolean {
@@ -775,8 +824,10 @@ export function createAiRuntime(
     disabledTools,
     disconnectMcpServer,
     discoverModelsForProvider,
+    dismissPausedRun,
     harnessStatus,
     isOpen,
+    knowledgeBase,
     lastError,
     mcpStates,
     nodeCopilotBusy,
@@ -787,6 +838,7 @@ export function createAiRuntime(
       isOpen.value = true;
     },
     openNodeCopilot,
+    pausedRun,
     pendingApproval,
     permissions,
     planSteps,
@@ -797,11 +849,13 @@ export function createAiRuntime(
     removeMcpServer,
     resolveApproval,
     restoreCheckpoint,
+    resumeRun,
     runNodeCopilot,
     saveProviderApiKey,
     sendMessage,
     setConfirmPolicy,
     setMode,
+    setThinkingEnabled,
     settings,
     setToolEnabled,
     stopRun,

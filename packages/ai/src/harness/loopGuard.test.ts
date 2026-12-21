@@ -1,0 +1,120 @@
+import type { HarnessPlanStep } from '@aigen-designer/types';
+
+import { describe, expect, it } from 'vitest';
+
+import { LoopGuard, reconcilePlanSteps } from './loopGuard';
+
+describe('loopGuard', () => {
+  it('enforces multi-dimensional budget and soft approaching nudge', () => {
+    const guard = new LoopGuard({
+      budget: {
+        maxToolCalls: 10,
+        maxTotalTokens: 1000,
+        maxTurns: 5,
+        maxWallClockMs: 60_000,
+        softWrapUpTurnsLeft: 2,
+      },
+      now: 1000,
+    });
+
+    expect(
+      guard.checkPreTurnBudget({
+        now: 2000,
+        toolCallCount: 1,
+        totalTokens: 100,
+        turnCount: 1,
+      }),
+    ).toEqual({ action: 'continue' });
+
+    const soft = guard.checkPreTurnBudget({
+      now: 2000,
+      toolCallCount: 2,
+      totalTokens: 200,
+      turnCount: 3,
+    });
+    expect(soft.action).toBe('nudge');
+    if (soft.action === 'nudge') expect(soft.reason).toBe('approaching_budget');
+
+    const hitTurns = guard.checkPreTurnBudget({
+      now: 2000,
+      toolCallCount: 2,
+      totalTokens: 200,
+      turnCount: 5,
+    });
+    expect(hitTurns.action).toBe('pause');
+    if (hitTurns.action === 'pause') {
+      expect(hitTurns.stopReason).toBe('budget_exhausted');
+    }
+
+    const hitTokens = guard.checkPreTurnBudget({
+      now: 2000,
+      toolCallCount: 2,
+      totalTokens: 1000,
+      turnCount: 2,
+    });
+    expect(hitTokens.action).toBe('pause');
+
+    const hitClock = guard.checkPreTurnBudget({
+      now: 62_000,
+      toolCallCount: 2,
+      totalTokens: 100,
+      turnCount: 2,
+    });
+    expect(hitClock.action).toBe('pause');
+  });
+
+  it('nudges once on duplicate call before pausing with loop_detected', () => {
+    const guard = new LoopGuard({ budget: { maxRepeatInterventions: 1 } });
+
+    expect(guard.checkToolCallRepeat('get_vars', '{}').action).toBe('continue');
+
+    const second = guard.checkToolCallRepeat('get_vars', '{}');
+    expect(second.action).toBe('nudge');
+    if (second.action === 'nudge') expect(second.reason).toBe('repeat_call');
+
+    const third = guard.checkToolCallRepeat('get_vars', '{}');
+    expect(third.action).toBe('pause');
+    if (third.action === 'pause') {
+      expect(third.stopReason).toBe('loop_detected');
+    }
+
+    // 写操作变更后清空重复计数，允许再次读取同一节点验证变更结果
+    guard.resetRepeatCounts();
+    expect(guard.checkToolCallRepeat('get_vars', '{}').action).toBe('continue');
+  });
+
+  it('nudges before pausing on consecutive errors and tracks stall turns', () => {
+    const guard = new LoopGuard({
+      budget: { maxConsecutiveErrors: 3, maxStallTurns: 2 },
+    });
+
+    expect(guard.recordToolError('e1').action).toBe('continue');
+    expect(guard.recordToolError('e2').action).toBe('nudge');
+    const pausedErr = guard.recordToolError('e3');
+    expect(pausedErr.action).toBe('pause');
+    if (pausedErr.action === 'pause') {
+      expect(pausedErr.stopReason).toBe('stalled');
+    }
+
+    guard.recordToolSuccess();
+    expect(guard.recordTurnProgress(false).action).toBe('continue');
+    const stalled = guard.recordTurnProgress(false);
+    expect(stalled.action).toBe('pause');
+    if (stalled.action === 'pause') {
+      expect(stalled.stopReason).toBe('stalled');
+    }
+  });
+
+  it('reconciles dangling in_progress plan steps on termination', () => {
+    const steps: HarnessPlanStep[] = [
+      { id: '1', status: 'completed', title: '查组件' },
+      { id: '2', status: 'in_progress', title: '搭建表单' },
+      { id: '3', status: 'pending', title: '自检' },
+    ];
+    const next = reconcilePlanSteps(steps, 'budget_exhausted');
+    expect(next[0].status).toBe('completed');
+    expect(next[1].status).toBe('blocked');
+    expect(next[1].note).toContain('预算上限');
+    expect(next[2].status).toBe('pending');
+  });
+});
