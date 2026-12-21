@@ -22,6 +22,21 @@ const pageSchema: PageSchema = {
   canvas: {
     mode: 'desktop',
   },
+  methods: {
+    validateCustomCheck: {
+      type: 'JSFunction',
+      value: `function validateCustomCheck(_rule, value, callback) {
+  if (value === 'ok') {
+    callback?.();
+    return Promise.resolve();
+  }
+
+  const error = new Error('请输入 ok，其他内容 check 不通过');
+  callback?.(error);
+  return Promise.reject(error);
+}`,
+    },
+  },
   schemas: [
     {
       id: 'root',
@@ -68,22 +83,6 @@ const pageSchema: PageSchema = {
       ],
     },
   ],
-  script: `const { defineExpose } = aigen;
-
-function validateCustomCheck(_rule, value, callback) {
-  if (value === 'ok') {
-    callback?.();
-    return Promise.resolve();
-  }
-
-  const error = new Error('请输入 ok，其他内容 check 不通过');
-  callback?.(error);
-  return Promise.reject(error);
-}
-
-defineExpose({
-  validateCustomCheck,
-});`,
 };
 
 function syncMaterialVisible(visible: boolean) {
@@ -117,7 +116,11 @@ function handleSubmit(e: PageSchema) {
 }
 </script>
 <template>
-  <AigenDesigner ref="designerRef" title="自定义校验组件示例" @save="handleSubmit">
+  <AigenDesigner
+    ref="designerRef"
+    title="自定义校验组件示例"
+    @save="handleSubmit"
+  >
     <template #header-prefix>
       <div>欢迎使用AigenDesigner设计器</div>
     </template>

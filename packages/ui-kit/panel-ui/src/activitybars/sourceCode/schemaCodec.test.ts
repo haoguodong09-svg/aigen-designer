@@ -146,8 +146,22 @@ describe('parsePageSchemaDraft', () => {
   it('拒绝非法的页面级字段类型，避免写入后运行时崩溃', () => {
     const cases: Array<[Record<string, unknown>, string]> = [
       [{ css: 123, schemas: validSchema.schemas }, 'css 必须是字符串'],
-      [{ schemas: validSchema.schemas, script: [] }, 'script 必须是字符串'],
       [{ schemas: validSchema.schemas, vars: [] }, 'vars 必须是对象'],
+      [{ methods: [], schemas: validSchema.schemas }, 'methods 必须是对象'],
+      [
+        {
+          methods: { fn: { type: 'JSFunction', value: 123 } },
+          schemas: validSchema.schemas,
+        },
+        'methods.fn.value 必须是字符串',
+      ],
+      [
+        {
+          methods: { fn: { type: 'JSExpression', value: 'fn()' } },
+          schemas: validSchema.schemas,
+        },
+        "methods.fn.type 必须是 'JSFunction'",
+      ],
       [
         { reactiveRules: {}, schemas: validSchema.schemas },
         'reactiveRules 必须是数组',

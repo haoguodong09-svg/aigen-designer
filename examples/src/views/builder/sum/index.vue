@@ -10,6 +10,13 @@ const pageSchema = ref<PageSchema>({
   canvas: {
     mode: 'desktop',
   },
+  methods: {
+    test: {
+      type: 'JSFunction',
+      value:
+        "function test(e) {\n  setTimeout(() => {\n    const sum =\n      (aigen.find('1').getValue() ?? 0) + (aigen.find('2').getValue() ?? 0);\n    aigen.find('3').setValue(sum);\n  }, 1);\n}",
+    },
+  },
   schemas: [
     {
       id: 'root',
@@ -83,8 +90,6 @@ const pageSchema = ref<PageSchema>({
       ],
     },
   ],
-  script:
-    "const { defineExpose, find } = this;\n\nfunction test (e){\n    setTimeout(()=>{\n        const sum = (find('1').getValue()??0)+ (find('2').getValue()??0)\n         find('3').setValue(sum)\n    },1)\n}\n\n// 通过defineExpose暴露的函数或者属性\ndefineExpose({\n test \n})",
 });
 </script>
 

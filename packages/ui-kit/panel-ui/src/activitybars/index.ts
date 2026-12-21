@@ -24,14 +24,6 @@ export function setupActivitybar(pluginManager: PluginManager): void {
   });
 
   pluginManager.panel.registerActivitybar({
-    component: async () => await import('./pageScript/index.vue'),
-    icon: 'icon--aigen--terminal-rounded',
-    id: 'page_script_view',
-    sort: 250,
-    title: '页面 JS',
-  });
-
-  pluginManager.panel.registerActivitybar({
     component: async () => await import('./outline/outline.vue'),
     icon: 'icon--aigen--account-tree-outline-rounded',
     id: 'outline_view',
@@ -45,5 +37,13 @@ export function setupActivitybar(pluginManager: PluginManager): void {
     id: 'variables_view',
     sort: 400,
     title: '变量',
+  });
+
+  pluginManager.panel.registerActivitybar({
+    component: async () => await import('./pageScript/index.vue'),
+    icon: 'icon--aigen--terminal-rounded',
+    id: 'page_script_view',
+    sort: 500,
+    title: '页面 JS',
   });
 }

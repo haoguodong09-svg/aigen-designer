@@ -10,6 +10,18 @@ const pageSchema = ref<PageSchema>({
   canvas: {
     mode: 'desktop',
   },
+  methods: {
+    setDisabled: {
+      type: 'JSFunction',
+      value:
+        "function setDisabled(e) {\n  aigen.find('input_4606').setAttr('disabled', e);\n}",
+    },
+    test: {
+      type: 'JSFunction',
+      value:
+        "function test(e) {\n  aigen.find('input_4606').setAttr('hidden', e);\n}",
+    },
+  },
   schemas: [
     {
       id: 'root',
@@ -87,8 +99,6 @@ const pageSchema = ref<PageSchema>({
       ],
     },
   ],
-  script:
-    "const { defineExpose, find } = this;\n\nfunction test (e){\n    find('input_4606').setAttr('hidden',e)\n}\n\nfunction setDisabled (e){\n    find('input_4606').setAttr('disabled',e)\n}\n\n// 通过defineExpose暴露的函数或者属性\ndefineExpose({\n test,\n setDisabled\n})",
 });
 </script>
 

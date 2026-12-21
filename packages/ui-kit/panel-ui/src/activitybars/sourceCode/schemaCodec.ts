@@ -217,11 +217,36 @@ export function parsePageSchemaDraft(text: string): ParsePageSchemaResult {
   return { ok: true, schema: parsed as unknown as PageSchema };
 }
 
+const PAGE_SCHEMA_KEY_ORDER = [
+  'canvas',
+  'css',
+  'vars',
+  'schemas',
+  'reactiveRules',
+  'methods',
+] as const;
+
+export function orderPageSchemaKeys(schema: unknown): unknown {
+  if (!isPlainRecord(schema)) return schema;
+  const ordered: Record<string, unknown> = {};
+  for (const key of PAGE_SCHEMA_KEY_ORDER) {
+    if (Object.prototype.hasOwnProperty.call(schema, key)) {
+      ordered[key] = schema[key];
+    }
+  }
+  for (const key of Object.keys(schema)) {
+    if (!Object.prototype.hasOwnProperty.call(ordered, key)) {
+      ordered[key] = schema[key];
+    }
+  }
+  return ordered;
+}
+
 /**
- * 格式化页面 Schema 为编辑器文本。
+ * 格式化页面 Schema 为编辑器文本（固定顶层键顺序：canvas, css, vars, schemas, reactiveRules, methods）。
  */
 export function formatPageSchema(schema: unknown): string {
-  return JSON.stringify(schema ?? {}, null, 2);
+  return JSON.stringify(orderPageSchemaKeys(schema ?? {}), null, 2);
 }
 
 function legacyFindSchemaLine(text: string, id: string): null | number {
