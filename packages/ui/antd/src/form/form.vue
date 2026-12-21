@@ -3,7 +3,7 @@ import type { ComponentSchema, FormDataModel } from '@aigen-designer/types';
 
 import type { VNode } from 'vue';
 
-import { computed, ref } from 'vue';
+import { computed, ref, useAttrs } from 'vue';
 
 import { provideBuilderDisabled, useForm } from '@aigen-designer/hooks';
 import { Form } from 'ant-design-vue';
@@ -34,6 +34,9 @@ const props = withDefaults(
     scrollToFirstError: false,
   },
 );
+
+const emit = defineEmits<{ (e: 'finish', values: FormDataModel): void }>();
+const attrs = useAttrs();
 
 provideBuilderDisabled(computed(() => props.disabled));
 
@@ -103,7 +106,7 @@ const mountedForm = (vNode: VNode) => {
 };
 
 const formProps = computed(() => {
-  const recordProps = props.componentSchema!.props;
+  const recordProps = props.componentSchema?.props ?? {};
   let labelCol = recordProps.labelCol;
   let wrapperCol = recordProps.wrapperCol;
   if (recordProps.layout === 'vertical') {
@@ -116,21 +119,27 @@ const formProps = computed(() => {
     labelCol = {};
     wrapperCol = { flex: 1 };
   } else if (recordProps.labelLayout === 'fixed') {
-    // 兼容 旧版本 labelWidth 是 number 的情况
-    labelCol = {
-      flex: `${typeof recordProps.labelWidth === 'number' ? `${recordProps.labelWidth}px` : recordProps.labelWidth}`,
-    };
+    // 兼容 旧版本 labelWidth 是 number 的情况；缺省时避免输出 flex: 'undefined'
+    const width =
+      typeof recordProps.labelWidth === 'number'
+        ? `${recordProps.labelWidth}px`
+        : recordProps.labelWidth;
+    labelCol = width ? { flex: width } : labelCol;
     wrapperCol = { flex: 1 };
   }
 
   return {
+    ...attrs,
     ...recordProps,
+    ...(props.disabled ? { disabled: true } : {}),
     labelCol,
     wrapperCol,
   };
 });
 
-function onFinish() {}
+function onFinish(values: FormDataModel) {
+  emit('finish', values);
+}
 
 const children = computed(() => {
   return props.componentSchema!.children ?? [];

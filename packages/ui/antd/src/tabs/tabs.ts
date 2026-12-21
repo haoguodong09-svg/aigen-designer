@@ -10,21 +10,31 @@ export default defineComponent({
   props: {
     componentSchema: {
       default: () => ({}),
-      require: true,
+      required: true,
       type: Object as PropType<ComponentSchema>,
     },
   },
   setup(props, { slots }) {
     const modelValue = ref();
     watch(
-      () => props.componentSchema.props.defaultValue,
+      () => props.componentSchema?.props?.defaultValue,
       (newValue) => {
-        const tabPaneLabels = props.componentSchema.children?.map(
+        const tabPaneKeys = props.componentSchema?.children?.map(
+          (node) => node.id ?? node.label,
+        );
+        const tabPaneLabels = props.componentSchema?.children?.map(
           (node) => node.label,
         );
-        modelValue.value = tabPaneLabels?.includes(newValue)
-          ? newValue
-          : tabPaneLabels?.[0];
+        if (newValue && tabPaneKeys?.includes(newValue)) {
+          modelValue.value = newValue;
+        } else if (newValue && tabPaneLabels?.includes(newValue)) {
+          const matched = props.componentSchema?.children?.find(
+            (node) => node.label === newValue,
+          );
+          modelValue.value = matched?.id ?? matched?.label;
+        } else {
+          modelValue.value = tabPaneKeys?.[0];
+        }
       },
       {
         immediate: true,
@@ -38,8 +48,6 @@ export default defineComponent({
         modelValue.value = e;
       },
     }));
-
-    const children = props.componentSchema?.children ?? [];
 
     function findSchemaNodes(nodes: any[]): any[] {
       const result: any[] = [];
@@ -63,18 +71,20 @@ export default defineComponent({
           if (schemaNodes.length) {
             return schemaNodes.map((item: any) => {
               item.props = item.props || {};
-              item.props.key = item.props.schema.label ?? item.props.schema.id;
-              item.props.tab = item.props.schema.label ?? item.props.schema.id;
+              const s = item.props.schema;
+              item.props.key = s.id ?? s.label;
+              item.props.tab = s.props?.tab ?? s.label ?? s.id;
               return item;
             });
           }
 
-          // 直接渲染
-          return children.map((componentSchema: any) =>
+          // 直接渲染（动态读取保持响应式）
+          const children = props.componentSchema?.children ?? [];
+          return children.map((paneSchema: ComponentSchema) =>
             renderSlot(slots, 'node', {
-              componentSchema,
-              key: componentSchema.label,
-              tab: componentSchema.label,
+              componentSchema: paneSchema,
+              key: paneSchema.id ?? paneSchema.label,
+              tab: paneSchema.props?.tab ?? paneSchema.label ?? paneSchema.id,
             }),
           );
         },

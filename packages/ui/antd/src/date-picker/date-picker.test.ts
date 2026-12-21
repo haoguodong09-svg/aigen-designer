@@ -21,7 +21,7 @@ describe('aigenDatePicker', () => {
     expect(picker.props('showTime')).toBe(true);
   });
 
-  it('normalizes type="datetimerange" to RangePicker with picker="date" and showTime=true', () => {
+  it('normalizes type="datetimerange" to RangePicker with picker="date", array placeholder, and showTime=true', () => {
     const wrapper = mount(AigenDatePicker, {
       props: {
         type: 'datetimerange',
@@ -32,6 +32,7 @@ describe('aigenDatePicker', () => {
     expect(picker.exists()).toBe(true);
     expect(picker.props('picker')).toBe('date');
     expect(picker.props('showTime')).toBe(true);
+    expect(picker.props('placeholder')).toEqual(['请选择', '请选择']);
   });
 
   it('keeps explicit showTime and standard picker types intact', () => {

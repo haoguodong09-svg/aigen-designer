@@ -17,7 +17,7 @@ export default {
         group: '基础信息',
         label: '类型',
         props: {
-          clearable: true,
+          allowClear: true,
           options: [
             {
               label: 'primary',
@@ -53,7 +53,7 @@ export default {
         group: '基础信息',
         label: '操作类型',
         props: {
-          clearable: true,
+          allowClear: true,
           options: [
             {
               label: 'button',
@@ -87,7 +87,7 @@ export default {
         group: '基础信息',
         label: '链接打开方式',
         props: {
-          clearable: true,
+          allowClear: true,
           options: [
             {
               label: 'blank',
@@ -140,7 +140,7 @@ export default {
         group: '外观与布局',
         label: '形状',
         props: {
-          clearable: true,
+          allowClear: true,
           options: [
             {
               label: 'default',

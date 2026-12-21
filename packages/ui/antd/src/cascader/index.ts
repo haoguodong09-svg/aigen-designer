@@ -109,7 +109,7 @@ export default {
         field: 'props.showCheckedStrategy',
         label: '回显方式',
         props: {
-          clearable: true,
+          allowClear: true,
           options: [
             {
               label: '展示父级',

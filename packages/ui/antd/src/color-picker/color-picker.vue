@@ -259,6 +259,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div
+    v-bind="$attrs"
     class="aigen-antd-color-picker"
     :class="{ 'is-disabled': props.disabled }"
   >

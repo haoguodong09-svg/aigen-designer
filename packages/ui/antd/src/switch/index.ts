@@ -107,24 +107,13 @@ export default {
 } as ComponentConfigModel;
 
 function setDefaultValue(e: any) {
-  const defaultValue = e.values.props?.unCheckedValue || false;
-  // 如果unCheckedValue === ''，则在下一个事件循环中删除 unCheckedValue 属性
+  e.values.props ??= {};
+  const defaultValue = e.values.props.unCheckedValue ?? false;
   if (e.values.props.unCheckedValue === '') {
     delete e.values.props.unCheckedValue;
   }
-
-  // 如果checkedValue === ''，则在下一个事件循环中删除 checkedValue 属性
   if (e.values.props.checkedValue === '') {
     delete e.values.props.checkedValue;
   }
-
-  // 检查是否已经有了 props 对象，如果有，将默认值赋给 defaultValue 属性
-  if (e.values.props) {
-    e.values.props.defaultValue = defaultValue;
-  } else {
-    // 如果没有 props 对象，则创建一个新对象并添加 defaultValue 属性
-    e.values.props = {
-      defaultValue,
-    };
-  }
+  e.values.props.defaultValue = defaultValue;
 }

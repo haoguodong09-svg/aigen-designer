@@ -11,7 +11,7 @@ export default defineComponent({
   props: {
     componentSchema: {
       default: () => ({}),
-      require: true,
+      required: true,
       type: Object as PropType<ComponentSchema>,
     },
   },
@@ -19,26 +19,25 @@ export default defineComponent({
     const nodeAttrs = useNodeAttrs();
 
     return () => {
-      const componentSchema = {
-        ...props.componentSchema,
-        ...props.componentSchema?.props,
-      };
-      const children = componentSchema.children;
-      delete componentSchema.children;
+      const schemaProps = props.componentSchema?.props ?? {};
+      const children = props.componentSchema?.children ?? [];
 
-      // return h("div", "sdfsd");
       return h(
         TabPane,
         {
-          componentSchema,
+          ...schemaProps,
           ...nodeAttrs,
           'data-aigen-id': props.componentSchema?.id,
+          tab:
+            schemaProps.tab ??
+            props.componentSchema?.label ??
+            props.componentSchema?.id,
         },
         {
           default: () =>
             renderSlot(slots, 'edit-node', {}, () =>
-              children.map((componentSchema: any) =>
-                renderSlot(slots, 'node', { componentSchema }),
+              children.map((childSchema: ComponentSchema) =>
+                renderSlot(slots, 'node', { componentSchema: childSchema }),
               ),
             ),
         },

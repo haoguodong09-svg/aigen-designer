@@ -31,14 +31,15 @@ let urlString = '';
 watch(
   () => fileList.value,
   (list) => {
-    urlString = list!
-      .filter((file) => file.status === 'done')
+    urlString = (list ?? [])
+      .filter((file) => file.status === 'done' && file.url)
       .map((file) => file.url)
       .join(',');
     emits('update:modelValue', urlString);
     emits('change', urlString);
     formItemContext.onFieldChange();
   },
+  { deep: true },
 );
 // 处理传递进来的值
 watch(
@@ -47,7 +48,8 @@ watch(
     // urlString 等于 data 不进行处理
     if (urlString === modelValue) return;
 
-    if (modelValue === '') {
+    if (!modelValue) {
+      urlString = '';
       fileList.value = [];
       return;
     }
@@ -79,8 +81,10 @@ const handleChange = (info: UploadChangeParam): void => {
   if (info.file.status === 'done') {
     // Get this url from response in real world.
     const url: string | undefined =
-      info.file.response?.data?.url ?? info.file.response?.data;
-    if (!info.file.url && !url && typeof url !== 'string') {
+      info.file.response?.data?.url ??
+      info.file.response?.data ??
+      info.file.url;
+    if (!url || typeof url !== 'string') {
       info.file.status = 'error';
       message.error('上传失败');
       return;
@@ -111,8 +115,12 @@ const beforeUpload = (): void => {
 const getUploadProps = computed<UploadProps>(() => ({
   ...attrs,
   action: pluginManager.global.uploadFile ?? attrs.action,
-  headers: pluginManager.global.axiosConfig?.headers,
-  'onBefore-upload': beforeUpload,
+  beforeUpload:
+    (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
+  headers: {
+    ...pluginManager.global.axiosConfig?.headers,
+    ...(attrs.headers as Record<string, string> | undefined),
+  },
   onChange: handleChange,
   onPreview: handlePreview,
   'file-list': fileList.value,

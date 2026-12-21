@@ -54,22 +54,28 @@ export default defineComponent({
       const value = attrs.valueFormat ? formatValue(e) : e;
       emit('update:modelValue', value);
       emit('change', value);
-      emit('blur', value);
     }
     return () => {
       let cmp: any = DatePicker;
       const normalizedType = (props.type || 'date').toLowerCase();
       const baseType = normalizedType.replace(/range$/, '');
+      const isRange = normalizedType.includes('range');
       // Ant Design Vue DatePicker 仅接受 date/week/month/quarter/year/time，
       // 传入 datetime 会导致 vc-picker 的 needConfirmButton 为 false（缺失确定/此刻栏且无法提交）
       const picker = baseType === 'datetime' ? 'date' : baseType || 'date';
+      // RangePicker 要求 placeholder 为二元数组，传入字符串会被逐字符拆分为 ['请', '选']
+      const placeholder = isRange
+        ? Array.isArray(props.placeholder)
+          ? props.placeholder
+          : [props.placeholder || '请选择', props.placeholder || '请选择']
+        : props.placeholder;
 
       const compProps: Record<string, any> = {
         // 透传属性面板配置的其余 props（format/valueFormat/disabled 等）与事件
         ...attrs,
         'onUpdate:value': handleUpdate,
         picker,
-        placeholder: props.placeholder,
+        placeholder,
         value: props.modelValue,
       };
       // showTime 优先使用属性面板配置，未配置或为 undefined 时按类型兜底
@@ -78,7 +84,7 @@ export default defineComponent({
       }
 
       // 判断日期类型，渲染相应组件
-      if (normalizedType.includes('range')) {
+      if (isRange) {
         cmp = DatePicker.RangePicker;
       }
       return h(cmp, compProps);

@@ -72,7 +72,7 @@ export default {
         type: 'select',
       },
       {
-        field: 'props.maxLength',
+        field: 'props.maxlength',
         label: '最大输入长度',
         type: 'number',
       },
