@@ -10,6 +10,12 @@ import type { AiRuntimeController } from '../runtime';
 import { computed, onBeforeUnmount, ref } from 'vue';
 
 import { normalizeDiscoveredModel } from '../providers/modelDiscovery';
+import {
+  formatTokenCountCompact,
+  inferModelLimits,
+  resolveHarnessTokenBudget,
+  resolveModelLimits,
+} from '../providers/modelLimits';
 import { PROTOCOL_LABELS, PROVIDER_PRESETS } from '../providers/presets';
 import AiIcon from './components/AiIcon.vue';
 import AiSelect from './components/AiSelect.vue';
@@ -33,6 +39,39 @@ const errorMsg = ref('');
 const passphraseInput = ref('');
 const modelSearch = ref('');
 const newModelInput = ref('');
+const editingLimitsModelId = ref<null | string>(null);
+const draftContextWindow = ref('');
+const draftMaxOutputTokens = ref('');
+
+function isManual(ownedBy?: string): boolean {
+  return ownedBy === 'manual';
+}
+
+function getModelLimitsSummary(
+  modelId: string,
+  capabilities?: { contextWindow?: number; maxOutputTokens?: number },
+) {
+  const limits = resolveModelLimits(modelId, capabilities);
+  const harnessBudget = resolveHarnessTokenBudget(limits);
+  return {
+    badge: `${formatTokenCountCompact(limits.contextWindow)} / ${formatTokenCountCompact(limits.maxOutputTokens)}`,
+    title: `上下文窗口 ${limits.contextWindow.toLocaleString()} · 单次最大输出 ${limits.maxOutputTokens.toLocaleString()} · Harness 循环预算 ${harnessBudget.toLocaleString()}（点击覆写）`,
+  };
+}
+
+function toggleEditModelLimits(
+  modelId: string,
+  capabilities?: { contextWindow?: number; maxOutputTokens?: number },
+) {
+  if (editingLimitsModelId.value === modelId) {
+    editingLimitsModelId.value = null;
+    return;
+  }
+  const limits = resolveModelLimits(modelId, capabilities);
+  editingLimitsModelId.value = modelId;
+  draftContextWindow.value = String(limits.contextWindow);
+  draftMaxOutputTokens.value = String(limits.maxOutputTokens);
+}
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
 
 function clearStatusTimer() {
@@ -155,6 +194,9 @@ function addPresetProvider(presetId: string) {
   const preset = PROVIDER_PRESETS.find((p) => p.id === presetId);
   if (!preset) return;
   const id = `${preset.id}_${Date.now().toString(36)}`;
+  const defaultProxy =
+    props.runtime.settings.value.providers.find((p) => p.proxyUrl)?.proxyUrl ||
+    '/api/ai/proxy';
   const created: AiProviderConfig = {
     apiKeyVaultId: `provider:${id}`,
     baseUrl: preset.defaultBaseUrl,
@@ -165,9 +207,8 @@ function addPresetProvider(presetId: string) {
     name: preset.name,
     presetId: preset.id,
     protocol: preset.protocol,
-    proxyUrl:
-      props.runtime.settings.value.providers[0]?.proxyUrl || '/api/ai/proxy',
-    useProxy: false,
+    proxyUrl: defaultProxy,
+    useProxy: !preset.isLocal && Boolean(defaultProxy),
   };
   props.runtime.upsertProvider(created);
   editingId.value = id;
@@ -206,6 +247,52 @@ async function handleFetchModels() {
   } finally {
     fetching.value = false;
   }
+}
+
+function saveModelLimits(modelId: string, resetToDefault = false) {
+  const provider = selectedProvider.value;
+  if (!provider) return;
+  const defaults = inferModelLimits(modelId);
+  const nextCtx = resetToDefault
+    ? defaults.contextWindow
+    : Math.max(
+        4096,
+        Math.floor(Number(draftContextWindow.value) || defaults.contextWindow),
+      );
+  const nextOut = resetToDefault
+    ? defaults.maxOutputTokens
+    : Math.max(
+        256,
+        Math.min(
+          Math.floor(nextCtx * 0.5),
+          Math.floor(
+            Number(draftMaxOutputTokens.value) || defaults.maxOutputTokens,
+          ),
+        ),
+      );
+
+  const nextModels = providerModels.value.map((m) =>
+    m.id === modelId
+      ? {
+          ...m,
+          capabilities: {
+            ...m.capabilities,
+            contextWindow: nextCtx,
+            maxOutputTokens: nextOut,
+          },
+        }
+      : m,
+  );
+  props.runtime.upsertProvider({
+    ...provider,
+    fetchedModels: nextModels,
+  });
+  editingLimitsModelId.value = null;
+  setStatus(
+    resetToDefault
+      ? `已恢复「${modelId}」默认 Token 上限（${formatTokenCountCompact(nextCtx)} / ${formatTokenCountCompact(nextOut)}）`
+      : `已更新「${modelId}」Token 上限（${formatTokenCountCompact(nextCtx)} / ${formatTokenCountCompact(nextOut)}）`,
+  );
 }
 
 function handleAddManualModel() {
@@ -441,33 +528,7 @@ async function handleSwitchDeviceKey() {
               />
             </label>
 
-            <div class="ai-switch-row">
-              <div class="ai-switch-row__text">
-                <strong>代理转发模式</strong>
-                <span>隐藏浏览器密钥并避免跨域拦截</span>
-              </div>
-              <AiSwitch
-                aria-label="切换代理转发模式"
-                :model-value="selectedProvider.useProxy"
-                @update:model-value="updateField('useProxy', $event)"
-              />
-            </div>
-
-            <label v-if="selectedProvider.useProxy" class="ai-field">
-              <span class="ai-field__label">代理端点</span>
-              <input
-                class="ai-input is-mono"
-                :value="selectedProvider.proxyUrl ?? '/api/ai/proxy'"
-                @input="
-                  updateField(
-                    'proxyUrl',
-                    ($event.target as HTMLInputElement).value,
-                  )
-                "
-              />
-            </label>
-
-            <div v-else class="ai-field">
+            <div class="ai-field">
               <span class="ai-field__label">
                 API Key
                 <span
@@ -484,7 +545,11 @@ async function handleSwitchDeviceKey() {
                     :type="showKeyPlain ? 'text' : 'password'"
                     class="ai-input is-mono"
                     autocomplete="off"
-                    placeholder="输入后加密存入本地保险库"
+                    :placeholder="
+                      selectedProvider.useProxy
+                        ? '优先使用此 Key（留空则回退服务端 AI_API_KEY）'
+                        : '输入后加密存入本地保险库'
+                    "
                   />
                   <button
                     type="button"
@@ -507,7 +572,36 @@ async function handleSwitchDeviceKey() {
                   保存
                 </button>
               </div>
+              <span class="ai-field__hint">
+                同一服务商多把 Key 可点「+ 添加服务商」分别保存，互不覆盖。
+              </span>
             </div>
+
+            <div class="ai-switch-row">
+              <div class="ai-switch-row__text">
+                <strong>代理转发模式</strong>
+                <span>解决跨域或网络拦截；代理会透传上方独立 Key</span>
+              </div>
+              <AiSwitch
+                aria-label="切换代理转发模式"
+                :model-value="selectedProvider.useProxy"
+                @update:model-value="updateField('useProxy', $event)"
+              />
+            </div>
+
+            <label v-if="selectedProvider.useProxy" class="ai-field">
+              <span class="ai-field__label">代理端点</span>
+              <input
+                class="ai-input is-mono"
+                :value="selectedProvider.proxyUrl ?? '/api/ai/proxy'"
+                @input="
+                  updateField(
+                    'proxyUrl',
+                    ($event.target as HTMLInputElement).value,
+                  )
+                "
+              />
+            </label>
           </div>
 
           <div class="ai-section">
@@ -553,40 +647,92 @@ async function handleSwitchDeviceKey() {
                 />
               </div>
               <div class="ai-models__list">
-                <div
-                  v-for="m in filteredModels"
-                  :key="m.id"
-                  class="ai-model-item"
-                  :class="{
-                    'is-selected':
-                      runtime.settings.value.activeProviderId ===
-                        selectedProvider.id &&
-                      runtime.settings.value.activeModel === m.id,
-                  }"
-                  role="button"
-                  tabindex="0"
-                  @click="selectActiveModel(selectedProvider.id, m.id)"
-                  @keydown.enter.prevent="
-                    selectActiveModel(selectedProvider.id, m.id)
-                  "
-                >
-                  <span class="ai-model-item__id">{{ m.id }}</span>
-                  <span class="ai-model-item__caps">
-                    <i v-if="m.ownedBy === 'manual'" class="is-manual">手动</i>
-                    <i v-if="m.capabilities.toolCalling">工具</i>
-                    <i v-if="m.capabilities.thinking">推理</i>
-                    <i v-if="m.capabilities.vision">视觉</i>
+                <template v-for="m in filteredModels" :key="m.id">
+                  <div
+                    class="ai-model-item"
+                    :class="{
+                      'is-selected':
+                        runtime.settings.value.activeProviderId ===
+                          selectedProvider.id &&
+                        runtime.settings.value.activeModel === m.id,
+                    }"
+                    role="button"
+                    tabindex="0"
+                    @click="selectActiveModel(selectedProvider.id, m.id)"
+                    @keydown.enter.prevent="
+                      selectActiveModel(selectedProvider.id, m.id)
+                    "
+                  >
+                    <span class="ai-model-item__id">{{ m.id }}</span>
+                    <span class="ai-model-item__caps">
+                      <i v-if="isManual(m.ownedBy)" class="is-manual">手动</i>
+                      <button
+                        type="button"
+                        class="ai-model-item__limit"
+                        :title="
+                          getModelLimitsSummary(m.id, m.capabilities).title
+                        "
+                        @click.stop="
+                          toggleEditModelLimits(m.id, m.capabilities)
+                        "
+                      >
+                        {{ getModelLimitsSummary(m.id, m.capabilities).badge }}
+                      </button>
+                      <i v-if="m.capabilities.toolCalling">工具</i>
+                      <i v-if="m.capabilities.thinking">推理</i>
+                      <i v-if="m.capabilities.vision">视觉</i>
+                      <button
+                        type="button"
+                        class="ai-model-item__remove"
+                        :aria-label="`移除模型 ${m.id}`"
+                        title="移除模型"
+                        @click.stop="handleRemoveModel(m.id)"
+                      >
+                        <AiIcon name="x" :size="12" />
+                      </button>
+                    </span>
+                  </div>
+                  <div
+                    v-if="editingLimitsModelId === m.id"
+                    class="ai-model-limits-editor"
+                    @click.stop
+                  >
+                    <label class="ai-model-limits-editor__field">
+                      <span>上下文</span>
+                      <input
+                        v-model="draftContextWindow"
+                        type="number"
+                        min="4096"
+                        step="1024"
+                        class="ai-input is-mono"
+                      />
+                    </label>
+                    <label class="ai-model-limits-editor__field">
+                      <span>最大输出</span>
+                      <input
+                        v-model="draftMaxOutputTokens"
+                        type="number"
+                        min="256"
+                        step="1024"
+                        class="ai-input is-mono"
+                      />
+                    </label>
                     <button
                       type="button"
-                      class="ai-model-item__remove"
-                      :aria-label="`移除模型 ${m.id}`"
-                      title="移除模型"
-                      @click.stop="handleRemoveModel(m.id)"
+                      class="btn-inline"
+                      @click="saveModelLimits(m.id, false)"
                     >
-                      <AiIcon name="x" :size="12" />
+                      保存
                     </button>
-                  </span>
-                </div>
+                    <button
+                      type="button"
+                      class="btn-inline is-muted"
+                      @click="saveModelLimits(m.id, true)"
+                    >
+                      默认
+                    </button>
+                  </div>
+                </template>
               </div>
             </div>
             <div v-else class="ai-models-empty">
@@ -896,6 +1042,12 @@ async function handleSwitchDeviceKey() {
   color: var(--ai-text-secondary);
 }
 
+.ai-field__hint {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--ai-text-muted);
+}
+
 .ai-inline-status {
   font-size: 11px;
   font-weight: 400;
@@ -1049,6 +1201,57 @@ async function handleSwitchDeviceKey() {
 .ai-model-item__caps i.is-manual {
   background: var(--ai-primary-soft);
   color: var(--ai-primary);
+}
+
+.ai-model-item__limit {
+  height: 17px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--ai-surface-subtle);
+  color: var(--ai-text-secondary);
+  font-family: var(--ai-font-mono);
+  font-size: 9.5px;
+  line-height: 17px;
+  cursor: pointer;
+}
+
+.ai-model-item__limit:hover {
+  background: var(--ai-primary-soft);
+  color: var(--ai-primary);
+}
+
+.ai-model-limits-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px;
+  border-top: 1px dashed var(--ai-border);
+  background: var(--ai-surface-subtle);
+}
+
+.ai-model-limits-editor__field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--ai-text-muted);
+  white-space: nowrap;
+  flex: 1 1 130px;
+  min-width: 0;
+}
+
+.ai-model-limits-editor__field .ai-input {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.btn-inline.is-muted {
+  color: var(--ai-text-muted);
 }
 
 .ai-model-item__remove {

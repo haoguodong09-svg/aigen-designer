@@ -5,7 +5,15 @@ import { computed, ref } from 'vue';
 
 import AiIcon from './components/AiIcon.vue';
 
-const props = defineProps<{ steps: HarnessPlanStep[] }>();
+const props = withDefaults(
+  defineProps<{
+    isBusy?: boolean;
+    steps: HarnessPlanStep[];
+  }>(),
+  {
+    isBusy: false,
+  },
+);
 
 const collapsed = ref(false);
 
@@ -59,10 +67,15 @@ const progressPercent = computed(() =>
           :size="13"
         />
         <AiIcon
-          v-else-if="step.status === 'in_progress'"
+          v-else-if="step.status === 'in_progress' && isBusy"
           name="loader-circle"
           :size="13"
           spin
+        />
+        <AiIcon
+          v-else-if="step.status === 'in_progress' && !isBusy"
+          name="info"
+          :size="13"
         />
         <AiIcon
           v-else-if="step.status === 'blocked'"
@@ -70,7 +83,10 @@ const progressPercent = computed(() =>
           :size="13"
         />
         <span v-else class="ai-plan__dot" aria-hidden="true"></span>
-        <span class="ai-plan__text">{{ step.title }}</span>
+        <span class="ai-plan__text">
+          {{ step.title }}
+          <em v-if="step.note" class="ai-plan__note">（{{ step.note }}）</em>
+        </span>
       </li>
     </ul>
   </div>
@@ -180,5 +196,11 @@ const progressPercent = computed(() =>
 
 .ai-plan__item.is-in_progress .ai-plan__text {
   color: var(--ai-text);
+}
+
+.ai-plan__note {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--ai-text-muted);
 }
 </style>

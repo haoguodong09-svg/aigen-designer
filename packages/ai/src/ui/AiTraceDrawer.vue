@@ -18,6 +18,16 @@ const totalTokens = computed(() =>
   props.runtime.traces.value.reduce((sum, t) => sum + t.usage.totalTokens, 0),
 );
 
+function formatUsageSummary(usage: {
+  cachedTokens?: number;
+  completionTokens: number;
+  promptTokens: number;
+  totalTokens: number;
+}): string {
+  const cachedPart = usage.cachedTokens ? ` / 缓存 ${usage.cachedTokens}` : '';
+  return `Token ${usage.totalTokens}（输入 ${usage.promptTokens} / 输出 ${usage.completionTokens}${cachedPart}）`;
+}
+
 function exportJson() {
   const payload = JSON.stringify(
     {
@@ -120,8 +130,12 @@ function exportJson() {
             </span>
           </div>
           <div class="trace-item__meta">
-            Token {{ t.usage.totalTokens }}（输入 {{ t.usage.promptTokens }} /
-            输出 {{ t.usage.completionTokens }}）
+            {{ formatUsageSummary(t.usage) }}
+            <span v-if="t.wallClockMs">
+              · {{ (t.wallClockMs / 1000).toFixed(1) }}s
+            </span>
+            <span v-if="t.stopReason"> · {{ t.stopReason }}</span>
+            <span v-if="t.recoveryNudges"> · 纠偏 {{ t.recoveryNudges }}</span>
             <span v-if="t.compactions"> · 压缩 {{ t.compactions }} 次</span>
           </div>
           <div v-if="t.error" class="trace-item__err">{{ t.error }}</div>
@@ -318,5 +332,10 @@ function exportJson() {
 .status-pill.is-timeout {
   color: var(--ai-danger);
   background: var(--ai-danger-soft);
+}
+
+.status-pill.is-paused {
+  color: var(--ai-warning);
+  background: var(--ai-warning-soft);
 }
 </style>

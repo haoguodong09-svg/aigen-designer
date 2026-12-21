@@ -20,6 +20,7 @@ const props = withDefaults(
     options: AiSelectOption[];
     placeholder?: string;
     size?: 'md' | 'sm';
+    variant?: 'default' | 'pill';
   }>(),
   {
     actionMode: false,
@@ -29,6 +30,7 @@ const props = withDefaults(
     modelValue: '',
     placeholder: '请选择',
     size: 'md',
+    variant: 'default',
   },
 );
 
@@ -285,7 +287,14 @@ onBeforeUnmount(() => {
     ref="triggerRef"
     type="button"
     class="ai-select-trigger"
-    :class="[`is-${size}`, { 'is-open': isOpen, 'is-action': actionMode }]"
+    :class="[
+      `is-${size}`,
+      {
+        'is-action': actionMode,
+        'is-open': isOpen,
+        'is-pill': variant === 'pill',
+      },
+    ]"
     :style="maxWidth ? { maxWidth } : undefined"
     :disabled="disabled"
     :aria-label="ariaLabel"
@@ -387,6 +396,31 @@ onBeforeUnmount(() => {
   color: var(--ai-text-secondary);
   font-size: 11px;
   font-weight: 500;
+}
+
+.ai-select-trigger.is-pill {
+  height: 28px;
+  padding: 0 7px 0 9px;
+  gap: 3px;
+  border-color: transparent;
+  border-radius: 999px;
+  background-color: transparent;
+  color: var(--ai-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ai-select-trigger.is-pill:hover:not(:disabled) {
+  border-color: transparent;
+  background-color: var(--ai-surface-hover);
+  color: var(--ai-text);
+}
+
+.ai-select-trigger.is-pill.is-open {
+  border-color: transparent;
+  background-color: var(--ai-surface-hover);
+  color: var(--ai-text);
+  box-shadow: none;
 }
 
 .ai-select-trigger.is-action {

@@ -1,0 +1,197 @@
+import type { PageSchema } from '@aigen-designer/types';
+
+import { mount } from '@vue/test-utils';
+import { nextTick } from 'vue';
+
+import { beforeAll, describe, expect, it } from 'vitest';
+
+import { ComponentKnowledgeBase } from '../../context/componentKnowledge';
+import AiChatComposer from './AiChatComposer.vue';
+
+beforeAll(() => {
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+  }
+});
+
+function createWrapper(overrides: Record<string, unknown> = {}) {
+  const pageSchema: PageSchema = {
+    methods: {
+      handleSave: {
+        type: 'JSFunction',
+        value: 'function handleSave() {}',
+      },
+    },
+    schemas: [
+      {
+        id: 'root',
+        label: '页面',
+        type: 'page',
+        children: [{ id: 'btn_1', label: '提交按钮', type: 'button' }],
+      },
+    ],
+    vars: { userName: 'Alice' },
+  };
+
+  const kb = new ComponentKnowledgeBase(() => ({
+    button: {
+      component: {},
+      config: { action: [], attribute: [], event: [], slots: {} },
+      defaultSchema: { id: 'btn_tpl', label: '按钮', type: 'button' },
+      groupName: '基础元素',
+    },
+  }));
+
+  return mount(AiChatComposer, {
+    props: {
+      activeModel: 'GLM-5.3-Flash',
+      availableModels: ['GLM-5.3-Flash', 'deepseek-reasoner'],
+      isBusy: false,
+      knowledgeBase: kb,
+      mode: 'agent',
+      pageSchema,
+      selectedNode: pageSchema.schemas[0].children?.[0] ?? null,
+      thinkingEnabled: false,
+      tools: [],
+      vaultLocked: false,
+      ...overrides,
+    },
+  });
+}
+
+describe('aiChatComposer', () => {
+  it('opens @ mention menu, adds chip on Enter, deduplicates, and emits attachments on send', async () => {
+    const wrapper = createWrapper();
+    const textarea = wrapper.find('textarea');
+
+    await textarea.setValue('@提交');
+    await textarea.element.setSelectionRange(3, 3);
+    await textarea.trigger('input');
+    await nextTick();
+
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
+    await textarea.trigger('keydown', { key: 'Enter' });
+    await nextTick();
+
+    expect(wrapper.find('.ai-ctx-chip').exists()).toBe(true);
+    expect(wrapper.find('.ai-ctx-chip__label').text()).toBe('提交按钮');
+
+    await textarea.setValue('把颜色改成红色');
+    await textarea.trigger('keydown', { key: 'Enter' });
+    await nextTick();
+
+    const emitted = wrapper.emitted('send');
+    expect(emitted).toHaveLength(1);
+    expect(emitted?.[0]?.[0]).toBe('把颜色改成红色');
+    expect(
+      (emitted?.[0]?.[1] as Array<{ id: string }> | undefined)?.[0].id,
+    ).toBe('btn_1');
+  });
+
+  it('removes last chip with Backspace when input is empty', async () => {
+    const wrapper = createWrapper();
+    const textarea = wrapper.find('textarea');
+
+    await textarea.setValue('@提交');
+    await textarea.trigger('input');
+    await textarea.trigger('keydown', { key: 'Enter' });
+    await nextTick();
+    expect(wrapper.findAll('.ai-ctx-chip')).toHaveLength(1);
+
+    await textarea.trigger('keydown', { key: 'Backspace' });
+    await nextTick();
+    expect(wrapper.findAll('.ai-ctx-chip')).toHaveLength(0);
+  });
+
+  it('navigates / nested submenu and updates mode', async () => {
+    const wrapper = createWrapper();
+    const textarea = wrapper.find('textarea');
+
+    await textarea.setValue('/');
+    await textarea.trigger('input');
+    await nextTick();
+
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
+    // 第一项为「模式 >」，进入二级子菜单
+    await textarea.trigger('keydown', { key: 'ArrowRight' });
+    await nextTick();
+    expect(wrapper.find('.ai-cmenu__head-title').text()).toBe('切换运行模式');
+
+    // 选择第二项「只读问答」
+    await textarea.trigger('keydown', { key: 'ArrowDown' });
+    await textarea.trigger('keydown', { key: 'Enter' });
+    await nextTick();
+
+    expect(wrapper.emitted('updateMode')).toEqual([['ask']]);
+  });
+
+  it('toggles independent thinking pill and supports /think slash command', async () => {
+    const wrapper = createWrapper({ thinkingEnabled: false });
+    const thinkBtn = wrapper.find('.ai-think-pill');
+
+    expect(thinkBtn.attributes('aria-pressed')).toBe('false');
+    await thinkBtn.trigger('click');
+    expect(wrapper.emitted('updateThinking')).toEqual([[true]]);
+
+    const textarea = wrapper.find('textarea');
+    await textarea.setValue('/think');
+    await textarea.trigger('input');
+    await textarea.trigger('keydown', { key: 'Enter' });
+    expect(wrapper.emitted('updateThinking')).toEqual([[true], [true]]);
+  });
+
+  it('does not send or confirm menu while IME is composing', async () => {
+    const wrapper = createWrapper();
+    const textarea = wrapper.find('textarea');
+    await textarea.setValue('你好');
+    await textarea.trigger('keydown', { isComposing: true, key: 'Enter' });
+    expect(wrapper.emitted('send')).toBeUndefined();
+  });
+
+  it('switches configured provider and model from the grouped picker', async () => {
+    const wrapper = createWrapper({
+      activeModel: 'GLM-5.3-Flash',
+      activeProviderId: 'scnet',
+      providerGroups: [
+        {
+          badge: '代理',
+          models: ['GLM-5.3-Flash'],
+          providerId: 'scnet',
+          providerName: 'SCNet (超算互联网)',
+        },
+        {
+          badge: '已加密',
+          models: ['DeepSeek-V4.1-Flash-1214-Event'],
+          providerId: 'scnet_ds',
+          providerName: 'SCNet (DeepSeek)',
+        },
+      ],
+    });
+
+    await wrapper.find('button[aria-label="选择模型"]').trigger('click');
+    await nextTick();
+
+    const groups = wrapper.findAll('.ai-mpicker__group-name');
+    expect(groups.map((g) => g.text())).toEqual([
+      'SCNet (超算互联网)',
+      'SCNet (DeepSeek)',
+    ]);
+
+    const options = wrapper.findAll('.ai-mpicker__row');
+    await options[1].trigger('click');
+    expect(wrapper.emitted('updateProviderModel')).toEqual([
+      ['scnet_ds', 'DeepSeek-V4.1-Flash-1214-Event'],
+    ]);
+  });
+
+  it('hides thinking button when unsupported and locks it when always-on', async () => {
+    const unsupportedWrapper = createWrapper({ thinkingMode: 'unsupported' });
+    expect(unsupportedWrapper.find('.ai-think-pill').exists()).toBe(false);
+
+    const alwaysOnWrapper = createWrapper({ thinkingMode: 'always-on' });
+    const pill = alwaysOnWrapper.find('.ai-think-pill');
+    expect(pill.exists()).toBe(true);
+    expect(pill.attributes('disabled')).toBeDefined();
+    expect(pill.text()).toContain('始终思考');
+  });
+});
