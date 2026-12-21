@@ -1,6 +1,33 @@
 import type { ComponentSchema, PageSchema } from './aigen-designer';
 
 /**
+ * 思考模式控制能力语义
+ */
+export type ThinkingControlMode = 'always-on' | 'toggleable' | 'unsupported';
+
+/**
+ * 思考模式协议字段映射策略
+ */
+export type ThinkingWireStrategy =
+  | 'anthropic-thinking'
+  | 'dashscope-enable-thinking'
+  | 'gemini-budget'
+  | 'none'
+  | 'ollama-think'
+  | 'openai-chat-thinking'
+  | 'openai-reasoning-effort'
+  | 'openrouter-reasoning'
+  | 'responses-reasoning';
+
+/**
+ * 单个模型的思考控制画像
+ */
+export interface ThinkingControlProfile {
+  mode: ThinkingControlMode;
+  strategy: ThinkingWireStrategy;
+}
+
+/**
  * 大模型协议类型（覆盖主流国内外厂商及本地引擎）
  */
 export type ModelProtocol =
@@ -16,6 +43,7 @@ export type ModelProtocol =
 export interface ModelCapabilities {
   contextWindow?: number;
   jsonOutput: boolean;
+  maxOutputTokens?: number;
   thinking: boolean;
   toolCalling: boolean;
   vision: boolean;
@@ -127,6 +155,34 @@ export interface CanonicalToolCall {
 }
 
 /**
+ * @ 上下文引用类型
+ */
+export type AiContextRefKind =
+  | 'component'
+  | 'method'
+  | 'node'
+  | 'rule'
+  | 'tool'
+  | 'var';
+
+/**
+ * 持久化在会话消息中的轻量 @ 引用元数据
+ */
+export interface AiContextRef {
+  id: string;
+  kind: AiContextRefKind;
+  label: string;
+  subtitle?: string;
+}
+
+/**
+ * 仅运行时传给 Prompt 组装器的 @ 引用完整内容（含截断后文本）
+ */
+export interface AiContextAttachment extends AiContextRef {
+  content: string;
+}
+
+/**
  * 协议无关的规范化消息结构（根治 BUG-001：tool_calls 与 role='tool' 强制成对持久化）
  */
 export interface CanonicalMessage {
@@ -134,6 +190,8 @@ export interface CanonicalMessage {
   checkpointId?: string;
   /** 文本内容 */
   content: string;
+  /** 用户通过 @ 显式引用的上下文摘要（供气泡展示与历史持久化） */
+  contextRefs?: AiContextRef[];
   /** 创建时间戳 */
   createdAt: number;
   /** 错误详情（保留 HTTP 状态码与上游脱敏文案，根治 BUG-002） */
@@ -148,6 +206,8 @@ export interface CanonicalMessage {
   patch?: AiSchemaPatchProposal;
   /** 思考过程（DeepSeek R1 / Claude thinking / Gemini thought） */
   reasoningContent?: string;
+  /** 用户未开启思考时仍由模型默认返回的思考标记 */
+  reasoningImplicit?: boolean;
   role: 'assistant' | 'system' | 'tool' | 'user';
   /** 对应的 tool_call_id（仅 tool 角色） */
   toolCallId?: string;
@@ -238,6 +298,39 @@ export interface AiAuditEntry {
 }
 
 /**
+ * Agent Loop 显式终止原因（标准状态机语义）
+ */
+export type AgentStopReason =
+  | 'aborted'
+  | 'budget_exhausted'
+  | 'end_turn'
+  | 'error'
+  | 'loop_detected'
+  | 'stalled';
+
+/**
+ * 单段运行的多维安全预算
+ */
+export interface AgentLoopBudget {
+  /** 连续失败上限（默认 3，前次先软提醒） */
+  maxConsecutiveErrors?: number;
+  /** 重复/震荡硬暂停前允许的软干预次数（默认 1） */
+  maxRepeatInterventions?: number;
+  /** 连续无有效进展轮次上限（默认 4） */
+  maxStallTurns?: number;
+  /** 单段最大工具调用总数（默认 48） */
+  maxToolCalls?: number;
+  /** 单段 Token 消耗上限（默认 120_000） */
+  maxTotalTokens?: number;
+  /** 单段最大模型轮数（安全兜底，默认 24） */
+  maxTurns?: number;
+  /** 单段最大墙钟时长毫秒（默认 180_000） */
+  maxWallClockMs?: number;
+  /** 距 maxTurns 剩余多少轮时注入软收束提示（默认 2） */
+  softWrapUpTurnsLeft?: number;
+}
+
+/**
  * 单次 Harness 运行 Trace
  */
 export interface HarnessRunTrace {
@@ -248,12 +341,16 @@ export interface HarnessRunTrace {
   mode: AiMode;
   model: string;
   protocol: ModelProtocol;
+  recoveryNudges?: number;
+  stallCount?: number;
   startedAt: number;
-  status: 'aborted' | 'completed' | 'failed' | 'running';
+  status: 'aborted' | 'completed' | 'failed' | 'paused' | 'running';
+  stopReason?: AgentStopReason;
   toolCallCount: number;
   turnCount: number;
   usage: TokenUsage;
   verificationWarnings: string[];
+  wallClockMs?: number;
 }
 
 /**
@@ -277,6 +374,8 @@ export interface ExternalKmsAdapter {
  * setupAiAssistant 宿主配置项
  */
 export interface AiAssistantOptions {
+  /** 单段运行预算（推荐） */
+  budget?: AgentLoopBudget;
   /** 确认策略默认值 */
   confirmPolicy?: AiConfirmPolicy;
   /** 可选数据字典（向 AI 注入业务枚举） */
