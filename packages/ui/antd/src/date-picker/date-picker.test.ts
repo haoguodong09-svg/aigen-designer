@@ -1,0 +1,61 @@
+import { mount } from '@vue/test-utils';
+
+import { DatePicker } from 'ant-design-vue';
+import { describe, expect, it } from 'vitest';
+
+import AigenDatePicker from './date-picker';
+
+describe('aigenDatePicker', () => {
+  it('normalizes type="datetime" to picker="date" with showTime=true', () => {
+    const wrapper = mount(AigenDatePicker, {
+      props: {
+        format: 'YYYY-MM-DD HH:mm',
+        type: 'datetime',
+        valueFormat: 'YYYY-MM-DD HH:mm',
+      },
+    });
+
+    const picker = wrapper.findComponent(DatePicker);
+    expect(picker.exists()).toBe(true);
+    expect(picker.props('picker')).toBe('date');
+    expect(picker.props('showTime')).toBe(true);
+  });
+
+  it('normalizes type="datetimerange" to RangePicker with picker="date" and showTime=true', () => {
+    const wrapper = mount(AigenDatePicker, {
+      props: {
+        type: 'datetimerange',
+      },
+    });
+
+    const picker = wrapper.findComponent(DatePicker.RangePicker);
+    expect(picker.exists()).toBe(true);
+    expect(picker.props('picker')).toBe('date');
+    expect(picker.props('showTime')).toBe(true);
+  });
+
+  it('keeps explicit showTime and standard picker types intact', () => {
+    const wrapper = mount(AigenDatePicker, {
+      props: {
+        showTime: true,
+        type: 'date',
+      },
+    });
+
+    const picker = wrapper.findComponent(DatePicker);
+    expect(picker.props('picker')).toBe('date');
+    expect(picker.props('showTime')).toBe(true);
+
+    const monthWrapper = mount(AigenDatePicker, {
+      props: {
+        type: 'month',
+      },
+    });
+    expect(monthWrapper.findComponent(DatePicker).props('picker')).toBe(
+      'month',
+    );
+    expect(monthWrapper.findComponent(DatePicker).props('showTime')).toBe(
+      false,
+    );
+  });
+});
