@@ -7,6 +7,7 @@ import { watchEffect } from 'vue';
 import { pluginManager as pManager } from '@aigen-designer/manager';
 import { message, version } from 'ant-design-vue';
 
+import { ANTD_COMPONENT_AI_METADATA } from './aiMetadata';
 // Phase 1 新增组件
 import Alert from './alert';
 import Badge from './badge';
@@ -159,6 +160,10 @@ export function setupAntd(
   });
 
   componentArray.forEach((item) => {
+    const aiMeta = ANTD_COMPONENT_AI_METADATA[item.defaultSchema.type];
+    if (aiMeta && !('ai' in item && item.ai)) {
+      item.ai = aiMeta;
+    }
     pluginManager.component.register(item);
     pluginManager.component.addBaseComponentType(item.defaultSchema.type);
   });

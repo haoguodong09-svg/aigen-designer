@@ -5,6 +5,7 @@ import { pluginManager } from '@aigen-designer/manager';
 
 const emits = defineEmits(['save', 'reset', 'preview']);
 const Button = pluginManager.component.get('button');
+const AigenAiHeaderAction = pluginManager.component.get('aigenAiHeaderAction');
 const designerProps = useDesignerContext().props;
 
 /**
@@ -47,7 +48,9 @@ function handleSave() {
       </slot>
     </div>
     <div class="aigen-header-item flex flex-1 items-center justify-end">
-      <slot name="right-prefix"></slot>
+      <slot name="right-prefix">
+        <component v-if="AigenAiHeaderAction" :is="AigenAiHeaderAction" />
+      </slot>
       <slot name="right-action">
         <div>
           <Button size="small" @click="handlePreview">

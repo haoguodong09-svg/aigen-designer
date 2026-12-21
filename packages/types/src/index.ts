@@ -1,3 +1,4 @@
+export * from './ai';
 export * from './aigen-designer';
 export * from './builder';
 export * from './designer';

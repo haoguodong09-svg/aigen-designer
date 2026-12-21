@@ -1,0 +1,140 @@
+/* aigen-designer AI Workbench local design tokens (aligned with core oklch theme) */
+.aigen-ai-scope {
+  --ai-surface: var(--aigen-background, #ffffff);
+  --ai-surface-chrome: var(--aigen-sidebar, #f8fafc);
+  --ai-surface-subtle: var(--aigen-muted, #f1f5f9);
+  --ai-surface-popover: #ffffff;
+  --ai-surface-hover: color-mix(
+    in oklch,
+    var(--aigen-foreground) 5%,
+    transparent
+  );
+  --ai-border: var(--aigen-border, #e2e8f0);
+  --ai-border-strong: color-mix(
+    in oklch,
+    var(--aigen-foreground) 16%,
+    var(--aigen-border)
+  );
+  --ai-text: var(--aigen-foreground, #0f172a);
+  --ai-text-secondary: var(--aigen-secondary-foreground, #334155);
+  --ai-text-muted: var(--aigen-muted-foreground, #64748b);
+  --ai-primary: var(--aigen-primary, #2563eb);
+  --ai-primary-fg: var(--aigen-primary-foreground, #ffffff);
+  --ai-primary-soft: color-mix(in oklch, var(--ai-primary) 10%, transparent);
+  --ai-primary-border: color-mix(in oklch, var(--ai-primary) 26%, transparent);
+  --ai-success: oklch(0.54 0.16 148);
+  --ai-success-soft: color-mix(in oklch, var(--ai-success) 10%, transparent);
+  --ai-warning: var(--aigen-warning, #b45309);
+  --ai-warning-soft: color-mix(in oklch, var(--ai-warning) 10%, transparent);
+  --ai-warning-border: color-mix(in oklch, var(--ai-warning) 35%, transparent);
+  --ai-danger: var(--aigen-destructive, #dc2626);
+  --ai-danger-soft: color-mix(in oklch, var(--ai-danger) 9%, transparent);
+  --ai-danger-border: color-mix(in oklch, var(--ai-danger) 32%, transparent);
+  --ai-radius-xs: 4px;
+  --ai-radius-sm: 6px;
+  --ai-radius-md: 8px;
+  --ai-radius-lg: 10px;
+  --ai-shadow-dock:
+    -6px 0 24px -4px rgb(15 23 42 / 0.08), -1px 0 0 0 var(--ai-border);
+  --ai-shadow-composer: 0 1px 2px rgb(15 23 42 / 0.04);
+  --ai-shadow-popover:
+    0 8px 24px -4px rgb(15 23 42 / 0.12), 0 0 0 1px var(--ai-border);
+  --ai-font-sans:
+    'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --ai-font-mono: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
+  --ai-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  color-scheme: light;
+  font-family: var(--ai-font-sans);
+  color: var(--ai-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.dark .aigen-ai-scope,
+.aigen-ai-scope.dark {
+  color-scheme: dark;
+  --ai-surface-popover: #212121;
+  --ai-success: oklch(0.72 0.16 148);
+  --ai-shadow-dock:
+    -8px 0 28px -4px rgb(0 0 0 / 0.42), -1px 0 0 0 var(--ai-border);
+  --ai-shadow-composer: 0 1px 3px rgb(0 0 0 / 0.28);
+  --ai-shadow-popover:
+    0 12px 28px -4px rgb(0 0 0 / 0.56), 0 0 0 1px var(--ai-border);
+}
+
+/* 统一键盘焦点环（内部融合输入框通过 .ai-no-ring 由外层容器统一承接） */
+.aigen-ai-scope
+  :is(button, input, select, textarea, [tabindex]):not(
+    .ai-no-ring
+  ):focus-visible {
+  outline: 2px solid color-mix(in oklch, var(--ai-primary) 55%, transparent);
+  outline-offset: 1px;
+}
+
+@keyframes ai-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ai-icon-spin {
+  animation: ai-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aigen-ai-scope *,
+  .aigen-ai-scope *::before,
+  .aigen-ai-scope *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* 统一自定义下拉箭头，消除浏览器原生黑色粗三角 */
+.aigen-ai-scope select {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  padding-right: 24px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 7px center !important;
+  background-size: 12px 12px !important;
+}
+
+.aigen-ai-scope select::-ms-expand {
+  display: none !important;
+}
+
+.aigen-ai-scope select::picker-icon {
+  display: none !important;
+  content: none !important;
+}
+
+.dark .aigen-ai-scope select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 7px center !important;
+  background-size: 12px 12px !important;
+}
+
+/* 细腻滚动条 */
+.aigen-ai-scope ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.aigen-ai-scope ::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--ai-text-muted) 28%, transparent);
+  border-radius: 999px;
+}
+
+.aigen-ai-scope ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklch, var(--ai-text-muted) 45%, transparent);
+}
+
+.aigen-ai-scope ::-webkit-scrollbar-track {
+  background: transparent;
+}

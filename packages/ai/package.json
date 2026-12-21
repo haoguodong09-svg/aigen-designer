@@ -1,0 +1,27 @@
+{
+  "name": "@aigen-designer/ai",
+  "version": "1.1.13",
+  "description": "aigen-designer AI Agent Harness 插件包（多协议大模型适配、加密保险库、工具编排、检查点回滚、Schema Patch）",
+  "private": true,
+  "author": "hao-gd",
+  "type": "module",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "typings": "./src/index.ts",
+  "peerDependencies": {
+    "vue": "^3.5.13"
+  },
+  "dependencies": {
+    "@aigen-designer/base-ui": "workspace:*",
+    "@aigen-designer/hooks": "workspace:*",
+    "@aigen-designer/manager": "workspace:*",
+    "@aigen-designer/types": "workspace:*",
+    "@aigen-designer/utils": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

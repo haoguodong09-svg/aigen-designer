@@ -20,6 +20,7 @@
     "vue": "catalog:",
     "vue-draggable-plus": "catalog:",
     "vue-router": "catalog:",
+    "@aigen-designer/ai": "workspace:*",
     "@aigen-designer/antd": "workspace:*",
     "@aigen-designer/core": "workspace:*",
     "@aigen-designer/element-plus": "workspace:*",

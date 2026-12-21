@@ -1,0 +1,92 @@
+import type {
+  AiAuditEntry,
+  AiMode,
+  AiSchemaPatchProposal,
+  AiToolRiskLevel,
+  CanonicalMessage,
+  HarnessCheckpoint,
+  HarnessPlanStep,
+  HarnessRunTrace,
+  PageSchema,
+  PermissionDecision,
+  TokenUsage,
+  ToolImpactSummary,
+} from '@aigen-designer/types';
+
+export type HarnessStatus =
+  | 'aborted'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'executing_tools'
+  | 'failed'
+  | 'idle'
+  | 'planning'
+  | 'streaming'
+  | 'verifying';
+
+export interface PermissionRule {
+  decision: PermissionDecision;
+  /** 可按具体工具名或风险等级匹配 */
+  target: '*' | AiToolRiskLevel | string;
+}
+
+export interface ApprovalRequest {
+  args: Record<string, unknown>;
+  id: string;
+  impact: ToolImpactSummary;
+  toolCallId: string;
+  toolName: string;
+}
+
+export type ApprovalResponse = 'allow-once' | 'allow-session' | 'deny';
+
+export interface HarnessHooks {
+  afterModelCall?: (info: {
+    mode: AiMode;
+    turn: number;
+    usage?: TokenUsage;
+  }) => Promise<void> | void;
+  afterRun?: (trace: HarnessRunTrace) => Promise<void> | void;
+  afterToolCall?: (entry: AiAuditEntry) => Promise<void> | void;
+  beforeModelCall?: (info: {
+    messageCount: number;
+    mode: AiMode;
+    turn: number;
+  }) => Promise<void> | void;
+  beforeRun?: (info: { input: string; mode: AiMode }) => Promise<void> | void;
+  beforeToolCall?: (info: {
+    args: Record<string, unknown>;
+    toolName: string;
+  }) => Promise<void> | void;
+  onCheckpoint?: (checkpoint: HarnessCheckpoint) => Promise<void> | void;
+  onError?: (error: Error) => Promise<void> | void;
+}
+
+export type HarnessEvent =
+  | {
+      args: Record<string, unknown>;
+      toolCallId: string;
+      toolName: string;
+      type: 'tool_started';
+    }
+  | { checkpoint: HarnessCheckpoint; type: 'checkpoint_created' }
+  | { decision: ApprovalResponse; requestId: string; type: 'approval_resolved' }
+  | { droppedCount: number; savedTokens: number; type: 'compaction_triggered' }
+  | { entry: AiAuditEntry; resultText: string; type: 'tool_finished' }
+  | { message: CanonicalMessage; type: 'message_added' }
+  | { message: CanonicalMessage; type: 'message_updated' }
+  | { message: string; status?: number; type: 'error' }
+  | { messageId: string; text: string; type: 'reasoning_delta' }
+  | { messageId: string; text: string; type: 'text_delta' }
+  | { proposal: AiSchemaPatchProposal; type: 'patch_proposed' }
+  | { request: ApprovalRequest; type: 'approval_required' }
+  | { runId: string; status: HarnessStatus; type: 'status_changed' }
+  | { runId: string; trace: HarnessRunTrace; type: 'run_started' }
+  | { steps: HarnessPlanStep[]; type: 'plan_updated' }
+  | { trace: HarnessRunTrace; type: 'run_finished' }
+  | { type: 'verification_result'; warnings: string[] };
+
+export interface HarnessSnapshotPort {
+  applySchema: (schema: PageSchema, historyLabel?: string) => void;
+  getSchema: () => PageSchema;
+}

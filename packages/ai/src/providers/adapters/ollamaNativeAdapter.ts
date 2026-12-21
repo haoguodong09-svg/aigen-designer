@@ -1,0 +1,164 @@
+import type {
+  AiProviderConfig,
+  CanonicalMessage,
+  DiscoveredModel,
+} from '@aigen-designer/types';
+
+import type {
+  ProviderAdapter,
+  ProviderChatRequest,
+  ProviderStreamEvent,
+} from '../types';
+
+import { normalizeDiscoveredModel } from '../modelDiscovery';
+import {
+  buildProviderFetchRequest,
+  parseNdjsonStream,
+  throwForBadResponse,
+} from '../streamParsers';
+
+function toOllamaMessages(messages: CanonicalMessage[]) {
+  return messages.map((msg) => {
+    if (msg.role === 'tool') {
+      return { content: msg.content, role: 'tool' };
+    }
+    if (msg.role === 'assistant' && msg.toolCalls?.length) {
+      return {
+        content: msg.content,
+        role: 'assistant',
+        tool_calls: msg.toolCalls.map((tc) => {
+          let parsedArgs: Record<string, unknown> = {};
+          try {
+            parsedArgs = JSON.parse(tc.arguments || '{}') as Record<
+              string,
+              unknown
+            >;
+          } catch {
+            parsedArgs = {};
+          }
+          return {
+            function: {
+              arguments: parsedArgs,
+              name: tc.name,
+            },
+          };
+        }),
+      };
+    }
+    return { content: msg.content, role: msg.role };
+  });
+}
+
+export const ollamaNativeAdapter: ProviderAdapter = {
+  protocol: 'ollama-native',
+
+  async *streamChat(
+    request: ProviderChatRequest,
+  ): AsyncGenerator<ProviderStreamEvent> {
+    const { headers, url } = buildProviderFetchRequest(
+      request.provider,
+      '/api/chat',
+      { 'Content-Type': 'application/json' },
+    );
+
+    const body: Record<string, unknown> = {
+      messages: toOllamaMessages(request.messages),
+      model: request.model,
+      stream: true,
+    };
+    if (request.jsonMode) body.format = 'json';
+    if (request.temperature !== undefined) {
+      body.options = { temperature: request.temperature };
+    }
+    if (request.tools && request.tools.length > 0) {
+      body.tools = request.tools.map((tool) => ({
+        function: {
+          description: tool.description,
+          name: tool.name,
+          parameters: tool.parameters,
+        },
+        type: 'function',
+      }));
+    }
+
+    const res = await fetch(url, {
+      body: JSON.stringify(body),
+      headers,
+      method: 'POST',
+      signal: request.signal,
+    });
+    if (!res.ok) {
+      await throwForBadResponse(res);
+    }
+    if (!res.body) {
+      throw new Error('Ollama 未返回可读取的响应流');
+    }
+
+    let callSeq = 0;
+
+    for await (const chunk of parseNdjsonStream(res.body)) {
+      const msg = chunk.message;
+      if (typeof msg?.thinking === 'string' && msg.thinking) {
+        yield { delta: msg.thinking, type: 'reasoning_delta' };
+      }
+      if (typeof msg?.content === 'string' && msg.content) {
+        yield { delta: msg.content, type: 'text_delta' };
+      }
+      if (Array.isArray(msg?.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          callSeq += 1;
+          yield {
+            toolCall: {
+              arguments: JSON.stringify(tc.function?.arguments ?? {}),
+              id: `ollama_call_${Date.now()}_${callSeq}`,
+              name: String(tc.function?.name ?? ''),
+            },
+            type: 'tool_call',
+          };
+        }
+      }
+      if (chunk.done) {
+        const promptTokens = Number(chunk.prompt_eval_count ?? 0);
+        const completionTokens = Number(chunk.eval_count ?? 0);
+        if (promptTokens > 0 || completionTokens > 0) {
+          yield {
+            type: 'usage',
+            usage: {
+              completionTokens,
+              promptTokens,
+              totalTokens: promptTokens + completionTokens,
+            },
+          };
+        }
+      }
+    }
+
+    yield { type: 'done' };
+  },
+
+  async listModels(
+    provider: AiProviderConfig,
+    signal?: AbortSignal,
+  ): Promise<DiscoveredModel[]> {
+    const { headers, url } = buildProviderFetchRequest(provider, '/api/tags');
+    const res = await fetch(url, { headers, method: 'GET', signal });
+    if (!res.ok) {
+      await throwForBadResponse(res);
+    }
+    const payload = (await res.json()) as Record<string, any>;
+    const rawList: any[] = Array.isArray(payload?.models) ? payload.models : [];
+    return rawList
+      .filter((item) => item?.name)
+      .map((item) =>
+        normalizeDiscoveredModel({
+          id: String(item.name),
+          name: String(item.name),
+          parameterSize:
+            typeof item?.details?.parameter_size === 'string'
+              ? item.details.parameter_size
+              : undefined,
+        }),
+      )
+      .sort((a, b) => a.id.localeCompare(b.id));
+  },
+};

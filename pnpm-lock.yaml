@@ -354,6 +354,9 @@ importers:
 
   examples:
     dependencies:
+      '@aigen-designer/ai':
+        specifier: workspace:*
+        version: link:../packages/ai
       '@aigen-designer/antd':
         specifier: workspace:*
         version: link:../packages/ui/antd
@@ -518,6 +521,28 @@ importers:
       unbuild:
         specifier: 'catalog:'
         version: 3.6.1(typescript@5.9.3)(vue-tsc@2.2.12(typescript@5.9.3))(vue@3.5.22(typescript@5.9.3))
+
+  packages/ai:
+    dependencies:
+      '@aigen-designer/base-ui':
+        specifier: workspace:*
+        version: link:../ui-kit/base-ui
+      '@aigen-designer/hooks':
+        specifier: workspace:*
+        version: link:../hooks
+      '@aigen-designer/manager':
+        specifier: workspace:*
+        version: link:../manager
+      '@aigen-designer/types':
+        specifier: workspace:*
+        version: link:../types
+      '@aigen-designer/utils':
+        specifier: workspace:*
+        version: link:../utils
+    devDependencies:
+      vitest:
+        specifier: 'catalog:'
+        version: 2.1.9(@types/node@24.10.0)(jsdom@26.1.0)(less@4.4.2)
 
   packages/aigen-designer:
     dependencies:

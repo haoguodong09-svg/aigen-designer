@@ -78,6 +78,7 @@ const AigenPreview = loadAsyncComponent(
 );
 const AigenBuilderSlot = pluginManager.component.get('aigenBuilderSlot');
 const AigenDesignerSlot = pluginManager.component.get('aigenDesignerSlot');
+const AigenAiDrawer = pluginManager.component.get('aigenAiDrawer');
 
 const previewRef = ref<null | { handleOpen: () => void }>(null);
 const previewMounted = ref(false);
@@ -638,6 +639,7 @@ defineExpose({
             <AigenActivityBar />
             <AigenEditContainer />
             <AigenRightSidebar />
+            <component v-if="AigenAiDrawer" :is="AigenAiDrawer" />
           </div>
           <component v-if="AigenBuilderSlot" :is="AigenBuilderSlot" />
           <component v-if="AigenDesignerSlot" :is="AigenDesignerSlot" />

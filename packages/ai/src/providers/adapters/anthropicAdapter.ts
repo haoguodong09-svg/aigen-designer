@@ -1,0 +1,286 @@
+import type {
+  AiProviderConfig,
+  CanonicalMessage,
+  DiscoveredModel,
+} from '@aigen-designer/types';
+
+import type {
+  ProviderAdapter,
+  ProviderChatRequest,
+  ProviderStreamEvent,
+} from '../types';
+
+import { normalizeDiscoveredModel } from '../modelDiscovery';
+import {
+  buildProviderFetchRequest,
+  parseSseStream,
+  throwForBadResponse,
+} from '../streamParsers';
+
+const ANTHROPIC_VERSION = '2023-06-01';
+
+function buildAnthropicHeaders(
+  provider: AiProviderConfig,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'anthropic-version': ANTHROPIC_VERSION,
+  };
+  if (provider.apiKey && !provider.useProxy) {
+    headers['x-api-key'] = provider.apiKey;
+  }
+  return headers;
+}
+
+function toAnthropicMessages(messages: CanonicalMessage[]) {
+  const systemParts: string[] = [];
+  const rawTurns: Array<{ content: unknown[]; role: 'assistant' | 'user' }> =
+    [];
+
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      if (msg.content) systemParts.push(msg.content);
+      continue;
+    }
+    if (msg.role === 'user') {
+      rawTurns.push({
+        content: [{ text: msg.content, type: 'text' }],
+        role: 'user',
+      });
+      continue;
+    }
+    if (msg.role === 'assistant') {
+      const blocks: unknown[] = [];
+      if (msg.content) {
+        blocks.push({ text: msg.content, type: 'text' });
+      }
+      if (msg.toolCalls) {
+        for (const tc of msg.toolCalls) {
+          let input: Record<string, unknown> = {};
+          try {
+            input = JSON.parse(tc.arguments || '{}') as Record<string, unknown>;
+          } catch {
+            input = {};
+          }
+          blocks.push({
+            id: tc.id,
+            input,
+            name: tc.name,
+            type: 'tool_use',
+          });
+        }
+      }
+      if (blocks.length > 0) {
+        rawTurns.push({ content: blocks, role: 'assistant' });
+      }
+      continue;
+    }
+    if (msg.role === 'tool') {
+      rawTurns.push({
+        content: [
+          {
+            content: msg.content,
+            is_error: Boolean(msg.toolError),
+            tool_use_id: msg.toolCallId ?? '',
+            type: 'tool_result',
+          },
+        ],
+        role: 'user',
+      });
+    }
+  }
+
+  // Anthropic 要求连续同角色消息合并
+  const merged: Array<{ content: unknown[]; role: 'assistant' | 'user' }> = [];
+  for (const turn of rawTurns) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === turn.role) {
+      prev.content.push(...turn.content);
+    } else {
+      merged.push({ content: [...turn.content], role: turn.role });
+    }
+  }
+
+  return {
+    messages: merged,
+    system: systemParts.join('\n\n') || undefined,
+  };
+}
+
+export const anthropicAdapter: ProviderAdapter = {
+  protocol: 'anthropic-messages',
+
+  async *streamChat(
+    request: ProviderChatRequest,
+  ): AsyncGenerator<ProviderStreamEvent> {
+    const { headers, url } = buildProviderFetchRequest(
+      request.provider,
+      '/messages',
+      {
+        'Content-Type': 'application/json',
+        ...buildAnthropicHeaders(request.provider),
+      },
+    );
+
+    const { messages, system } = toAnthropicMessages(request.messages);
+    const body: Record<string, unknown> = {
+      max_tokens: request.maxTokens ?? 4096,
+      messages,
+      model: request.model,
+      stream: true,
+    };
+    if (system) body.system = system;
+    if (request.temperature !== undefined)
+      body.temperature = request.temperature;
+    if (request.tools && request.tools.length > 0) {
+      body.tools = request.tools.map((tool) => ({
+        description: tool.description,
+        input_schema: tool.parameters,
+        name: tool.name,
+      }));
+    }
+
+    const res = await fetch(url, {
+      body: JSON.stringify(body),
+      headers,
+      method: 'POST',
+      signal: request.signal,
+    });
+    if (!res.ok) {
+      await throwForBadResponse(
+        res,
+        request.provider.apiKey ? [request.provider.apiKey] : [],
+      );
+    }
+    if (!res.body) {
+      throw new Error('上游未返回可读取的响应流');
+    }
+
+    const toolBlocks = new Map<
+      number,
+      { id: string; inputJson: string; name: string }
+    >();
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let finishReason: string | undefined;
+
+    for await (const evt of parseSseStream(res.body)) {
+      let data: Record<string, any>;
+      try {
+        data = JSON.parse(evt.data) as Record<string, any>;
+      } catch {
+        continue;
+      }
+      const eventType = evt.event ?? data.type;
+
+      if (eventType === 'message_start') {
+        inputTokens = Number(data.message?.usage?.input_tokens ?? 0);
+      } else if (
+        eventType === 'content_block_start' &&
+        data.content_block?.type === 'tool_use'
+      ) {
+        toolBlocks.set(Number(data.index ?? 0), {
+          id: String(data.content_block.id ?? ''),
+          inputJson: '',
+          name: String(data.content_block.name ?? ''),
+        });
+      } else
+        switch (eventType) {
+          case 'content_block_delta': {
+            const delta = data.delta;
+            if (
+              delta?.type === 'text_delta' &&
+              typeof delta.text === 'string'
+            ) {
+              yield { delta: delta.text, type: 'text_delta' };
+            } else if (
+              delta?.type === 'thinking_delta' &&
+              typeof delta.thinking === 'string'
+            ) {
+              yield { delta: delta.thinking, type: 'reasoning_delta' };
+            } else if (
+              delta?.type === 'input_json_delta' &&
+              typeof delta.partial_json === 'string'
+            ) {
+              const block = toolBlocks.get(Number(data.index ?? 0));
+              if (block) block.inputJson += delta.partial_json;
+            }
+
+            break;
+          }
+          case 'content_block_stop': {
+            const index = Number(data.index ?? 0);
+            const block = toolBlocks.get(index);
+            if (block && block.name) {
+              yield {
+                toolCall: {
+                  arguments: block.inputJson || '{}',
+                  id: block.id || `toolu_${Date.now()}_${index}`,
+                  name: block.name,
+                },
+                type: 'tool_call',
+              };
+              toolBlocks.delete(index);
+            }
+
+            break;
+          }
+          case 'message_delta': {
+            if (data.usage?.output_tokens !== undefined) {
+              outputTokens = Number(data.usage.output_tokens);
+            }
+            if (typeof data.delta?.stop_reason === 'string') {
+              finishReason = data.delta.stop_reason;
+            }
+
+            break;
+          }
+          // No default
+        }
+    }
+
+    if (inputTokens > 0 || outputTokens > 0) {
+      yield {
+        type: 'usage',
+        usage: {
+          completionTokens: outputTokens,
+          promptTokens: inputTokens,
+          totalTokens: inputTokens + outputTokens,
+        },
+      };
+    }
+
+    yield { finishReason, type: 'done' };
+  },
+
+  async listModels(
+    provider: AiProviderConfig,
+    signal?: AbortSignal,
+  ): Promise<DiscoveredModel[]> {
+    const { headers, url } = buildProviderFetchRequest(
+      provider,
+      '/models',
+      buildAnthropicHeaders(provider),
+    );
+    const res = await fetch(url, { headers, method: 'GET', signal });
+    if (!res.ok) {
+      await throwForBadResponse(res, provider.apiKey ? [provider.apiKey] : []);
+    }
+    const payload = (await res.json()) as Record<string, any>;
+    const rawList: any[] = Array.isArray(payload?.data) ? payload.data : [];
+    return rawList
+      .filter((item) => item?.id)
+      .map((item) =>
+        normalizeDiscoveredModel(
+          {
+            id: String(item.id),
+            name: String(item.display_name ?? item.id),
+          },
+          {
+            contextWindow: 200_000,
+            supportsTools: true,
+            supportsVision: true,
+          },
+        ),
+      );
+  },
+};

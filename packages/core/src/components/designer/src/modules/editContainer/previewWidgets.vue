@@ -19,6 +19,7 @@ import { useResizeObserver } from '@vueuse/core';
 
 const pageManager = usePageManager();
 const designer = useDesignerContext();
+const AigenAiNodeAction = pluginManager.component.get('aigenAiNodeAction');
 const linkMode = useLinkMode();
 const canvasDrag = useCanvasDrag();
 const canvasModal = useCanvasModalContext();
@@ -777,6 +778,11 @@ defineExpose({
         >
           <AigenIcon name="icon--aigen--upward" />
         </div>
+        <component
+          :is="AigenAiNodeAction"
+          v-if="AigenAiNodeAction"
+          :node="designer.state.selectedNode"
+        />
         <div
           title="复制"
           class="aigen-widget-action-item pointer-events-auto"

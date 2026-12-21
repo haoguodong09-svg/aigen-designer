@@ -76,7 +76,58 @@ export interface SlotConfigModel {
   params?: string[];
 }
 
+export type ComponentDomain =
+  | 'action'
+  | 'data-display'
+  | 'feedback'
+  | 'form'
+  | 'layout'
+  | 'navigation'
+  | 'upload';
+
+export type ComponentDataType =
+  | 'any'
+  | 'boolean'
+  | 'color'
+  | 'date'
+  | 'dateRange'
+  | 'datetime'
+  | 'file'
+  | 'image'
+  | 'number'
+  | 'option'
+  | 'option-multi'
+  | 'richtext'
+  | 'slider'
+  | 'string'
+  | 'time';
+
+export interface ComponentAiMetadata {
+  aliases?: {
+    en?: string[];
+    synonyms: string[];
+  };
+  dataType?: ComponentDataType;
+  description: string;
+  domain?: ComponentDomain;
+  examples?: Array<{
+    description: string;
+    scenario: string[];
+    schema: ComponentSchema;
+  }>;
+  recommendedDefaults?: Record<string, unknown>;
+  relations?: {
+    allowedChildren?: string[];
+    allowedParents?: string[];
+    incompatibleWith?: string[];
+    requireChildren?: boolean;
+  };
+  tags?: string[];
+}
+
 export interface ComponentConfigModel {
+  // 可选 AI 增强元数据（向后兼容，缺省时由 AI 知识库自动推断）
+  ai?: ComponentAiMetadata;
   // 输入表单组件v-model绑定变量名称 默认 modelValue
   bindModel?: string;
   // 组件

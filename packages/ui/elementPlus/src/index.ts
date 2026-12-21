@@ -12,6 +12,7 @@ import {
   ElMessage,
 } from 'element-plus';
 
+import { ELEMENT_PLUS_COMPONENT_AI_METADATA } from './aiMetadata';
 import Button from './button';
 import Card from './card';
 import Cascader from './cascader';
@@ -100,6 +101,10 @@ export function setupElementPlus(
   });
 
   componentArray.forEach((item) => {
+    const aiMeta = ELEMENT_PLUS_COMPONENT_AI_METADATA[item.defaultSchema.type];
+    if (aiMeta && !('ai' in item && item.ai)) {
+      item.ai = aiMeta;
+    }
     pluginManager.component.register(item);
     pluginManager.component.addBaseComponentType(item.defaultSchema.type);
   });

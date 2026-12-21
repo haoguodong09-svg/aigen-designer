@@ -254,7 +254,15 @@ export function applyPatch(
       );
     }
 
-    if (Array.isArray(parent) && /^\d+$/.test(last)) {
+    if (Array.isArray(parent) && last === '-') {
+      if (op.op === 'add') {
+        parent.push(op.value);
+      } else {
+        throw new Error(
+          `无法应用差异操作：路径 "${op.path}" 的 "-" 仅支持 add 追加操作`,
+        );
+      }
+    } else if (Array.isArray(parent) && /^\d+$/.test(last)) {
       const index = Number(last);
       if (op.op === 'add') {
         if (index < 0 || index > parent.length) {

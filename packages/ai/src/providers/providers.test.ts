@@ -1,0 +1,311 @@
+import type { AiProviderConfig } from '@aigen-designer/types';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { inferModelCapabilities } from './modelDiscovery';
+import { createDefaultProviderRegistry } from './registry';
+import { ProviderHttpError } from './types';
+
+function makeStreamResponse(chunks: string[], status = 200) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of chunks) {
+        controller.enqueue(encoder.encode(c));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, { status });
+}
+
+function makeProvider(overrides: Partial<AiProviderConfig>): AiProviderConfig {
+  return {
+    apiKey: 'sk-test-secret-00001',
+    baseUrl: 'https://example.com/v1',
+    enabled: true,
+    fetchedModels: [],
+    id: 'p1',
+    model: 'test-model',
+    name: 'Test',
+    protocol: 'openai-chat',
+    useProxy: false,
+    ...overrides,
+  };
+}
+
+describe('provider adapters', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('openai-chat 正确聚合分片 tool_calls、reasoning 与 usage', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      makeStreamResponse([
+        'data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"你好"}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"add_","arguments":"{\\"a\\":"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"node","arguments":"1}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+        'data: {"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n',
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const events = [];
+    for await (const evt of createDefaultProviderRegistry()
+      .get('openai-chat')
+      .streamChat({
+        messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+        model: 'deepseek-chat',
+        provider: makeProvider({ protocol: 'openai-chat' }),
+      })) {
+      events.push(evt);
+    }
+
+    expect(events).toContainEqual({ delta: '思考中', type: 'reasoning_delta' });
+    expect(events).toContainEqual({ delta: '你好', type: 'text_delta' });
+    expect(events).toContainEqual({
+      toolCall: { arguments: '{"a":1}', id: 'c1', name: 'add_node' },
+      type: 'tool_call',
+    });
+    expect(events).toContainEqual({
+      type: 'usage',
+      usage: {
+        cachedTokens: 0,
+        completionTokens: 5,
+        promptTokens: 10,
+        reasoningTokens: 0,
+        totalTokens: 15,
+      },
+    });
+  });
+
+  it('openai-chat listModels 自动发现并过滤非对话模型', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: 'deepseek-chat', owned_by: 'deepseek' },
+            { id: 'deepseek-reasoner', owned_by: 'deepseek' },
+            { id: 'text-embedding-3-small', owned_by: 'openai' },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const models = await createDefaultProviderRegistry().discoverModels(
+      makeProvider({ protocol: 'openai-chat' }),
+    );
+    expect(models.map((m) => m.id)).toEqual([
+      'deepseek-chat',
+      'deepseek-reasoner',
+    ]);
+    expect(models[1].capabilities.thinking).toBe(true);
+    expect(models[1].capabilities.toolCalling).toBe(false);
+  });
+
+  it('openai-responses 解析文本、思考与函数调用事件', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      makeStreamResponse([
+        'event: response.reasoning_summary_text.delta\ndata: {"delta":"规划"}\n\n',
+        'event: response.output_text.delta\ndata: {"delta":"完成"}\n\n',
+        'event: response.output_item.added\ndata: {"item":{"id":"item1","call_id":"call1","type":"function_call","name":"get_vars","arguments":""}}\n\n',
+        'event: response.function_call_arguments.delta\ndata: {"item_id":"item1","delta":"{}"}\n\n',
+        'event: response.output_item.done\ndata: {"item":{"id":"item1","call_id":"call1","type":"function_call","name":"get_vars","arguments":"{}"}}\n\n',
+      ]),
+    );
+
+    const events = [];
+    for await (const evt of createDefaultProviderRegistry()
+      .get('openai-responses')
+      .streamChat({
+        messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+        model: 'gpt-5',
+        provider: makeProvider({ protocol: 'openai-responses' }),
+      })) {
+      events.push(evt);
+    }
+
+    expect(events).toContainEqual({ delta: '规划', type: 'reasoning_delta' });
+    expect(events).toContainEqual({ delta: '完成', type: 'text_delta' });
+    expect(events).toContainEqual({
+      toolCall: { arguments: '{}', id: 'call1', name: 'get_vars' },
+      type: 'tool_call',
+    });
+  });
+
+  it('anthropic-messages 正确解析 tool_use / thinking 并合并连续 user 消息', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: message_start\ndata: {"message":{"usage":{"input_tokens":12}}}\n\n',
+          'event: content_block_delta\ndata: {"index":0,"delta":{"type":"thinking_delta","thinking":"想一想"}}\n\n',
+          'event: content_block_start\ndata: {"index":1,"content_block":{"type":"tool_use","id":"tu1","name":"get_page_overview"}}\n\n',
+          'event: content_block_delta\ndata: {"index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}\n\n',
+          'event: content_block_stop\ndata: {"index":1}\n\n',
+          'event: message_delta\ndata: {"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":8}}\n\n',
+        ]),
+      );
+
+    const events = [];
+    for await (const evt of createDefaultProviderRegistry()
+      .get('anthropic-messages')
+      .streamChat({
+        messages: [
+          { content: 'sys', createdAt: 1, id: 's', role: 'system' },
+          { content: 'hello', createdAt: 2, id: 'u1', role: 'user' },
+          {
+            content: 'ok',
+            createdAt: 3,
+            id: 't1',
+            role: 'tool',
+            toolCallId: 'tu0',
+          },
+        ],
+        model: 'claude-3-7-sonnet',
+        provider: makeProvider({ protocol: 'anthropic-messages' }),
+      })) {
+      events.push(evt);
+    }
+
+    const reqBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
+    expect(reqBody.system).toBe('sys');
+    expect(reqBody.messages).toHaveLength(1);
+    expect(reqBody.messages[0].content).toHaveLength(2);
+    expect(events).toContainEqual({ delta: '想一想', type: 'reasoning_delta' });
+    expect(events).toContainEqual({
+      toolCall: { arguments: '{}', id: 'tu1', name: 'get_page_overview' },
+      type: 'tool_call',
+    });
+  });
+
+  it('google-gemini 解析 thought / text / functionCall 与模型发现', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            models: [
+              {
+                displayName: 'Gemini 2.5 Pro',
+                name: 'models/gemini-2.5-pro',
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
+                name: 'models/text-embedding-004',
+                supportedGenerationMethods: ['embedContent'],
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'data: {"candidates":[{"content":{"parts":[{"text":"推理","thought":true},{"text":"答案"},{"functionCall":{"name":"get_vars","args":{}}}]}}]}\n\n',
+        ]),
+      );
+
+    const registry = createDefaultProviderRegistry();
+    const models = await registry.discoverModels(
+      makeProvider({ protocol: 'google-gemini' }),
+    );
+    expect(models.map((m) => m.id)).toEqual(['gemini-2.5-pro']);
+
+    const events = [];
+    for await (const evt of registry.get('google-gemini').streamChat({
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'gemini-2.5-pro',
+      provider: makeProvider({ protocol: 'google-gemini' }),
+    })) {
+      events.push(evt);
+    }
+    expect(events).toContainEqual({ delta: '推理', type: 'reasoning_delta' });
+    expect(events).toContainEqual({ delta: '答案', type: 'text_delta' });
+    expect(events.some((e) => e.type === 'tool_call')).toBe(true);
+  });
+
+  it('ollama-native 解析 /api/tags 与 /api/chat NDJSON 流', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            models: [{ details: { parameter_size: '8B' }, name: 'qwen3:8b' }],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          '{"message":{"content":"你好"},"done":false}\n',
+          '{"message":{"tool_calls":[{"function":{"name":"get_vars","arguments":{}}}]},"done":true,"prompt_eval_count":9,"eval_count":4}\n',
+        ]),
+      );
+
+    const registry = createDefaultProviderRegistry();
+    const models = await registry.discoverModels(
+      makeProvider({
+        apiKey: undefined,
+        baseUrl: 'http://localhost:11434',
+        protocol: 'ollama-native',
+      }),
+    );
+    expect(models[0].parameterSize).toBe('8B');
+
+    const events = [];
+    for await (const evt of registry.get('ollama-native').streamChat({
+      messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+      model: 'qwen3:8b',
+      provider: makeProvider({
+        apiKey: undefined,
+        baseUrl: 'http://localhost:11434',
+        protocol: 'ollama-native',
+      }),
+    })) {
+      events.push(evt);
+    }
+    expect(events).toContainEqual({ delta: '你好', type: 'text_delta' });
+    expect(events.some((e) => e.type === 'tool_call')).toBe(true);
+  });
+
+  it('bUG-002 保护：保留上游 HTTP 400 错误详情并脱敏密钥', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'invalid_request_error',
+            message: 'bad key sk-secret-leak-12345678',
+          },
+        }),
+        { status: 400 },
+      ),
+    );
+
+    await expect(async () => {
+      for await (const _evt of createDefaultProviderRegistry()
+        .get('openai-chat')
+        .streamChat({
+          messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+          model: 'deepseek-chat',
+          provider: makeProvider({ protocol: 'openai-chat' }),
+        })) {
+        // consume
+      }
+    }).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ProviderHttpError);
+      const httpErr = err as ProviderHttpError;
+      expect(httpErr.status).toBe(400);
+      expect(httpErr.code).toBe('invalid_request_error');
+      expect(httpErr.message).not.toContain('sk-secret-leak');
+      return true;
+    });
+  });
+
+  it('能力推断正确识别视觉/思考/工具模型', () => {
+    const gpt = inferModelCapabilities('gpt-4o');
+    expect(gpt.vision).toBe(true);
+    expect(gpt.toolCalling).toBe(true);
+    const r1 = inferModelCapabilities('deepseek-r1');
+    expect(r1.thinking).toBe(true);
+  });
+});

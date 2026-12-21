@@ -6,6 +6,7 @@ import UnoCSS from 'unocss/vite';
 import { defineConfig } from 'vite';
 import monacoEditorPlugin from 'vite-plugin-monaco-editor';
 
+import { aiDevProxyPlugin } from './vite-plugins/ai-proxy.js';
 import nlsPlugin, {
   esbuildPluginMonacoEditorNls,
   Languages,
@@ -49,6 +50,7 @@ export default defineConfig(async () => {
     plugins: [
       vueDevToolsPlugin ? vueDevToolsPlugin() : null,
       vue(),
+      aiDevProxyPlugin(),
       // 生产环境汉化
       nlsPlugin({
         locale: Languages.zh_hans,
@@ -66,6 +68,7 @@ export default defineConfig(async () => {
         // UI 包 dist 会把 @aigen-designer/hooks 等别名到伞包 `aigen-designer`，
         // 而 examples 中 core/hooks 走 workspace 源码，两边的 Symbol 注入键不同，
         // 导致 Form 组件 inject(pageManager) 失败（未获取到 pageManager 实例）。
+        '@aigen-designer/ai': resolve(__dirname, '../packages/ai/src/index.ts'),
         '@aigen-designer/antd': resolve(
           __dirname,
           '../packages/ui/antd/src/index.ts',
