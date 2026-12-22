@@ -143,7 +143,7 @@ export function compileAccessorFunction(
       if (typeof innerFn !== 'function') {
         return undefined;
       }
-      return innerFn(...args);
+      return innerFn.apply(ctx, args);
     };
   } catch (error) {
     console.warn('[Aigen: StateAccessor] 函数编译失败：', error);

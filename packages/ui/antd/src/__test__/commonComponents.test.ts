@@ -70,6 +70,23 @@ describe('antd 高频常用组件注册与渲染', () => {
     expect(descWrapper.findAll('.ant-descriptions-item-label').length).toBe(5);
     descWrapper.unmount();
 
+    const untitledDescWrapper = mount(AigenDescriptions, {
+      props: {
+        componentSchema: {
+          id: 'desc_untitled',
+          label: '描述列表',
+          props: {
+            items: [{ label: '姓名', value: '李四' }],
+          },
+          type: 'descriptions',
+        },
+      },
+    });
+    expect(untitledDescWrapper.find('.ant-descriptions-title').exists()).toBe(
+      false,
+    );
+    untitledDescWrapper.unmount();
+
     const statWrapper = mount(AigenStatistic, {
       props: { componentSchema: StatisticConfig.defaultSchema },
     });

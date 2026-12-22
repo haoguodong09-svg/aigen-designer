@@ -39,12 +39,14 @@ import {
 import { pluginManager } from '@aigen-designer/manager';
 import {
   capitalizeFirstLetter,
+  compileAccessorFunction,
   createPropBindingScope,
   deepClone,
   deepCompareAndModify,
   deepEqual,
   getValueByPath,
   isAnyExpressionBinding,
+  isJSFunctionValue,
   resolveDeepBoundValue,
   setValueByPath,
 } from '@aigen-designer/utils';
@@ -371,26 +373,73 @@ const getFormItemProps = isPropMode
       const derivedRequired = derivedState.value?.required;
       let rules =
         show.value &&
-        schema.rules?.map((rule) => {
-          const processedRule = { ...rule };
+        schema.rules
+          ?.map((rule) => {
+            const processedRule = { ...rule };
 
-          if (processedRule.required !== undefined) {
-            // 必填项优先级：derivedState.required > fieldState.required > props.required > rules.required
-            processedRule.required =
-              derivedRequired ??
-              fieldRequired.value ??
-              schema.props?.required ??
-              processedRule.required;
-          }
+            if (processedRule.required !== undefined) {
+              // 必填项优先级：derivedState.required > fieldState.required > props.required > rules.required
+              processedRule.required =
+                derivedRequired ??
+                fieldRequired.value ??
+                schema.props?.required ??
+                processedRule.required;
+            }
 
-          // 处理自定义验证器
-          if (rule.validator) {
-            processedRule.validator =
-              pageManager.funcs.value[rule.validator as string];
-          }
+            // 处理自定义验证器：支持函数、methods 方法名字符串与内联 JSFunction；
+            // 若无法解析则丢弃整条规则，防止空壳 { message } 被 async-validator 按 string 类型误拒合法数字
+            if (rule.validator) {
+              if (typeof rule.validator === 'string') {
+                const fn = pageManager.funcs.value[rule.validator];
+                if (typeof fn === 'function') {
+                  processedRule.validator = fn;
+                } else {
+                  console.warn(
+                    `[Aigen:校验规则] 未找到名为 "${rule.validator}" 的页面方法，已跳过该校验规则`,
+                  );
+                  return null;
+                }
+              } else if (isJSFunctionValue(rule.validator)) {
+                const runner = compileAccessorFunction(rule.validator.value);
+                if (!runner) {
+                  console.warn(
+                    `[Aigen:校验规则] 字段 "${schema.field ?? schema.id ?? ''}" 的内联 JSFunction validator 编译失败，已跳过该校验规则`,
+                  );
+                  return null;
+                }
+                processedRule.validator = (
+                  ruleArg: unknown,
+                  valueArg: unknown,
+                  callbackArg: (err?: Error | string) => void,
+                ) => {
+                  const result = runner(
+                    {
+                      formData: formData ?? {},
+                      funcs: pageManager.funcs.value ?? {},
+                      getVar: (key: string) => pageManager.getVar?.(key),
+                      setVar: (key: string, val: unknown) =>
+                        pageManager.setVar?.(key, val),
+                      vars: pageManager.vars?.value ?? {},
+                    },
+                    ruleArg,
+                    valueArg,
+                    callbackArg,
+                  );
+                  if (
+                    result &&
+                    typeof (result as PromiseLike<unknown>).then === 'function'
+                  ) {
+                    return result;
+                  }
+                };
+              } else if (typeof rule.validator !== 'function') {
+                return null;
+              }
+            }
 
-          return processedRule;
-        });
+            return processedRule;
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null);
 
       const needsRequired =
         derivedRequired === undefined

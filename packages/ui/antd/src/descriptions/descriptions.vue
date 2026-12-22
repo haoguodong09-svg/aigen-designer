@@ -48,7 +48,7 @@ const descriptionsProps = computed(() => {
   const { items: _items, ...rest } = rawProps.value;
   return {
     ...rest,
-    title: rawProps.value.title ?? props.componentSchema?.label,
+    title: rawProps.value.title || undefined,
   };
 });
 </script>

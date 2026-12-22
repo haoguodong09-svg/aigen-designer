@@ -2,7 +2,7 @@ import type { ComponentConfigModel } from '@aigen-designer/types';
 
 export default {
   bindModel: 'checked',
-  component: async () => (await import('ant-design-vue')).Switch,
+  component: () => import('./switch'),
   config: {
     attribute: [
       {

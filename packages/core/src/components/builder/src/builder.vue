@@ -2,14 +2,21 @@
 import type { PageManager } from '@aigen-designer/manager';
 import type {
   AigenNodeInstance,
-  ComponentSchema,
   FieldStateMap,
   FieldStates,
   FormDataModel,
   PageSchema,
 } from '@aigen-designer/types';
 
-import { computed, getCurrentInstance, provide, useSlots, watch } from 'vue';
+import {
+  computed,
+  getCurrentInstance,
+  nextTick,
+  onBeforeUnmount,
+  provide,
+  useSlots,
+  watch,
+} from 'vue';
 
 import { AigenBaseLoader, AigenNode } from '@aigen-designer/base-ui';
 import {
@@ -108,20 +115,11 @@ watch(
     // schema 应用完成后立即求值一次：首屏联动（数据回填）无需等待用户交互即可生效
     pageManager.reactiveEngine?.evaluateAllRules();
     // 依赖 Vue 响应式系统按变更局部更新，不再强制全量 Suspense 重挂载；
-    // 确需重置挂载状态时仅重置挂载监视器即可
+    // 确需重置挂载状态时仅重置挂载监视器即可。
+    // 不再静态预注册全树 schema.id：关闭的 modal、空 table 插槽、未激活 tab/collapse、
+    // hidden 节点在首屏不会挂载，静态 push 会导致 isAllMounted 永久卡在 false，
+    // 改由 node.vue 对实际挂载渲染的节点按需 push/pop。
     pageManager.mountMonitor.reset();
-    // 重新注册新 schema 中所有组件的 pendingIds，防止 isAllMounted 提前为 true
-    const registerPendingIds = (schemas: ComponentSchema[]) => {
-      for (const schema of schemas) {
-        if (schema.id) {
-          pageManager.mountMonitor.push(schema.id);
-        }
-        if (schema.children && schema.children.length > 0) {
-          registerPendingIds(schema.children);
-        }
-      }
-    };
-    registerPendingIds(pageManager.pageSchema.schemas || []);
   },
   {
     immediate: true,
@@ -167,24 +165,43 @@ provide(FORM_CONTEXT_KEY, pageManager.pageFormData);
 
 provide(FORM_INSTANCES_KEY, formInstances);
 
+let isUnmounted = false;
+let stopReadyWatch: (() => void) | null = null;
+
+onBeforeUnmount(() => {
+  isUnmounted = true;
+  stopReadyWatch?.();
+  stopReadyWatch = null;
+});
+
 /**
  * 组件加载完成后的处理函数（Suspense 首次 resolve 时执行）
  * 注: pageSchema 更新不再触发全量重挂载，依赖 Vue 响应式系统按变更局部更新
  * @returns {void}
  */
 function handleReady() {
-  const unwatch = watch(
-    () => pageManager.mountMonitor.isAllMounted.value,
-    (finished) => {
-      if (finished) {
-        if (unwatch) unwatch();
-        triggerAigenReady();
-      }
-    },
-  );
+  nextTick(() => {
+    if (isUnmounted || ready.value) return;
+    if (pageManager.mountMonitor.isAllMounted.value) {
+      triggerAigenReady();
+      return;
+    }
+    stopReadyWatch?.();
+    stopReadyWatch = watch(
+      () => pageManager.mountMonitor.isAllMounted.value,
+      (finished) => {
+        if (finished) {
+          stopReadyWatch?.();
+          stopReadyWatch = null;
+          triggerAigenReady();
+        }
+      },
+    );
+  });
 }
 
 function triggerAigenReady() {
+  if (ready.value) return;
   ready.value = true;
   emit('ready', pageManager);
 

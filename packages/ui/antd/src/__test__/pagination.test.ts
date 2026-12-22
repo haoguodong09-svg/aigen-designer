@@ -202,4 +202,26 @@ describe('antd pagination 独立分页组件', () => {
     ).toBe('C011');
     wrapper.unmount();
   });
+
+  it('忽略 schema 中传入的 showTotal: null，避免 Antd Pagination 报错 showTotal is not a function', () => {
+    const wrapper = mount(AigenPagination, {
+      props: {
+        componentSchema: {
+          id: 'pag_null_show_total',
+          props: {
+            current: 1,
+            pageSize: 10,
+            showTotal: null,
+            showTotalTemplate: '共 {total} 条资产',
+            total: 8,
+          },
+          type: 'pagination',
+        },
+      },
+    });
+    expect(wrapper.find('.ant-pagination-total-text').text()).toBe(
+      '共 8 条资产',
+    );
+    wrapper.unmount();
+  });
 });

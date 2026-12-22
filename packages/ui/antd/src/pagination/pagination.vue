@@ -137,6 +137,7 @@ const paginationBindProps = computed(() => {
     current: _current,
     pageSize: _pageSize,
     pageSizeOptions: _pageSizeOptions,
+    showTotal: _showTotal,
     showTotalTemplate: _showTotalTemplate,
     total: _total,
     ...rest

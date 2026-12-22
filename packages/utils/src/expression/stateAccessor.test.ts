@@ -66,6 +66,34 @@ describe('stateAccessor 工具函数', () => {
     expect(setVar).toHaveBeenCalledWith('firstName', 'Ada');
   });
 
+  it('compileAccessorFunction 同时支持闭包参数 vars.x 与 this.vars.x / this.funcs / this.getVar / this.setVar', () => {
+    const setVar = vi.fn();
+    const vars = { filteredData: [{ id: 1 }, { id: 2 }, { id: 3 }], tax: 2 };
+    const ctx = {
+      formData: { bonus: 10 },
+      funcs: { inc: (n: number) => n + 1 },
+      getVar: (key: string) => (vars as Record<string, unknown>)[key],
+      setVar,
+      vars,
+    };
+
+    const closureGetter = compileAccessorFunction(
+      'function getter() { return vars.filteredData.length; }',
+    );
+    expect(closureGetter?.(ctx)).toBe(3);
+
+    const thisGetter = compileAccessorFunction(
+      'function getter() { return this.funcs.inc(this.vars.filteredData.length) + this.getVar("tax") + this.formData.bonus; }',
+    );
+    expect(thisGetter?.(ctx)).toBe(16);
+
+    const thisSetter = compileAccessorFunction(
+      'function setter(v) { this.setVar("total", v); }',
+    );
+    thisSetter?.(ctx, 42);
+    expect(setVar).toHaveBeenCalledWith('total', 42);
+  });
+
   it('语法错误时返回 null 而不抛出异常', () => {
     expect(compileAccessorFunction('function broken( {')).toBeNull();
   });
