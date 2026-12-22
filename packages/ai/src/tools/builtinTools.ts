@@ -4,6 +4,9 @@ import type {
   PageContextOverview,
   PageSchema,
   ReactiveRule,
+  UserDecisionOption,
+  UserDecisionRequest,
+  UserQuestionItem,
 } from '@aigen-designer/types';
 import type { PositionType } from '@aigen-designer/utils';
 
@@ -127,6 +130,63 @@ export function computePageOverview(
       : null,
     varNames: Object.keys(schema.vars ?? {}),
   };
+}
+
+function coerceVarInitialValue(raw: unknown): unknown {
+  if (typeof raw !== 'string') return deepClone(raw);
+  const trimmed = raw.trim();
+  if (trimmed === 'null') return null;
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) {
+    return Number(trimmed);
+  }
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+function validateSubtreeTypes(
+  node: ComponentSchema,
+  path = 'node',
+): null | string {
+  if (!node || typeof node !== 'object') {
+    return `${path} 必须是对象`;
+  }
+  if (!node.type || typeof node.type !== 'string' || !node.type.trim()) {
+    const extraHint =
+      'node' in (node as unknown as Record<string, unknown>)
+        ? '（请勿在 children 内再包裹一层 node 对象）'
+        : '';
+    return `${path} 缺少合法的 type 字段${extraHint}`;
+  }
+  if (Array.isArray(node.children)) {
+    for (const [i, child] of node.children.entries()) {
+      const err = validateSubtreeTypes(child, `${path}.children[${i}]`);
+      if (err) return err;
+    }
+  }
+  if (node.slots && typeof node.slots === 'object') {
+    for (const [slotName, list] of Object.entries(node.slots)) {
+      if (!Array.isArray(list)) continue;
+      for (const [i, child] of list.entries()) {
+        const err = validateSubtreeTypes(
+          child,
+          `${path}.slots.${slotName}[${i}]`,
+        );
+        if (err) return err;
+      }
+    }
+  }
+  return null;
 }
 
 function assignIdsRecursively(node: ComponentSchema): void {
@@ -359,8 +419,9 @@ export function createBuiltinTools(
             };
           }
         }
-        if (!newNode.type) {
-          return { error: '节点缺少 type 字段', ok: false };
+        const subtreeError = validateSubtreeTypes(newNode);
+        if (subtreeError) {
+          return { error: subtreeError, ok: false };
         }
         assignIdsRecursively(newNode);
 
@@ -502,6 +563,9 @@ export function createBuiltinTools(
               continue;
             }
             newNode = deepClone(cfg.defaultSchema);
+            if (typeof item.id === 'string' && item.id.trim()) {
+              newNode.id = item.id.trim();
+            }
             if (typeof item.label === 'string') newNode.label = item.label;
             if (typeof item.field === 'string') newNode.field = item.field;
             if (Array.isArray(item.rules)) {
@@ -513,10 +577,21 @@ export function createBuiltinTools(
                 ...(item.props as Record<string, unknown>),
               };
             }
+            if (item.on && typeof item.on === 'object') {
+              newNode.on = deepClone(item.on) as ComponentSchema['on'];
+            }
+            if (Array.isArray(item.children)) {
+              const warnings: string[] = [];
+              newNode.children = normalizeAiNodeList(
+                deepClone(item.children) as ComponentSchema[],
+                warnings,
+              );
+            }
           }
 
-          if (!newNode.type) {
-            results.push({ error: '节点缺少 type 字段', index, ok: false });
+          const subtreeError = validateSubtreeTypes(newNode);
+          if (subtreeError) {
+            results.push({ error: subtreeError, index, ok: false });
             continue;
           }
           assignIdsRecursively(newNode);
@@ -588,16 +663,19 @@ export function createBuiltinTools(
           targetId: { description: '目标节点 ID，默认为 root', type: 'string' },
           items: {
             description:
-              '待插入的节点数组，每项可传 type/label/field/props/rules 或完整 node 对象',
+              '待插入的节点数组，每项可传 id/type/label/field/props/rules/on/children 或完整 node 对象',
             type: 'array',
             items: {
               properties: {
                 field: { type: 'string' },
+                id: { type: 'string' },
                 label: { type: 'string' },
                 node: { type: 'object' },
+                on: { type: 'object' },
                 props: { type: 'object' },
                 rules: { type: 'array' },
                 type: { type: 'string' },
+                children: { type: 'array' },
               },
               type: 'object',
             },
@@ -845,10 +923,15 @@ export function createBuiltinTools(
           };
         }
         bridge.pageSchema.vars ??= {};
-        bridge.pageSchema.vars[name] = deepClone(args.value);
+        const coercedValue = coerceVarInitialValue(args.value);
+        bridge.pageSchema.vars[name] = deepClone(coercedValue);
         bridge.applyVarsSchema?.(bridge.pageSchema.vars);
         bridge.pushHistory('AI 修改变量', true);
-        return { data: { name, value: args.value }, mutated: true, ok: true };
+        return {
+          data: { name, value: coercedValue },
+          mutated: true,
+          ok: true,
+        };
       },
       name: 'upsert_var',
       parameters: {
@@ -990,14 +1073,62 @@ export function createBuiltinTools(
       description: '新增或更新声明式响应式联动规则（pageSchema.reactiveRules）',
       domain: 'linkage',
       execute(args) {
-        const rule = args.rule as ReactiveRule;
+        const rule = args.rule as unknown as Record<string, unknown>;
         if (!rule?.targetField || !rule?.effects) {
           return { error: '联动规则缺少 targetField 或 effects', ok: false };
         }
+        const ALLOWED_EFFECT_KEYS = new Set([
+          'computedValue',
+          'disabled',
+          'hidden',
+          'options',
+          'readonly',
+          'required',
+        ]);
+        const validateEffectsObj = (
+          obj: unknown,
+          label: string,
+        ): null | string => {
+          if (Array.isArray(obj) || typeof obj !== 'object' || obj === null) {
+            return `${label} 必须是普通对象（如 { hidden: false, required: true }），不能是数组`;
+          }
+          for (const key of Object.keys(obj as Record<string, unknown>)) {
+            if (!ALLOWED_EFFECT_KEYS.has(key)) {
+              const hint =
+                key === 'visible' ? '（请改用 hidden: !visible）' : '';
+              return `${label} 包含不支持的键 "${key}"${hint}，合法键仅限: hidden/disabled/readonly/required/computedValue/options`;
+            }
+          }
+          return null;
+        };
+
+        const effectsErr = validateEffectsObj(rule.effects, 'effects');
+        if (effectsErr) return { error: effectsErr, ok: false };
+        if (rule.elseEffects !== undefined) {
+          const elseErr = validateEffectsObj(rule.elseEffects, 'elseEffects');
+          if (elseErr) return { error: elseErr, ok: false };
+        }
+        if (rule.condition !== undefined) {
+          const cond = rule.condition as Record<string, unknown>;
+          if (
+            !cond ||
+            typeof cond !== 'object' ||
+            Array.isArray(cond) ||
+            !Array.isArray(cond.items)
+          ) {
+            return {
+              error:
+                'condition 格式非法：必须是 { logic: "AND" | "OR", items: [{ field, operator, value? }] }，不能是扁平 { field, operator, value } 对象',
+              ok: false,
+            };
+          }
+        }
+
+        const typedRule = rule as unknown as ReactiveRule;
         const normalized: ReactiveRule = {
-          ...deepClone(rule),
-          enabled: rule.enabled ?? true,
-          id: rule.id || `rule_${getUUID(6)}`,
+          ...deepClone(typedRule),
+          enabled: typedRule.enabled ?? true,
+          id: typedRule.id || `rule_${getUUID(6)}`,
         };
         bridge.pageSchema.reactiveRules ??= [];
         const idx = bridge.pageSchema.reactiveRules.findIndex(
@@ -1021,7 +1152,7 @@ export function createBuiltinTools(
         properties: {
           rule: {
             description:
-              'ReactiveRule 对象（包含 id?, targetField, condition?, effects, elseEffects?）',
+              'ReactiveRule 对象：{ id?, targetField: "字段或节点id", condition?: { logic: "AND" | "OR", items: [{ field, operator: "=="|"!="|">"|">="|"<"|"<="|"contains"|"in"|"empty"|"notEmpty", value? }] }, effects: { hidden?: boolean, disabled?: boolean, readonly?: boolean, required?: boolean, computedValue?: any, options?: array }, elseEffects?: 同 effects }（严禁传数组或 visible）',
             type: 'object',
           },
         },
@@ -1029,6 +1160,52 @@ export function createBuiltinTools(
         type: 'object',
       },
       riskLevel: 'write',
+    },
+    {
+      description:
+        '删除指定的声明式响应式联动规则（pageSchema.reactiveRules，危险操作需确认）',
+      domain: 'linkage',
+      execute(args) {
+        const id = String(args.id ?? '').trim();
+        if (!id) return { error: '请提供要删除的联动规则 id', ok: false };
+        const rules = bridge.pageSchema.reactiveRules ?? [];
+        const idx = rules.findIndex((r) => r.id === id);
+        if (idx === -1) {
+          return { error: `联动规则不存在: ${id}`, ok: false };
+        }
+        const [removed] = rules.splice(idx, 1);
+        bridge.evaluateAllRules?.();
+        bridge.pushHistory('AI 删除联动规则', true);
+        return {
+          data: { deletedId: removed.id, targetField: removed.targetField },
+          mutated: true,
+          ok: true,
+        };
+      },
+      name: 'delete_reactive_rule',
+      parameters: {
+        properties: {
+          id: { description: '要删除的联动规则 id', type: 'string' },
+        },
+        required: ['id'],
+        type: 'object',
+      },
+      riskLevel: 'destructive',
+      summarizeImpact(args) {
+        const id = String(args.id ?? '');
+        const rule = (bridge.pageSchema.reactiveRules ?? []).find(
+          (r) => r.id === id,
+        );
+        return {
+          details: [
+            `规则 ID: ${id || '未指定'}`,
+            ...(rule ? [`目标字段/节点: ${rule.targetField}`] : []),
+            '删除后该规则驱动的显隐/必填/禁用/派生赋值将立即解除。',
+          ],
+          headline: `删除联动规则 ${id}`,
+          riskLevel: 'destructive',
+        };
+      },
     },
     {
       description:
@@ -1115,6 +1292,171 @@ export function createBuiltinTools(
           panelId: { description: '切换面板时的目标 ID', type: 'string' },
         },
         required: ['command'],
+        type: 'object',
+      },
+      riskLevel: 'read',
+    },
+
+    // ── 8. 人机协作决策域 ──
+    {
+      description:
+        '当遇到互斥实现方案、需用户拍板的取舍（如直接删除替换 vs 隐藏保留）、或关键需求不明确时，弹出可点击选项与手动自定义输入的决策确认面板，收集选择后原回合继续执行',
+      domain: 'interaction',
+      async execute(args, ctx) {
+        if (!ctx.requestUserInput) {
+          return {
+            error:
+              '当前运行环境不支持交互决策面板，请直接说明选项并等待用户回复',
+            ok: false,
+          };
+        }
+        const rawQuestions = Array.isArray(args.questions)
+          ? args.questions
+          : [];
+        const questions: UserQuestionItem[] = rawQuestions
+          .slice(0, 4)
+          .map((item, idx) => {
+            const q = (item && typeof item === 'object' ? item : {}) as Record<
+              string,
+              unknown
+            >;
+            const rawOptions = Array.isArray(q.options) ? q.options : [];
+            const options: UserDecisionOption[] = rawOptions
+              .slice(0, 6)
+              .map((rawOpt, optIdx) => {
+                const o = (
+                  rawOpt && typeof rawOpt === 'object' ? rawOpt : {}
+                ) as Record<string, unknown>;
+                return {
+                  description:
+                    typeof o.description === 'string' && o.description.trim()
+                      ? o.description.trim()
+                      : undefined,
+                  id:
+                    typeof o.id === 'string' && o.id.trim()
+                      ? o.id.trim()
+                      : `opt_${idx + 1}_${optIdx + 1}`,
+                  label: String(o.label ?? `选项 ${optIdx + 1}`).trim(),
+                  recommended: Boolean(o.recommended),
+                };
+              });
+            const requestedMode =
+              q.selectionMode === 'multi' || q.selectionMode === 'text'
+                ? q.selectionMode
+                : 'single';
+            return {
+              allowCustom: q.allowCustom !== false,
+              header:
+                typeof q.header === 'string' && q.header.trim()
+                  ? q.header.trim()
+                  : undefined,
+              id:
+                typeof q.id === 'string' && q.id.trim()
+                  ? q.id.trim()
+                  : `q_${idx + 1}`,
+              options: options.length > 0 ? options : undefined,
+              placeholder:
+                typeof q.placeholder === 'string' && q.placeholder.trim()
+                  ? q.placeholder.trim()
+                  : undefined,
+              prompt: String(q.prompt ?? '请选择处理方式').trim(),
+              selectionMode: options.length === 0 ? 'text' : requestedMode,
+            };
+          });
+
+        if (questions.length === 0) {
+          return {
+            error: 'questions 不能为空，至少需要 1 个问题',
+            ok: false,
+          };
+        }
+
+        const request: UserDecisionRequest = {
+          id: `ask_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          questions,
+          summary:
+            typeof args.summary === 'string' && args.summary.trim()
+              ? args.summary.trim()
+              : undefined,
+          toolCallId: '',
+        };
+        const response = await ctx.requestUserInput(request);
+        if (response.action === 'cancel') {
+          return {
+            data: { action: 'cancel', answers: {} },
+            error: '用户已取消本次决策',
+            ok: false,
+            rejected: true,
+          };
+        }
+        return {
+          data: {
+            action: response.action,
+            answers: response.answers,
+            ...(response.customText ? { customText: response.customText } : {}),
+            decisionRecord: { request, response },
+          },
+          ok: true,
+        };
+      },
+      name: 'ask_user',
+      parameters: {
+        properties: {
+          questions: {
+            description: '需要用户决策的问题列表（1–4 个）',
+            type: 'array',
+            items: {
+              properties: {
+                allowCustom: {
+                  description: '是否允许手动输入自定义方案，默认 true',
+                  type: 'boolean',
+                },
+                header: {
+                  description: '问题短标题（如 替换策略）',
+                  type: 'string',
+                },
+                id: { description: '问题唯一 ID', type: 'string' },
+                options: {
+                  description: '可点击选项（2–6 个；text 模式可省略）',
+                  type: 'array',
+                  items: {
+                    properties: {
+                      description: {
+                        description: '选项简要说明',
+                        type: 'string',
+                      },
+                      id: { description: '选项 ID', type: 'string' },
+                      label: { description: '选项文案', type: 'string' },
+                      recommended: {
+                        description: '是否为推荐默认方案',
+                        type: 'boolean',
+                      },
+                    },
+                    required: ['label'],
+                    type: 'object',
+                  },
+                },
+                placeholder: {
+                  description: '手动输入框占位提示',
+                  type: 'string',
+                },
+                prompt: { description: '完整问题说明', type: 'string' },
+                selectionMode: {
+                  description: '选择方式：single / multi / text',
+                  enum: ['single', 'multi', 'text'],
+                  type: 'string',
+                },
+              },
+              required: ['prompt'],
+              type: 'object',
+            },
+          },
+          summary: {
+            description: '本次需要用户拍板的背景一句话总结（可选）',
+            type: 'string',
+          },
+        },
+        required: ['questions'],
         type: 'object',
       },
       riskLevel: 'read',

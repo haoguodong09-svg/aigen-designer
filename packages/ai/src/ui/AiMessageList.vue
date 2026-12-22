@@ -3,6 +3,9 @@ import type {
   AgentStopReason,
   AiContextRefKind,
   CanonicalMessage,
+  UserDecisionRecord,
+  UserDecisionRequest,
+  UserDecisionResponse,
 } from '@aigen-designer/types';
 
 import type { ApprovalRequest, ApprovalResponse } from '../harness/types';
@@ -10,6 +13,7 @@ import type { ApprovalRequest, ApprovalResponse } from '../harness/types';
 import { computed, ref } from 'vue';
 
 import AiPatchPreviewCard from './AiPatchPreviewCard.vue';
+import AiDecisionPanel from './components/AiDecisionPanel.vue';
 import AiIcon from './components/AiIcon.vue';
 import AiMarkdown from './components/AiMarkdown.vue';
 import AiTurnSteps from './components/AiTurnSteps.vue';
@@ -20,6 +24,7 @@ const props = defineProps<{
   messages: CanonicalMessage[];
   pausedRun?: null | { reason: AgentStopReason; summary: string };
   pendingApproval: ApprovalRequest | null;
+  pendingDecision?: null | UserDecisionRequest;
 }>();
 
 const emit = defineEmits<{
@@ -27,7 +32,8 @@ const emit = defineEmits<{
   (e: 'dismissPaused'): void;
   (e: 'previewPatch', messageId: string): void;
   (e: 'rejectPatch', messageId: string): void;
-  (e: 'resolveApproval', decision: ApprovalResponse): void;
+  (e: 'resolveApproval', decision: ApprovalResponse, note?: string): void;
+  (e: 'resolveDecision', response: UserDecisionResponse): void;
   (e: 'restoreCheckpoint', checkpointId: string): void;
   (e: 'resumeRun'): void;
 }>();
@@ -55,13 +61,50 @@ const turns = computed(() =>
 );
 
 const showWaitingIndicator = computed(() => {
-  if (!props.isBusy || props.pendingApproval) return false;
+  if (!props.isBusy || props.pendingApproval || props.pendingDecision) {
+    return false;
+  }
   const lastTurn = turns.value.at(-1);
   if (!lastTurn || lastTurn.type === 'user') return true;
   return lastTurn.steps.length === 0 && !lastTurn.finalMessage;
 });
 
 const copiedTurnId = ref<null | string>(null);
+const showDenyInput = ref(false);
+const denyNote = ref('');
+
+function submitDenyWithNote() {
+  const note = denyNote.value.trim();
+  emit('resolveApproval', 'deny', note || undefined);
+  denyNote.value = '';
+  showDenyInput.value = false;
+}
+
+function handleDenyKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    submitDenyWithNote();
+  }
+}
+
+function formatDecisionSummary(record: UserDecisionRecord): string[] {
+  const { request, response } = record;
+  if (response.action === 'skip') return ['已跳过此决策'];
+  if (response.action === 'cancel') return ['已取消'];
+  const lines: string[] = [];
+  for (const q of request.questions) {
+    const val = response.answers[q.id];
+    const formatted = Array.isArray(val) ? val.join('、') : val;
+    if (formatted) {
+      lines.push(q.header ? `${q.header}：${formatted}` : formatted);
+    }
+  }
+  if (lines.length === 0 && response.customText) {
+    lines.push(response.customText);
+  }
+  return lines.length > 0 ? lines : ['已确认'];
+}
 
 async function copyMessageText(text: string, id: string) {
   try {
@@ -108,13 +151,58 @@ async function copyMessageText(text: string, id: string) {
           :steps="turn.steps"
         />
 
+        <!-- 决策回执紧随执行轨迹、位于最终答复之前 -->
+        <template
+          v-for="card in turn.inlineCards.filter((c) => c.userDecision)"
+          :key="`decision_${card.id}`"
+        >
+          <div
+            v-if="card.userDecision"
+            class="ai-decision-receipt"
+            :class="`is-${card.userDecision.response.action}`"
+          >
+            <AiIcon
+              :name="
+                card.userDecision.response.action === 'submit'
+                  ? 'circle-check'
+                  : 'info'
+              "
+              :size="13"
+              class="ai-decision-receipt__icon"
+            />
+            <div class="ai-decision-receipt__body">
+              <span class="ai-decision-receipt__title">
+                {{
+                  card.userDecision.response.action === 'submit'
+                    ? '已确认决策'
+                    : card.userDecision.response.action === 'skip'
+                      ? '已跳过决策'
+                      : '已取消决策'
+                }}
+              </span>
+              <span
+                v-for="(line, lineIdx) in formatDecisionSummary(
+                  card.userDecision,
+                )"
+                :key="lineIdx"
+                class="ai-decision-receipt__line"
+              >
+                {{ line }}
+              </span>
+            </div>
+          </div>
+        </template>
+
         <!-- 最终回答正文 -->
         <div v-if="turn.finalMessage?.content" class="ai-turn__answer">
           <AiMarkdown :content="turn.finalMessage.content" />
         </div>
 
         <!-- 始终可见的错误提示卡与 Patch 预览卡 -->
-        <template v-for="card in turn.inlineCards" :key="`card_${card.id}`">
+        <template
+          v-for="card in turn.inlineCards.filter((c) => c.error || c.patch)"
+          :key="`card_${card.id}`"
+        >
           <div v-if="card.error" class="ai-error-card" role="alert">
             <AiIcon name="circle-x" :size="14" class="ai-error-card__icon" />
             <div class="ai-error-card__content">
@@ -178,6 +266,13 @@ async function copyMessageText(text: string, id: string) {
       <span>正在处理…</span>
     </div>
 
+    <!-- 人机协作决策确认面板（ask_user） -->
+    <AiDecisionPanel
+      v-if="pendingDecision"
+      :request="pendingDecision"
+      @resolve="emit('resolveDecision', $event)"
+    />
+
     <!-- 审批门禁卡片 -->
     <div
       v-if="pendingApproval"
@@ -216,28 +311,68 @@ async function copyMessageText(text: string, id: string) {
         </li>
       </ul>
 
+      <div v-if="showDenyInput" class="ai-approval__deny-box">
+        <input
+          v-model="denyNote"
+          type="text"
+          class="ai-approval__deny-input ai-no-ring"
+          placeholder="可选：说明替代方案，例如「改为隐藏，不要删除」（Enter 发送）"
+          @keydown="handleDenyKeydown"
+        />
+      </div>
+
       <div class="ai-approval__actions">
-        <button
-          type="button"
-          class="btn-primary"
-          @click="emit('resolveApproval', 'allow-once')"
-        >
-          允许本次
-        </button>
-        <button
-          type="button"
-          class="btn-ghost"
-          @click="emit('resolveApproval', 'allow-session')"
-        >
-          本会话允许
-        </button>
-        <button
-          type="button"
-          class="btn-danger"
-          @click="emit('resolveApproval', 'deny')"
-        >
-          拒绝
-        </button>
+        <template v-if="!showDenyInput">
+          <button
+            type="button"
+            class="btn-primary"
+            @click="emit('resolveApproval', 'allow-once')"
+          >
+            允许本次
+          </button>
+          <button
+            type="button"
+            class="btn-ghost"
+            @click="emit('resolveApproval', 'allow-session')"
+          >
+            本会话允许
+          </button>
+          <button
+            type="button"
+            class="btn-ghost"
+            title="拒绝并补充替代说明"
+            @click="showDenyInput = true"
+          >
+            改方案
+          </button>
+          <button
+            type="button"
+            class="btn-danger"
+            @click="emit('resolveApproval', 'deny')"
+          >
+            拒绝
+          </button>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            class="btn-danger"
+            style="margin-left: 0"
+            @click="submitDenyWithNote"
+          >
+            确认拒绝并反馈
+          </button>
+          <button
+            type="button"
+            class="btn-ghost"
+            @click="
+              showDenyInput = false;
+              denyNote = '';
+            "
+          >
+            取消
+          </button>
+        </template>
       </div>
     </div>
 
@@ -454,8 +589,74 @@ async function copyMessageText(text: string, id: string) {
 .ai-approval__actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding-left: 22px;
+}
+
+.ai-approval__deny-box {
+  margin: 0 0 8px 22px;
+}
+
+.ai-approval__deny-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--ai-radius-sm);
+  border: 1px solid var(--ai-border-strong);
+  background: var(--ai-surface);
+  color: var(--ai-text);
+  font-size: 12px;
+  box-sizing: border-box;
+  outline: none !important;
+}
+
+.ai-approval__deny-input:focus {
+  border-color: var(--ai-primary);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--ai-primary) 16%, transparent);
+}
+
+.ai-decision-receipt {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--ai-radius-md);
+  border: 1px solid var(--ai-border);
+  background: var(--ai-surface-chrome);
+  font-size: 12px;
+  color: var(--ai-text-secondary);
+}
+
+.ai-decision-receipt.is-submit .ai-decision-receipt__icon {
+  color: var(--ai-success);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.ai-decision-receipt:not(.is-submit) .ai-decision-receipt__icon {
+  color: var(--ai-text-muted);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.ai-decision-receipt__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-decision-receipt__title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ai-text-muted);
+}
+
+.ai-decision-receipt__line {
+  color: var(--ai-text);
+  line-height: 1.45;
+  word-break: break-word;
 }
 
 .btn-primary,

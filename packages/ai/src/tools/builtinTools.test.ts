@@ -36,6 +36,12 @@ function createTestBridge(initial?: PageSchema): DesignerHostBridge {
       },
       groupName: '基础元素',
     },
+    form: {
+      component: {} as any,
+      config: { attribute: [], event: [] },
+      defaultSchema: { label: '表单', props: {}, type: 'form', children: [] },
+      groupName: '表单',
+    },
     input: {
       component: {} as any,
       config: { attribute: [], event: [] },
@@ -86,12 +92,12 @@ function createCtx(bridge: DesignerHostBridge) {
   };
 }
 
-describe('builtinTools (21 tools)', () => {
-  it('注册恰好 21 个工具，且 ask 模式仅暴露 read 工具', () => {
+describe('builtinTools (23 tools)', () => {
+  it('注册恰好 23 个工具，且 ask 模式仅暴露 read 工具', () => {
     const bridge = createTestBridge();
     const registry = new ToolRegistry();
     registry.registerAll(createBuiltinTools(bridge));
-    expect(registry.list()).toHaveLength(21);
+    expect(registry.list()).toHaveLength(23);
     const askTools = registry.toProviderTools('ask');
     expect(
       askTools.every((t) => registry.get(t.name)?.riskLevel === 'read'),
@@ -286,5 +292,222 @@ describe('builtinTools (21 tools)', () => {
       ctx,
     );
     expect(badMethod.ok).toBe(false);
+
+    // LLM 字符串化字面量（"null" / "0" / "true" / "{}"）应自动还原为真实 JSON 类型
+    await upsertVar.execute({ name: 'res', value: 'null' }, ctx);
+    await upsertVar.execute({ name: 'hours', value: '0' }, ctx);
+    await upsertVar.execute({ name: 'flag', value: 'true' }, ctx);
+    await upsertVar.execute({ name: 'obj', value: '{"a":1}' }, ctx);
+    expect(bridge.pageSchema.vars?.res).toBeNull();
+    expect(bridge.pageSchema.vars?.hours).toBe(0);
+    expect(bridge.pageSchema.vars?.flag).toBe(true);
+    expect(bridge.pageSchema.vars?.obj).toEqual({ a: 1 });
+  });
+
+  it('batch_add_nodes 扁平项支持保留自定义 id 与 nested children', async () => {
+    const bridge = createTestBridge();
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const batchAdd = registry.get('batch_add_nodes');
+    if (!batchAdd) throw new Error('missing batch_add_nodes');
+
+    const res = await batchAdd.execute(
+      {
+        targetId: 'root',
+        items: [
+          {
+            id: 'custom_form',
+            props: { name: 'leaveForm' },
+            type: 'form',
+            children: [
+              {
+                field: 'name',
+                id: 'f_name',
+                input: true,
+                label: '姓名',
+                type: 'input',
+              },
+            ],
+          },
+        ],
+      },
+      createCtx(bridge),
+    );
+    expect(res.ok).toBe(true);
+    const inserted = bridge.pageSchema.schemas[0].children?.[0];
+    expect(inserted?.id).toBe('custom_form');
+    expect(inserted?.children?.[0].id).toBe('f_name');
+
+    // 拒绝 children 中误包裹 node 对象（缺少 type）
+    const badNested = await batchAdd.execute(
+      {
+        targetId: 'root',
+        items: [
+          {
+            node: {
+              id: 'bad_wrap',
+              type: 'form',
+              children: [{ node: { label: '坏子节点', type: 'input' } } as any],
+            },
+          },
+        ],
+      },
+      createCtx(bridge),
+    );
+    expect(badNested.ok).toBe(false);
+    expect(
+      (badNested.data as undefined | { results?: Array<{ error?: string }> })
+        ?.results?.[0]?.error,
+    ).toContain('children[0]');
+  });
+
+  it('upsert_reactive_rule 拒绝数组 effects、visible 键及扁平 condition', async () => {
+    const bridge = createTestBridge();
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const upsertRule = registry.get('upsert_reactive_rule');
+    if (!upsertRule) throw new Error('missing upsert_reactive_rule');
+
+    const badArray = await upsertRule.execute(
+      {
+        rule: {
+          condition: { field: 'type', operator: '==', value: '企业' },
+          effects: [{ type: 'visible', value: true }],
+          targetField: 'taxNo',
+        },
+      },
+      createCtx(bridge),
+    );
+    expect(badArray.ok).toBe(false);
+    expect(badArray.error).toContain('普通对象');
+
+    const badKey = await upsertRule.execute(
+      {
+        rule: {
+          condition: {
+            logic: 'AND',
+            items: [{ field: 'type', operator: '==', value: '企业' }],
+          },
+          effects: { visible: true },
+          targetField: 'taxNo',
+        },
+      },
+      createCtx(bridge),
+    );
+    expect(badKey.ok).toBe(false);
+    expect(badKey.error).toContain('hidden');
+
+    const badCond = await upsertRule.execute(
+      {
+        rule: {
+          condition: { field: 'type', operator: '==', value: '企业' },
+          effects: { hidden: false, required: true },
+          targetField: 'taxNo',
+        },
+      },
+      createCtx(bridge),
+    );
+    expect(badCond.ok).toBe(false);
+    expect(badCond.error).toContain('items');
+
+    const good = await upsertRule.execute(
+      {
+        rule: {
+          condition: {
+            logic: 'AND',
+            items: [{ field: 'type', operator: '==', value: '企业' }],
+          },
+          effects: { hidden: false, required: true },
+          elseEffects: { hidden: true, required: false },
+          targetField: 'taxNo',
+        },
+      },
+      createCtx(bridge),
+    );
+    expect(good.ok).toBe(true);
+  });
+
+  it('delete_reactive_rule 删除指定规则并触发重算，缺失 id 返回错误', async () => {
+    const bridge = createTestBridge();
+    bridge.pageSchema.reactiveRules = [
+      {
+        condition: {
+          logic: 'AND',
+          items: [{ field: 'type', operator: '==', value: '企业' }],
+        },
+        effects: { hidden: false },
+        enabled: true,
+        id: 'rule_to_delete',
+        targetField: 'taxNo',
+      },
+    ];
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const delRule = registry.get('delete_reactive_rule');
+    if (!delRule?.summarizeImpact) {
+      throw new Error('missing delete_reactive_rule');
+    }
+
+    const impact = delRule.summarizeImpact(
+      { id: 'rule_to_delete' },
+      createCtx(bridge),
+    );
+    expect(impact.riskLevel).toBe('destructive');
+    expect(impact.details.join(' ')).toContain('taxNo');
+
+    const missing = await delRule.execute(
+      { id: 'non_existent' },
+      createCtx(bridge),
+    );
+    expect(missing.ok).toBe(false);
+
+    const ok = await delRule.execute(
+      { id: 'rule_to_delete' },
+      createCtx(bridge),
+    );
+    expect(ok.ok).toBe(true);
+    expect(bridge.pageSchema.reactiveRules).toHaveLength(0);
+    expect(bridge.evaluateAllRules).toHaveBeenCalled();
+  });
+
+  it('ask_user 支持单选/手动输入、缺失 options 自动降级为 text、无头环境优雅回退', async () => {
+    const bridge = createTestBridge();
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const askUser = registry.get('ask_user');
+    if (!askUser) throw new Error('missing ask_user');
+
+    // 无头环境（无 requestUserInput）
+    const headlessRes = await askUser.execute(
+      { questions: [{ id: 'q1', prompt: '删除还是隐藏？' }] },
+      createCtx(bridge),
+    );
+    expect(headlessRes.ok).toBe(false);
+
+    // 交互环境：无 options 自动降级为 text，返回结构化答案
+    let capturedMode: string | undefined;
+    const interactiveCtx = {
+      ...createCtx(bridge),
+      requestUserInput: async (req: {
+        questions: Array<{ selectionMode?: string }>;
+      }) => {
+        capturedMode = req.questions[0]?.selectionMode;
+        return {
+          action: 'submit' as const,
+          answers: { q1: '直接删除并替换为只读输入框' },
+          customText: '标签宽度保持 100px',
+        };
+      },
+    };
+    const res = await askUser.execute(
+      {
+        questions: [{ id: 'q1', prompt: '请确认替换方式' }],
+        summary: '需要将 text 节点替换为表单控件',
+      },
+      interactiveCtx,
+    );
+    expect(capturedMode).toBe('text');
+    expect(res.ok).toBe(true);
+    expect((res.data as { action?: string }).action).toBe('submit');
   });
 });

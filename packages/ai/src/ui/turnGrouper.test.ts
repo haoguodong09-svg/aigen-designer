@@ -131,4 +131,84 @@ describe('groupMessagesIntoTurns', () => {
     expect(turn.finalMessage?.id).toBe('a1');
     expect(turn.steps.map((s) => s.type)).toEqual(['reasoning']);
   });
+
+  it('用户审批拒绝/改方案不计入 hasError，并正确标记 rejectedWithNote', () => {
+    const messages: CanonicalMessage[] = [
+      msg({ content: '删掉重置按钮', id: 'u1', role: 'user' }),
+      msg({
+        content: JSON.stringify({
+          error: '用户已拒绝执行该操作，并补充说明：改为隐藏，不要删除。',
+          note: '改为隐藏，不要删除',
+          ok: false,
+          rejected: true,
+        }),
+        id: 't1',
+        role: 'tool',
+        toolDurationMs: 1200,
+        toolError: true,
+        toolName: 'delete_node',
+      }),
+      msg({
+        content: '{"ok":true}',
+        id: 't2',
+        role: 'tool',
+        toolDurationMs: 5,
+        toolName: 'update_node_props',
+      }),
+      msg({ content: '已改为隐藏 reset_btn。', id: 'a1', role: 'assistant' }),
+    ];
+
+    const turns = groupMessagesIntoTurns(messages, false);
+    const turn = turns[1];
+    expect(turn.type).toBe('assistant-turn');
+    if (turn.type !== 'assistant-turn') return;
+
+    expect(turn.stepStats.hasError).toBe(false);
+    expect(turn.stepStats.rejectedCount).toBe(1);
+    expect(turn.stepStats.rejectedWithNoteCount).toBe(1);
+    expect(turn.steps[0]).toMatchObject({
+      rejected: true,
+      rejectedWithNote: true,
+      type: 'tool',
+    });
+  });
+
+  it('混合场景中保留真实失败的 hasError 并单独统计 rejectedCount', () => {
+    const messages: CanonicalMessage[] = [
+      msg({ content: '调整布局', id: 'u1', role: 'user' }),
+      msg({
+        content: JSON.stringify({
+          error: '用户已拒绝执行该操作',
+          ok: false,
+          rejected: true,
+        }),
+        id: 't1',
+        role: 'tool',
+        toolError: true,
+        toolName: 'delete_node',
+      }),
+      msg({
+        content: JSON.stringify({ error: '节点不存在', ok: false }),
+        id: 't2',
+        role: 'tool',
+        toolError: true,
+        toolName: 'add_node',
+      }),
+    ];
+
+    const turns = groupMessagesIntoTurns(messages, false);
+    const turn = turns[1];
+    expect(turn.type).toBe('assistant-turn');
+    if (turn.type !== 'assistant-turn') return;
+
+    expect(turn.stepStats.hasError).toBe(true);
+    expect(turn.stepStats.rejectedCount).toBe(1);
+    expect(turn.stepStats.rejectedWithNoteCount).toBe(0);
+    expect(turn.steps[0]).toMatchObject({
+      rejected: true,
+      rejectedWithNote: false,
+      type: 'tool',
+    });
+    expect(turn.steps[1]).not.toHaveProperty('rejected');
+  });
 });

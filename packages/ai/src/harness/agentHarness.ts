@@ -12,6 +12,9 @@ import type {
   HarnessPlanStep,
   HarnessRunTrace,
   PageSchema,
+  UserDecisionRecord,
+  UserDecisionRequest,
+  UserDecisionResponse,
 } from '@aigen-designer/types';
 
 import type { ComponentKnowledgeBase } from '../context/componentKnowledge';
@@ -25,6 +28,7 @@ import type { CheckpointManager } from './checkpointManager';
 import type { PermissionEngine } from './permissionEngine';
 import type { TraceCollector } from './traceCollector';
 import type {
+  ApprovalOutcome,
   ApprovalRequest,
   ApprovalResponse,
   HarnessEvent,
@@ -77,7 +81,11 @@ export interface AgentHarnessOptions {
   requestApproval: (
     request: ApprovalRequest,
     signal: AbortSignal,
-  ) => Promise<ApprovalResponse>;
+  ) => Promise<ApprovalOutcome | ApprovalResponse>;
+  requestUserInput?: (
+    request: UserDecisionRequest,
+    signal: AbortSignal,
+  ) => Promise<UserDecisionResponse>;
   toolRegistry: ToolRegistry;
   toolTimeoutMs?: number;
   traceCollector: TraceCollector;
@@ -554,6 +562,7 @@ export class AgentHarness {
           const isReadAllowed =
             toolDef &&
             this.options.toolRegistry.isEnabled(tc.name) &&
+            toolDef.name !== 'ask_user' &&
             toolDef.riskLevel === 'read' &&
             this.options.permissions.evaluate(
               params.mode,
@@ -1085,6 +1094,9 @@ export class AgentHarness {
       };
     }
 
+    let capturedUserDecision: undefined | UserDecisionRecord;
+
+    const requestUserInputFn = this.options.requestUserInput;
     const execCtx: AiToolExecutionContext = {
       getOverview: this.options.getOverview,
       getPageSchema: this.options.getPageSchema,
@@ -1095,6 +1107,32 @@ export class AgentHarness {
         this.planSteps = steps;
         this.emit({ steps: [...steps], type: 'plan_updated' });
       },
+      requestUserInput: requestUserInputFn
+        ? async (req) => {
+            const boundReq: UserDecisionRequest = {
+              ...req,
+              toolCallId: tc.id,
+            };
+            this.setStatus(runId, 'awaiting_input');
+            this.emit({ request: boundReq, type: 'user_input_required' });
+            const waitStart = Date.now();
+            try {
+              const response = await requestUserInputFn(
+                boundReq,
+                controller.signal,
+              );
+              this.emit({
+                requestId: boundReq.id,
+                response,
+                type: 'user_input_resolved',
+              });
+              capturedUserDecision = { request: boundReq, response };
+              return response;
+            } finally {
+              guard.addPausedDuration(Date.now() - waitStart);
+            }
+          }
+        : undefined,
       signal: controller.signal,
     };
 
@@ -1156,7 +1194,16 @@ export class AgentHarness {
         toolName: toolDef.name,
       };
       this.emit({ request: req, type: 'approval_required' });
-      const answer = await this.options.requestApproval(req, controller.signal);
+      const waitStart = Date.now();
+      const rawAnswer = await this.options.requestApproval(
+        req,
+        controller.signal,
+      );
+      guard.addPausedDuration(Date.now() - waitStart);
+      const answer: ApprovalResponse =
+        typeof rawAnswer === 'string' ? rawAnswer : rawAnswer.decision;
+      const approvalNote =
+        typeof rawAnswer === 'string' ? undefined : rawAnswer.note?.trim();
       this.emit({
         decision: answer,
         requestId: req.id,
@@ -1168,7 +1215,9 @@ export class AgentHarness {
           approval: 'denied',
           argsSummary: summarizeRedactedArgs(parsedArgs),
           durationMs: Date.now() - startedAt,
-          error: '用户已拒绝本次操作',
+          error: approvalNote
+            ? `用户已拒绝本次操作：${approvalNote}`
+            : '用户已拒绝本次操作',
           id: `audit_${Date.now()}_${tc.id}`,
           mode,
           riskLevel: toolDef.riskLevel,
@@ -1180,11 +1229,14 @@ export class AgentHarness {
         this.options.traceCollector.recordAudit(denyEntry);
         return {
           auditEntry: denyEntry,
-          madeProgress: false,
+          madeProgress: Boolean(approvalNote),
           mutated: false,
           toolMsg: {
             content: JSON.stringify({
-              error: '用户已拒绝执行该操作，请停止重试并说明已取消',
+              error: approvalNote
+                ? `用户已拒绝执行该操作，并补充说明：${approvalNote}。请按用户说明改道处理，不要重复被拒操作。`
+                : '用户已拒绝执行该操作，请停止重试并说明已取消',
+              ...(approvalNote ? { note: approvalNote } : {}),
               ok: false,
               rejected: true,
             }),
@@ -1245,23 +1297,45 @@ export class AgentHarness {
     let guardDecision: ReturnType<LoopGuard['recordToolError']> | undefined;
 
     try {
-      const result = await runWithTimeout(
-        Promise.resolve(toolDef.execute(parsedArgs, execCtx)),
-        this.toolTimeoutMs,
-        controller.signal,
-      );
+      const result =
+        toolDef.name === 'ask_user'
+          ? await Promise.resolve(toolDef.execute(parsedArgs, execCtx))
+          : await runWithTimeout(
+              Promise.resolve(toolDef.execute(parsedArgs, execCtx)),
+              this.toolTimeoutMs,
+              controller.signal,
+            );
       if (result.mutated) mutated = true;
       if (result.ok) {
         guard.recordToolSuccess();
+        if (toolDef.name === 'ask_user') {
+          guard.resetRepeatCounts();
+        }
       } else {
         toolError = true;
-        status = 'failed';
+        status = result.rejected ? 'denied' : 'failed';
         errMsg = result.error;
-        guardDecision = guard.recordToolError(
-          `exec:${toolDef.name}:${(errMsg ?? '').slice(0, 40)}`,
-        );
+        if (!result.rejected) {
+          guardDecision = guard.recordToolError(
+            `exec:${toolDef.name}:${(errMsg ?? '').slice(0, 40)}`,
+          );
+        }
       }
-      serializedResult = JSON.stringify(result);
+      // 剥离内部回执副本，避免重复占用上下文 Token
+      const payloadForModel =
+        result.data &&
+        typeof result.data === 'object' &&
+        'decisionRecord' in (result.data as Record<string, unknown>)
+          ? {
+              ...result,
+              data: Object.fromEntries(
+                Object.entries(result.data as Record<string, unknown>).filter(
+                  ([k]) => k !== 'decisionRecord',
+                ),
+              ),
+            }
+          : result;
+      serializedResult = JSON.stringify(payloadForModel);
     } catch (error) {
       toolError = true;
       const rawErr = error instanceof Error ? error.message : String(error);
@@ -1328,6 +1402,7 @@ export class AgentHarness {
         toolDurationMs: durationMs,
         toolError,
         toolName: tc.name,
+        ...(capturedUserDecision ? { userDecision: capturedUserDecision } : {}),
       },
     };
   }

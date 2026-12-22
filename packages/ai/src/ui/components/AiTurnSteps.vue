@@ -60,6 +60,15 @@ const summaryText = computed(() => {
   return `已处理 ${props.steps.length} 个步骤`;
 });
 
+const rejectedBadgeText = computed(() => {
+  const { rejectedCount, rejectedWithNoteCount } = props.stats;
+  if (rejectedCount <= 0) return '';
+  if (rejectedWithNoteCount === rejectedCount) {
+    return rejectedCount > 1 ? `已改方案 ${rejectedCount} 项` : '已改方案';
+  }
+  return `${rejectedCount} 项已拒绝`;
+});
+
 const statusIcon = computed(() => {
   if (props.isActive) return 'loader-circle';
   if (props.stats.hasError) return 'triangle-alert';
@@ -96,6 +105,13 @@ const statusIcon = computed(() => {
       </span>
 
       <span
+        v-if="!isActive && rejectedBadgeText"
+        class="ai-run-steps__badge is-rejected"
+      >
+        {{ rejectedBadgeText }}
+      </span>
+
+      <span
         v-if="!isActive && stats.toolCount > 0 && stats.totalMs > 0"
         class="ai-run-steps__meta"
       >
@@ -118,7 +134,13 @@ const statusIcon = computed(() => {
             class="ai-step"
             :class="[
               `is-${step.type}`,
-              { 'is-error': step.type === 'tool' && step.message.toolError },
+              {
+                'is-error':
+                  step.type === 'tool' &&
+                  step.message.toolError &&
+                  !step.rejected,
+                'is-rejected': step.type === 'tool' && step.rejected,
+              },
             ]"
           >
             <!-- 思考过程节点 -->
@@ -172,12 +194,24 @@ const statusIcon = computed(() => {
               >
                 <span
                   class="ai-step__dot"
-                  :class="step.message.toolError ? 'is-error' : 'is-success'"
+                  :class="
+                    step.rejected
+                      ? 'is-rejected'
+                      : step.message.toolError
+                        ? 'is-error'
+                        : 'is-success'
+                  "
                 ></span>
                 <span class="ai-step__label">{{
                   getToolLabel(step.message.toolName)
                 }}</span>
                 <code class="ai-step__code">{{ step.message.toolName }}</code>
+                <span
+                  v-if="step.rejected"
+                  class="ai-run-steps__badge is-rejected"
+                >
+                  {{ step.rejectedWithNote ? '已改方案' : '已拒绝' }}
+                </span>
                 <span
                   v-if="step.message.toolDurationMs !== undefined"
                   class="ai-step__time"
@@ -337,8 +371,17 @@ const statusIcon = computed(() => {
   background: var(--ai-success);
 }
 
+.ai-run-steps__badge.is-rejected {
+  background: var(--ai-warning-soft);
+  color: var(--ai-warning);
+}
+
 .ai-step__dot.is-error {
   background: var(--ai-danger);
+}
+
+.ai-step__dot.is-rejected {
+  background: var(--ai-warning);
 }
 
 .ai-step__dot.is-muted {

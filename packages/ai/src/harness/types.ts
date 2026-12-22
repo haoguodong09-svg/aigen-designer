@@ -12,11 +12,14 @@ import type {
   PermissionDecision,
   TokenUsage,
   ToolImpactSummary,
+  UserDecisionRequest,
+  UserDecisionResponse,
 } from '@aigen-designer/types';
 
 export type HarnessStatus =
   | 'aborted'
   | 'awaiting_approval'
+  | 'awaiting_input'
   | 'completed'
   | 'executing_tools'
   | 'failed'
@@ -42,6 +45,11 @@ export interface ApprovalRequest {
 }
 
 export type ApprovalResponse = 'allow-once' | 'allow-session' | 'deny';
+
+export interface ApprovalOutcome {
+  decision: ApprovalResponse;
+  note?: string;
+}
 
 export interface HarnessHooks {
   afterModelCall?: (info: {
@@ -89,6 +97,12 @@ export type HarnessEvent =
   | { proposal: AiSchemaPatchProposal; type: 'patch_proposed' }
   | { reason: AgentStopReason; summary: string; type: 'run_paused' }
   | { request: ApprovalRequest; type: 'approval_required' }
+  | { request: UserDecisionRequest; type: 'user_input_required' }
+  | {
+      requestId: string;
+      response: UserDecisionResponse;
+      type: 'user_input_resolved';
+    }
   | { runId: string; status: HarnessStatus; type: 'status_changed' }
   | { runId: string; trace: HarnessRunTrace; type: 'run_started' }
   | { steps: HarnessPlanStep[]; type: 'plan_updated' }

@@ -55,6 +55,7 @@ export class LoopGuard {
   readonly budget: Required<AgentLoopBudget>;
   private consecutiveErrors = 0;
   private lastErrorSig = '';
+  private pausedDurationMs = 0;
   private recoveryNudges = 0;
   private readonly repeatCounts = new Map<string, number>();
   private readonly repeatInterventions = new Map<string, number>();
@@ -74,13 +75,22 @@ export class LoopGuard {
     this.startedAt = options?.now ?? Date.now();
   }
 
+  addPausedDuration(ms: number): void {
+    if (ms > 0 && Number.isFinite(ms)) {
+      this.pausedDurationMs += ms;
+    }
+  }
+
   checkPreTurnBudget(state: {
     now?: number;
     toolCallCount: number;
     totalTokens: number;
     turnCount: number;
   }): LoopGuardDecision {
-    const elapsedMs = optionsNow(state.now) - this.startedAt;
+    const elapsedMs = Math.max(
+      0,
+      optionsNow(state.now) - this.startedAt - this.pausedDurationMs,
+    );
     if (state.turnCount >= this.budget.maxTurns) {
       return {
         action: 'pause',

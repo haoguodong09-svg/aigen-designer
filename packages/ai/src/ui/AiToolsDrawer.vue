@@ -29,6 +29,7 @@ const transportOptions = [
 const domainLabels: Record<string, string> = {
   canvas: '画布节点',
   designer: '设计器控制',
+  interaction: '人机协作',
   knowledge: '物料知识',
   linkage: '联动规则',
   methods: '页面 JS',

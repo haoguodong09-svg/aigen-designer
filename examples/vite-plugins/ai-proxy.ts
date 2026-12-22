@@ -43,10 +43,98 @@ function readRequestBody(req: NodeJS.ReadableStream): Promise<string> {
   });
 }
 
+const HOST_ENV_KEY_MAP: Record<string, string> = {
+  'api.anthropic.com': 'AI_ANTHROPIC_API_KEY',
+  'api.deepseek.com': 'AI_DEEPSEEK_API_KEY',
+  'api.moonshot.cn': 'AI_MOONSHOT_API_KEY',
+  'api.openai.com': 'AI_OPENAI_API_KEY',
+  'api.scnet.cn': 'AI_SCNET_API_KEY',
+  'api.siliconflow.cn': 'AI_SILICONFLOW_API_KEY',
+  'ark.cn-beijing.volces.com': 'AI_VOLCENGINE_API_KEY',
+  'dashscope.aliyuncs.com': 'AI_DASHSCOPE_API_KEY',
+  'generativelanguage.googleapis.com': 'AI_GEMINI_API_KEY',
+  'open.bigmodel.cn': 'AI_ZHIPU_API_KEY',
+  'openrouter.ai': 'AI_OPENROUTER_API_KEY',
+};
+
+function getHostname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function cleanSecret(raw?: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.replace(/^Bearer\s+/i, '').trim() || undefined;
+}
+
+export function resolveHostEnvKeyName(targetUrl: string): string | undefined {
+  return HOST_ENV_KEY_MAP[getHostname(targetUrl)];
+}
+
+/**
+ * 按目标域名严格解析代理使用的 API Key，禁止把单一全局密钥透传给无关服务商
+ */
+export function resolveProxyApiKey(params: {
+  getEnv: (name: string) => string | undefined;
+  headerKey?: string;
+  protocol: string;
+  targetUrl: string;
+}): { envHint: string; key?: string; matchedEnv?: string } {
+  const host = getHostname(params.targetUrl);
+  const hostEnv = HOST_ENV_KEY_MAP[host];
+  const fallbackHost = params.getEnv('AI_API_KEY_HOST')?.trim().toLowerCase();
+  const fallbackAllowed = Boolean(fallbackHost && host === fallbackHost);
+  const fallbackEnv =
+    params.protocol === 'anthropic-messages'
+      ? 'AI_ANTHROPIC_API_KEY'
+      : params.protocol === 'google-gemini'
+        ? 'AI_GEMINI_API_KEY'
+        : undefined;
+
+  const cleanedHeader = cleanSecret(params.headerKey);
+  if (cleanedHeader) {
+    return {
+      envHint: hostEnv ?? fallbackEnv ?? 'AI_API_KEY',
+      key: cleanedHeader,
+    };
+  }
+
+  if (hostEnv) {
+    const val = cleanSecret(params.getEnv(hostEnv));
+    if (val) {
+      return { envHint: hostEnv, key: val, matchedEnv: hostEnv };
+    }
+  }
+
+  if (!hostEnv && fallbackEnv) {
+    const val = cleanSecret(params.getEnv(fallbackEnv));
+    if (val) {
+      return { envHint: fallbackEnv, key: val, matchedEnv: fallbackEnv };
+    }
+  }
+
+  if (fallbackAllowed) {
+    const val = cleanSecret(params.getEnv('AI_API_KEY'));
+    if (val) {
+      return { envHint: 'AI_API_KEY', key: val, matchedEnv: 'AI_API_KEY' };
+    }
+  }
+
+  const hintName = hostEnv ?? fallbackEnv ?? 'AI_API_KEY';
+  const extraHint = hostEnv
+    ? `（若仍使用通用 AI_API_KEY，请同时设置 AI_API_KEY_HOST=${host}）`
+    : `（若使用通用 AI_API_KEY，请同时设置 AI_API_KEY_HOST=${host || '目标域名'} 明确绑定域名，避免密钥发往其他服务商）`;
+  return { envHint: `${hintName}${extraHint}` };
+}
+
 /**
  * 开发态 AI 通用流式代理中间件（/api/ai/proxy）
  * - 支持透传 SSE / NDJSON 流与 GET 模型列表
- * - 密钥由服务端环境变量 AI_API_KEY / AI_ANTHROPIC_API_KEY / AI_GEMINI_API_KEY 注入
+ * - 按目标域名隔离服务端环境变量密钥（如 AI_SCNET_API_KEY / AI_DEEPSEEK_API_KEY）
  * - 绝不向控制台输出任何 API Key 或 Authorization 头
  */
 export function aiDevProxyPlugin(): Plugin {
@@ -75,12 +163,6 @@ export function aiDevProxyPlugin(): Plugin {
           return;
         }
 
-        const getCleanEnv = (name: string): string | undefined => {
-          const raw = getEnv(name)?.trim();
-          if (!raw) return undefined;
-          return raw.replace(/^Bearer\s+/i, '').trim() || undefined;
-        };
-
         const headers: Record<string, string> = {};
         if (req.headers['content-type']) {
           headers['Content-Type'] = String(req.headers['content-type']);
@@ -91,67 +173,58 @@ export function aiDevProxyPlugin(): Plugin {
           return str?.trim() || undefined;
         };
 
+        const sendMissingKey = (envHint: string) => {
+          const host = getHostname(targetUrl) || targetUrl;
+          res.statusCode = 401;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              error: {
+                message: `未检测到 ${host} 对应的 API Key：请在「设置 → 模型服务」为当前服务商保存 API Key，或在 examples/.env.local 配置 ${envHint}。`,
+              },
+            }),
+          );
+        };
+
         if (protocol === 'anthropic-messages') {
           headers['anthropic-version'] = String(
             req.headers['anthropic-version'] ?? '2023-06-01',
           );
-          const key =
-            readHeader('x-api-key') ||
-            getCleanEnv('AI_ANTHROPIC_API_KEY') ||
-            getCleanEnv('AI_API_KEY');
-          if (!key) {
-            res.statusCode = 401;
-            res.setHeader('Content-Type', 'application/json');
-            res.end(
-              JSON.stringify({
-                error: {
-                  message:
-                    '未检测到 API Key：请在「设置 → 模型服务」为当前服务商保存 API Key，或在 examples/.env.local 配置 AI_ANTHROPIC_API_KEY / AI_API_KEY。',
-                },
-              }),
-            );
+          const resolved = resolveProxyApiKey({
+            getEnv,
+            headerKey: readHeader('x-api-key'),
+            protocol,
+            targetUrl,
+          });
+          if (!resolved.key) {
+            sendMissingKey(resolved.envHint);
             return;
           }
-          headers['x-api-key'] = key;
+          headers['x-api-key'] = resolved.key;
         } else if (protocol === 'google-gemini') {
-          const key =
-            readHeader('x-goog-api-key') ||
-            getCleanEnv('AI_GEMINI_API_KEY') ||
-            getCleanEnv('AI_API_KEY');
-          if (!key) {
-            res.statusCode = 401;
-            res.setHeader('Content-Type', 'application/json');
-            res.end(
-              JSON.stringify({
-                error: {
-                  message:
-                    '未检测到 API Key：请在「设置 → 模型服务」为当前服务商保存 API Key，或在 examples/.env.local 配置 AI_GEMINI_API_KEY / AI_API_KEY。',
-                },
-              }),
-            );
+          const resolved = resolveProxyApiKey({
+            getEnv,
+            headerKey: readHeader('x-goog-api-key'),
+            protocol,
+            targetUrl,
+          });
+          if (!resolved.key) {
+            sendMissingKey(resolved.envHint);
             return;
           }
-          headers['x-goog-api-key'] = key;
+          headers['x-goog-api-key'] = resolved.key;
         } else if (protocol !== 'ollama-native' && protocol !== 'mcp') {
-          const rawAuth = readHeader('authorization');
-          const bearerFromReq = rawAuth
-            ? rawAuth.replace(/^Bearer\s+/i, '').trim()
-            : '';
-          const key = bearerFromReq || getCleanEnv('AI_API_KEY');
-          if (!key) {
-            res.statusCode = 401;
-            res.setHeader('Content-Type', 'application/json');
-            res.end(
-              JSON.stringify({
-                error: {
-                  message:
-                    '未检测到 API Key：请在「设置 → 模型服务」为当前服务商保存 API Key，或在 examples/.env.local 配置 AI_API_KEY。',
-                },
-              }),
-            );
+          const resolved = resolveProxyApiKey({
+            getEnv,
+            headerKey: readHeader('authorization'),
+            protocol,
+            targetUrl,
+          });
+          if (!resolved.key) {
+            sendMissingKey(resolved.envHint);
             return;
           }
-          headers.Authorization = `Bearer ${key}`;
+          headers.Authorization = `Bearer ${resolved.key}`;
         }
 
         try {

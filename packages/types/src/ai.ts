@@ -183,6 +183,56 @@ export interface AiContextAttachment extends AiContextRef {
 }
 
 /**
+ * HITL 决策选项（供 ask_user 交互确认面板使用）
+ */
+export interface UserDecisionOption {
+  description?: string;
+  id: string;
+  label: string;
+  recommended?: boolean;
+}
+
+/**
+ * 单个结构化用户决策问题
+ */
+export interface UserQuestionItem {
+  allowCustom?: boolean;
+  header?: string;
+  id: string;
+  options?: UserDecisionOption[];
+  placeholder?: string;
+  prompt: string;
+  selectionMode?: 'multi' | 'single' | 'text';
+}
+
+/**
+ * Harness 向前端发起的用户决策请求
+ */
+export interface UserDecisionRequest {
+  id: string;
+  questions: UserQuestionItem[];
+  summary?: string;
+  toolCallId: string;
+}
+
+/**
+ * 用户提交的结构化决策响应
+ */
+export interface UserDecisionResponse {
+  action: 'cancel' | 'skip' | 'submit';
+  answers: Record<string, string | string[]>;
+  customText?: string;
+}
+
+/**
+ * 持久化在 tool 消息上的已确认决策回执
+ */
+export interface UserDecisionRecord {
+  request: UserDecisionRequest;
+  response: UserDecisionResponse;
+}
+
+/**
  * 协议无关的规范化消息结构（根治 BUG-001：tool_calls 与 role='tool' 强制成对持久化）
  */
 export interface CanonicalMessage {
@@ -221,6 +271,8 @@ export interface CanonicalMessage {
   toolName?: string;
   /** 本条消息产生的 token 统计（可选） */
   usage?: TokenUsage;
+  /** 可选：ask_user 决策回执（持久化供历史会话展示） */
+  userDecision?: UserDecisionRecord;
 }
 
 /**

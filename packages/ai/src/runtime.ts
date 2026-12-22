@@ -13,9 +13,12 @@ import type {
   HarnessCheckpoint,
   HarnessPlanStep,
   HarnessRunTrace,
+  UserDecisionRequest,
+  UserDecisionResponse,
 } from '@aigen-designer/types';
 
 import type {
+  ApprovalOutcome,
   ApprovalRequest,
   ApprovalResponse,
   HarnessStatus,
@@ -94,6 +97,7 @@ export interface AiRuntimeController {
     summary: string;
   }>;
   pendingApproval: import('vue').Ref<ApprovalRequest | null>;
+  pendingDecision: import('vue').Ref<null | UserDecisionRequest>;
   permissions: PermissionEngine;
   planSteps: import('vue').Ref<HarnessPlanStep[]>;
   previewNodeCopilot: () => void;
@@ -101,7 +105,8 @@ export interface AiRuntimeController {
   rejectNodeCopilot: () => void;
   rejectPatchProposal: (messageId: string) => void;
   removeMcpServer: (serverId: string) => Promise<void>;
-  resolveApproval: (decision: ApprovalResponse) => void;
+  resolveApproval: (decision: ApprovalResponse, note?: string) => void;
+  resolveDecision: (response: UserDecisionResponse) => void;
   restoreCheckpoint: (checkpointId: string) => boolean;
   resumeRun: () => Promise<void>;
   runNodeCopilot: (instruction: string) => Promise<void>;
@@ -183,6 +188,7 @@ export function createAiRuntime(
     null,
   );
   const pendingApproval = ref<ApprovalRequest | null>(null);
+  const pendingDecision = ref<null | UserDecisionRequest>(null);
   const traces = ref<HarnessRunTrace[]>([]);
   const audits = ref<AiAuditEntry[]>([]);
   const disabledTools = ref<string[]>([...initialSettings.disabledTools]);
@@ -200,7 +206,9 @@ export function createAiRuntime(
     })),
   );
 
-  let approvalResolver: ((decision: ApprovalResponse) => void) | null = null;
+  let approvalResolver: ((outcome: ApprovalOutcome) => void) | null = null;
+  let decisionResolver: ((response: UserDecisionResponse) => void) | null =
+    null;
   let activeHarness: AgentHarness | null = null;
   const previewRollbackMap = new Map<
     string,
@@ -271,18 +279,37 @@ export function createAiRuntime(
     permissions,
     providerRegistry,
     requestApproval(request, signal) {
-      return new Promise<ApprovalResponse>((resolve) => {
+      return new Promise<ApprovalOutcome>((resolve) => {
         pendingApproval.value = request;
-        approvalResolver = (decision) => {
+        approvalResolver = (outcome) => {
           pendingApproval.value = null;
           approvalResolver = null;
-          resolve(decision);
+          resolve(outcome);
         };
         signal.addEventListener(
           'abort',
           () => {
             if (approvalResolver) {
-              approvalResolver('deny');
+              approvalResolver({ decision: 'deny' });
+            }
+          },
+          { once: true },
+        );
+      });
+    },
+    requestUserInput(request, signal) {
+      return new Promise<UserDecisionResponse>((resolve) => {
+        pendingDecision.value = request;
+        decisionResolver = (response) => {
+          pendingDecision.value = null;
+          decisionResolver = null;
+          resolve(response);
+        };
+        signal.addEventListener(
+          'abort',
+          () => {
+            if (decisionResolver) {
+              decisionResolver({ action: 'cancel', answers: {} });
             }
           },
           { once: true },
@@ -488,13 +515,18 @@ export function createAiRuntime(
     saveConversations(conversations.value);
   }
 
-  function resolveApproval(decision: ApprovalResponse) {
-    approvalResolver?.(decision);
+  function resolveApproval(decision: ApprovalResponse, note?: string) {
+    approvalResolver?.({ decision, note });
+  }
+
+  function resolveDecision(response: UserDecisionResponse) {
+    decisionResolver?.(response);
   }
 
   function stopRun() {
     activeHarness?.abort();
-    if (approvalResolver) approvalResolver('deny');
+    if (approvalResolver) approvalResolver({ decision: 'deny' });
+    if (decisionResolver) decisionResolver({ action: 'cancel', answers: {} });
   }
 
   async function sendMessage(
@@ -840,6 +872,7 @@ export function createAiRuntime(
     openNodeCopilot,
     pausedRun,
     pendingApproval,
+    pendingDecision,
     permissions,
     planSteps,
     previewNodeCopilot,
@@ -848,6 +881,7 @@ export function createAiRuntime(
     rejectPatchProposal,
     removeMcpServer,
     resolveApproval,
+    resolveDecision,
     restoreCheckpoint,
     resumeRun,
     runNodeCopilot,

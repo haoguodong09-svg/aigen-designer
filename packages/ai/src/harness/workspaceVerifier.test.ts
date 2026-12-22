@@ -86,6 +86,10 @@ describe('verifyWorkspaceSchema', () => {
               type: 'button',
             } as any,
             {
+              id: 'leave_form',
+              type: 'form',
+            } as any,
+            {
               id: 'btn_ok',
               on: {
                 click: [{ methodName: 'validMethod', type: 'custom' }],
@@ -113,5 +117,192 @@ describe('verifyWorkspaceSchema', () => {
     ).toBe(true);
     expect(warnings.some((w) => w.includes('btn_ok'))).toBe(false);
     expect(warnings.some((w) => w.includes('validMethod'))).toBe(false);
+  });
+
+  it('检测 methods 误用 this.state 读写 pageSchema.vars 及属性误用 {{ }} 插值', () => {
+    const schema = {
+      methods: {
+        calcLeaveDuration: {
+          type: 'JSFunction',
+          value:
+            'function calcLeaveDuration() { this.state.leaveDuration = 33; }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'duration_text',
+              label: '请假时长',
+              props: {
+                text: '{{ state.leaveDuration }}',
+              },
+              type: 'text',
+            } as any,
+          ],
+        },
+      ],
+      vars: {
+        leaveDuration: 0,
+      },
+    } as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('calcLeaveDuration') &&
+          w.includes('this.state') &&
+          w.includes('leaveDuration'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('duration_text') &&
+          w.includes('props.text') &&
+          w.includes('JSExpression'),
+      ),
+    ).toBe(true);
+  });
+
+  it('检测 methods 中 this.find 误传 props.name 或不存在的节点 id', () => {
+    const schema = {
+      methods: {
+        onSubmit: {
+          type: 'JSFunction',
+          value:
+            'function onSubmit() { this.find("leave_form"); this.find("missing_id"); this.find("form_6n6o69"); }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'form_6n6o69',
+              props: { name: 'leave_form' },
+              type: 'form',
+            },
+          ],
+        },
+      ],
+    } as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('this.find("leave_form")') &&
+          w.includes('props.name') &&
+          w.includes('form_6n6o69'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w.includes('this.find("missing_id")') && w.includes('未匹配'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes('this.find("form_6n6o69") 未匹配')),
+    ).toBe(false);
+  });
+
+  it('检测 methods 中误在 this.findInstance(...) 上调用 .getData()/.validate()', () => {
+    const schema = {
+      methods: {
+        onSubmit: {
+          type: 'JSFunction',
+          value:
+            'function onSubmit() { const f = this.findInstance("leaveForm"); return this.findInstance("leaveForm").getData(); }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'leave_form',
+              props: { name: 'leaveForm' },
+              type: 'form',
+            },
+          ],
+        },
+      ],
+    } as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('this.findInstance("leaveForm")') &&
+          w.includes('leave_form'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w.includes('findInstance') && w.includes('.getData()'),
+      ),
+    ).toBe(true);
+  });
+
+  it('检测 reactiveRules 非法结构及 this.find(id, "props.name") 参数颠倒', () => {
+    const schema = {
+      methods: {
+        handleSubmit: {
+          type: 'JSFunction',
+          value:
+            'function handleSubmit() { return this.find("customer_form", "props.name"); }',
+        },
+      },
+      reactiveRules: [
+        {
+          condition: { field: 'customerType', operator: '==', value: '企业' },
+          effects: [{ type: 'visible', value: true }],
+          id: 'r_bad',
+          targetField: 'taxNo',
+        } as any,
+      ],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'customer_form',
+              props: { name: 'customerForm' },
+              type: 'form',
+              children: [
+                { field: 'taxNo', id: 'tax_no', input: true, type: 'input' },
+              ],
+            },
+          ],
+        },
+      ],
+    } as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(
+      warnings.some(
+        (w) => w.includes('r_bad') && w.includes('condition 格式非法'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes('r_bad') && w.includes('普通对象')),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('this.find("customer_form", "props.name")') &&
+          w.includes('节点 id'),
+      ),
+    ).toBe(true);
   });
 });

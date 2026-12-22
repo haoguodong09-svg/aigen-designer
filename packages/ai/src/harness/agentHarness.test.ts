@@ -50,7 +50,16 @@ function setupHarness(
     budget?: import('@aigen-designer/types').AgentLoopBudget;
     confirmPolicy?: 'ask-destructive' | 'ask-writes' | 'auto-session';
     maxToolRounds?: number;
-    requestApproval?: () => Promise<'allow-once' | 'allow-session' | 'deny'>;
+    requestApproval?: () => Promise<
+      | 'allow-once'
+      | 'allow-session'
+      | 'deny'
+      | { decision: 'allow-once' | 'allow-session' | 'deny'; note?: string }
+    >;
+    requestUserInput?: (
+      req: import('@aigen-designer/types').UserDecisionRequest,
+      signal: AbortSignal,
+    ) => Promise<import('@aigen-designer/types').UserDecisionResponse>;
   },
 ) {
   const pageSchema: PageSchema = {
@@ -106,6 +115,7 @@ function setupHarness(
     permissions,
     providerRegistry,
     requestApproval: options?.requestApproval ?? (async () => 'allow-once'),
+    requestUserInput: options?.requestUserInput,
     toolRegistry,
     traceCollector,
   });
@@ -437,5 +447,129 @@ describe('agentHarness', () => {
       pageSchema.schemas = snapshot.schemas;
     });
     expect(pageSchema.schemas[0].children).toHaveLength(0);
+  });
+
+  it('ask_user 触发 awaiting_input、持久化回执并在原回合继续执行所选方案', async () => {
+    const adapter = createMockAdapter([
+      // Turn 1: 发起决策提问
+      () => [
+        {
+          toolCall: {
+            arguments: JSON.stringify({
+              questions: [
+                {
+                  header: '替换策略',
+                  id: 'strategy',
+                  options: [
+                    {
+                      description: '删除原 text 节点并替换为只读 input',
+                      id: 'replace',
+                      label: '直接删除并替换',
+                      recommended: true,
+                    },
+                    { id: 'hide', label: '隐藏保留原节点' },
+                  ],
+                  prompt: '请选择替换请假时长的方式',
+                },
+              ],
+            }),
+            id: 'ask_1',
+            name: 'ask_user',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 2: 根据决策结果直接添加组件
+      () => [
+        {
+          toolCall: {
+            arguments:
+              '{"type":"button","targetId":"root","label":"已按决策添加"}',
+            id: 'add_after_ask',
+            name: 'add_node',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '已完成替换', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const statuses: string[] = [];
+    const { harness, pageSchema, provider } = setupHarness(adapter, {
+      budget: { maxWallClockMs: 50 },
+      requestUserInput: async () => {
+        // 模拟用户阅读并决策等待 70ms（超过 maxWallClockMs=50），验证暂停计时生效
+        await new Promise((resolve) => setTimeout(resolve, 70));
+        return {
+          action: 'submit',
+          answers: { strategy: '直接删除并替换' },
+          customText: '标签保持 100px',
+        };
+      },
+    });
+    harness.subscribe((evt) => {
+      if (evt.type === 'status_changed') statuses.push(evt.status);
+    });
+
+    const result = await harness.runTurn({
+      input: '把请假时长改成表单组件',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(statuses).toContain('awaiting_input');
+    expect(result.trace.stopReason).toBe('end_turn');
+    expect(pageSchema.schemas[0].children).toHaveLength(1);
+    const askToolMsg = result.messages.find((m) => m.toolName === 'ask_user');
+    expect(askToolMsg?.userDecision?.response.action).toBe('submit');
+    expect(askToolMsg?.userDecision?.response.customText).toBe(
+      '标签保持 100px',
+    );
+    // 内部回执副本不应重复序列化进模型上下文
+    expect(askToolMsg?.content).not.toContain('decisionRecord');
+  });
+
+  it('审批拒绝附带替代说明 note 时回传给模型改道处理', async () => {
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: {
+            arguments: '{"name":"keepMe"}',
+            id: 'del_var_note',
+            name: 'delete_var',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [
+        { delta: '已按你的建议保留变量并改为隐藏。', type: 'text_delta' },
+        { type: 'done' },
+      ],
+    ]);
+
+    const { harness, pageSchema, provider } = setupHarness(adapter, {
+      requestApproval: async () => ({
+        decision: 'deny',
+        note: '改为隐藏，不要删除',
+      }),
+    });
+
+    const result = await harness.runTurn({
+      input: '删掉 keepMe',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(pageSchema.vars?.keepMe).toBe(1);
+    const toolMsg = result.messages.find((m) => m.toolName === 'delete_var');
+    expect(toolMsg?.content).toContain('改为隐藏，不要删除');
+    expect(result.trace.stopReason).toBe('end_turn');
   });
 });

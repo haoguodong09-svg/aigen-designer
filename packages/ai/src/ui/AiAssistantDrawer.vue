@@ -62,6 +62,7 @@ let userScrolledUp = false;
 const isBusy = computed(() =>
   [
     'awaiting_approval',
+    'awaiting_input',
     'executing_tools',
     'planning',
     'streaming',
@@ -72,7 +73,8 @@ const isBusy = computed(() =>
 
 const statusLabel = computed(() => {
   switch (runtime.harnessStatus.value) {
-    case 'awaiting_approval': {
+    case 'awaiting_approval':
+    case 'awaiting_input': {
       return '待确认';
     }
     case 'executing_tools': {
@@ -212,6 +214,10 @@ function handleGlobalKeydown(event: KeyboardEvent) {
     composerRef.value.closeMenu();
     return;
   }
+  if (runtime.pendingDecision.value) {
+    runtime.resolveDecision({ action: 'skip', answers: {} });
+    return;
+  }
   if (runtime.nodeCopilotTargetId.value) {
     runtime.closeNodeCopilot();
     return;
@@ -296,6 +302,8 @@ watch(
   () => [
     runtime.activeConversation.value.messages.length,
     runtime.activeConversation.value.messages.at(-1)?.content.length ?? 0,
+    runtime.pendingDecision.value?.id ?? '',
+    runtime.pendingApproval.value?.id ?? '',
   ],
   () => {
     nextTick(() => scrollToBottom(false));
@@ -468,8 +476,10 @@ onBeforeUnmount(() => {
           :messages="runtime.activeConversation.value.messages"
           :paused-run="runtime.pausedRun.value"
           :pending-approval="runtime.pendingApproval.value"
+          :pending-decision="runtime.pendingDecision.value"
           @dismiss-paused="runtime.dismissPausedRun()"
           @resolve-approval="runtime.resolveApproval"
+          @resolve-decision="runtime.resolveDecision"
           @restore-checkpoint="runtime.restoreCheckpoint"
           @resume-run="runtime.resumeRun()"
           @preview-patch="runtime.previewPatchProposal"

@@ -2,9 +2,11 @@ import type { CanonicalMessage } from '@aigen-designer/types';
 
 export const TOOL_LABELS: Record<string, string> = {
   add_node: '新增组件节点',
+  ask_user: '等待用户决策',
   batch_add_nodes: '批量新增组件',
   delete_method: '删除页面方法',
   delete_node: '删除组件节点',
+  delete_reactive_rule: '删除联动规则',
   delete_var: '删除状态变量',
   designer_command: '执行设计器指令',
   get_component_detail: '读取组件详情',
@@ -44,6 +46,8 @@ export type TurnStep =
   | {
       id: string;
       message: CanonicalMessage;
+      rejected?: boolean;
+      rejectedWithNote?: boolean;
       type: 'tool';
     };
 
@@ -54,8 +58,30 @@ export interface TurnStepStats {
   narrationCount: number;
   reasoningCount: number;
   reasoningImplicit: boolean;
+  rejectedCount: number;
+  rejectedWithNoteCount: number;
   toolCount: number;
   totalMs: number;
+}
+
+function parseRejectedToolMeta(msg: CanonicalMessage): {
+  rejected: boolean;
+  rejectedWithNote: boolean;
+} {
+  if (msg.role !== 'tool' || !msg.toolError) {
+    return { rejected: false, rejectedWithNote: false };
+  }
+  try {
+    const parsed = JSON.parse(msg.content) as Record<string, unknown>;
+    if (parsed?.rejected === true) {
+      const hasNote =
+        typeof parsed.note === 'string' && parsed.note.trim().length > 0;
+      return { rejected: true, rejectedWithNote: hasNote };
+    }
+  } catch {
+    // 非 JSON 错误文本按真实报错处理
+  }
+  return { rejected: false, rejectedWithNote: false };
 }
 
 export type DisplayTurn =
@@ -106,6 +132,8 @@ function buildAssistantTurn(
   let hasReasoning = false;
   let reasoningImplicit = false;
   let reasoningCount = 0;
+  let rejectedCount = 0;
+  let rejectedWithNoteCount = 0;
   let narrationCount = 0;
   let toolCount = 0;
   let latestLabel = '';
@@ -119,11 +147,26 @@ function buildAssistantTurn(
     if (msg.role === 'tool') {
       toolCount += 1;
       totalMs += msg.toolDurationMs ?? 0;
-      if (msg.toolError) hasError = true;
+      const rejectedMeta = parseRejectedToolMeta(msg);
+      if (rejectedMeta.rejected) {
+        rejectedCount += 1;
+        if (rejectedMeta.rejectedWithNote) rejectedWithNoteCount += 1;
+      } else if (msg.toolError) {
+        hasError = true;
+      }
+      if (msg.userDecision) {
+        inlineCards.push(msg);
+      }
       latestLabel = getToolLabel(msg.toolName);
       steps.push({
         id: `step_tool_${msg.id}`,
         message: msg,
+        ...(rejectedMeta.rejected
+          ? {
+              rejected: true,
+              rejectedWithNote: rejectedMeta.rejectedWithNote,
+            }
+          : {}),
         type: 'tool',
       });
       continue;
@@ -188,6 +231,8 @@ function buildAssistantTurn(
       narrationCount,
       reasoningCount,
       reasoningImplicit,
+      rejectedCount,
+      rejectedWithNoteCount,
       toolCount,
       totalMs,
     },

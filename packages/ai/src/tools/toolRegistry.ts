@@ -5,6 +5,8 @@ import type {
   HarnessPlanStep,
   PageSchema,
   ToolImpactSummary,
+  UserDecisionRequest,
+  UserDecisionResponse,
 } from '@aigen-designer/types';
 
 import type { CanonicalToolDefinition } from '../providers/types';
@@ -16,6 +18,9 @@ export interface AiToolExecutionContext {
   knowledgeBase: import('../context/componentKnowledge').ComponentKnowledgeBase;
   mode: AiMode;
   onUpdatePlan: (steps: HarnessPlanStep[]) => void;
+  requestUserInput?: (
+    request: UserDecisionRequest,
+  ) => Promise<UserDecisionResponse>;
   signal: AbortSignal;
 }
 
@@ -24,6 +29,7 @@ export interface AiToolDefinition {
   domain:
     | 'canvas'
     | 'designer'
+    | 'interaction'
     | 'knowledge'
     | 'linkage'
     | 'methods'
