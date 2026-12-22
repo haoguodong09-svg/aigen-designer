@@ -1,20 +1,47 @@
 <script lang="ts" setup>
+import type { SkillDefinition } from '@aigen-designer/types';
+
 import type { AiRuntimeController } from '../runtime';
+import type { SkillStoreOperationResult } from '../skills/types';
 
 import { computed, ref } from 'vue';
 
+import AiSkillsPanel from './AiSkillsPanel.vue';
 import AiIcon from './components/AiIcon.vue';
 import AiSelect from './components/AiSelect.vue';
 import AiSubViewHeader from './components/AiSubViewHeader.vue';
 import AiSwitch from './components/AiSwitch.vue';
 
 const props = defineProps<{
+  disabledSkillIds?: string[];
   runtime: AiRuntimeController;
+  skills?: SkillDefinition[];
 }>();
 
-const emit = defineEmits<{ (e: 'close'): void }>();
+const emit = defineEmits<{
+  (e: 'close'): void;
+  (e: 'exportSkill', id: string, done: (markdown: null | string) => void): void;
+  (
+    e: 'importSkill',
+    raw: string,
+    done: (result: SkillStoreOperationResult) => void,
+  ): void;
+  (e: 'removeSkill', id: string, done: (ok: boolean) => void): void;
+  (e: 'toggleSkill', id: string, enabled: boolean): void;
+  (
+    e: 'upsertSkill',
+    skill: SkillDefinition,
+    done: (result: SkillStoreOperationResult) => void,
+  ): void;
+}>();
 
-const tab = ref<'builtin' | 'mcp'>('builtin');
+const tab = ref<'builtin' | 'mcp' | 'skills'>('builtin');
+const effectiveSkills = computed(
+  () => props.skills ?? props.runtime.skills.value,
+);
+const effectiveDisabledSkillIds = computed(
+  () => props.disabledSkillIds ?? props.runtime.disabledSkillIds.value,
+);
 const keyword = ref('');
 const serverName = ref('');
 const serverUrl = ref('');
@@ -35,6 +62,7 @@ const domainLabels: Record<string, string> = {
   methods: '页面 JS',
   overview: '页面概览',
   plan: '任务规划',
+  skill: '技能按需加载',
   vars: '状态变量',
 };
 
@@ -115,6 +143,15 @@ async function handleAddMcp() {
       >
         外部 MCP（{{ runtime.mcpStates.value.length }}）
       </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="tab === 'skills'"
+        :class="{ active: tab === 'skills' }"
+        @click="tab = 'skills'"
+      >
+        技能（{{ effectiveSkills.length }}）
+      </button>
     </div>
 
     <div class="ai-subview__body">
@@ -154,6 +191,17 @@ async function handleAddMcp() {
           </div>
         </div>
       </template>
+
+      <AiSkillsPanel
+        v-else-if="tab === 'skills'"
+        :disabled-skill-ids="effectiveDisabledSkillIds"
+        :skills="effectiveSkills"
+        @export-skill="(id, done) => emit('exportSkill', id, done)"
+        @import-skill="(raw, done) => emit('importSkill', raw, done)"
+        @remove-skill="(id, done) => emit('removeSkill', id, done)"
+        @toggle-skill="(id, enabled) => emit('toggleSkill', id, enabled)"
+        @upsert-skill="(skill, done) => emit('upsertSkill', skill, done)"
+      />
 
       <template v-else>
         <div class="mcp-form">

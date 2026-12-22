@@ -5,6 +5,7 @@ import type {
   AiMode,
   ComponentSchema,
   PageSchema,
+  SkillDefinition,
   ThinkingControlMode,
 } from '@aigen-designer/types';
 
@@ -45,12 +46,14 @@ const props = defineProps<{
   activeModel: string;
   activeProviderId?: string;
   availableModels: string[];
+  disabledSkillIds?: string[];
   isBusy: boolean;
   knowledgeBase: ComponentKnowledgeBase;
   mode: AiMode;
   pageSchema: PageSchema;
   providerGroups?: ProviderModelGroup[];
   selectedNode: ComponentSchema | null;
+  skills?: SkillDefinition[];
   thinkingEnabled: boolean;
   thinkingMode?: ThinkingControlMode;
   tools: AiToolDefinition[];
@@ -91,6 +94,7 @@ const KIND_ICONS: Record<AiContextRefKind, string> = {
   method: 'code-2',
   node: 'layers',
   rule: 'zap',
+  skill: 'sparkles',
   tool: 'wrench',
   var: 'database',
 };
@@ -200,9 +204,11 @@ const plusMenuItems = computed<ComposerMenuOption[]>(() => {
 const mentionOptionsAll = computed(() =>
   menuMode.value === '@'
     ? buildMentionOptions({
+        disabledSkillIds: props.disabledSkillIds,
         knowledgeBase: props.knowledgeBase,
         pageSchema: props.pageSchema,
         selectedNode: props.selectedNode,
+        skills: props.skills,
         tools: props.tools,
       })
     : [],
@@ -215,7 +221,9 @@ const slashOptionsAll = computed(() =>
         activeModel: props.activeModel,
         activeProviderId: props.activeProviderId,
         availableModels: props.availableModels,
+        disabledSkillIds: props.disabledSkillIds,
         providerGroups: effectiveProviderGroups.value,
+        skills: props.skills,
         thinkingEnabled: props.thinkingEnabled,
         thinkingMode: props.thinkingMode,
       })
@@ -254,7 +262,7 @@ const menuAriaLabel = computed(() => {
 const menuFooterHint = computed(() => {
   if (currentSubmenu.value) return '↑↓ 选择 · Enter 确认 · ← 返回';
   if (menuMode.value === '@')
-    return '输入关键词筛选节点、变量、方法、组件或工具';
+    return '输入关键词筛选节点、变量、方法、组件、工具或技能';
   if (menuMode.value === '/') return '↑↓ 选择 · Enter 执行 · → 进入子菜单';
   return undefined;
 });
@@ -419,6 +427,17 @@ function attachPageOverviewQuick() {
 
 function executeSlashPayload(payload: SlashActionPayload) {
   switch (payload.type) {
+    case 'attach-skill': {
+      addAttachment({
+        content: `[技能引用: ${payload.id}] ${payload.label}`,
+        id: payload.id,
+        kind: 'skill',
+        label: payload.label,
+        subtitle: payload.subtitle ?? payload.id,
+      });
+      consumeTriggerRange('');
+      return;
+    }
     case 'insert-prompt': {
       if (payload.submit) {
         consumeTriggerRange('');
@@ -479,6 +498,24 @@ function handleSelectOption(option: ComposerMenuOption) {
         items: option.submenu,
       },
     ];
+    if (activeTrigger.value?.trigger === '/') {
+      const match = activeTrigger.value;
+      const res = replaceTriggerRange(inputText.value, match, '/');
+      inputText.value = res.text;
+      activeTrigger.value = {
+        ...match,
+        end: match.start + 1,
+        query: '',
+      };
+      void nextTick(() => {
+        adjustTextareaHeight();
+        const el = textareaRef.value;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(match.start + 1, match.start + 1);
+        }
+      });
+    }
     activeIndex.value = 0;
     return;
   }
@@ -998,6 +1035,12 @@ defineExpose({
   color: var(--ai-warning);
   border-color: var(--ai-warning-border);
   background: var(--ai-warning-soft);
+}
+
+.ai-ctx-chip.is-skill {
+  color: oklch(0.55 0.18 295);
+  border-color: color-mix(in oklch, oklch(0.55 0.18 295) 30%, transparent);
+  background: color-mix(in oklch, oklch(0.55 0.18 295) 10%, transparent);
 }
 
 .ai-ctx-chip__label {

@@ -52,6 +52,7 @@ const REF_KIND_ICONS: Record<AiContextRefKind, string> = {
   method: 'code-2',
   node: 'layers',
   rule: 'zap',
+  skill: 'sparkles',
   tool: 'wrench',
   var: 'database',
 };

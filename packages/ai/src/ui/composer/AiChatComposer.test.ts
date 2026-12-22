@@ -194,4 +194,55 @@ describe('aiChatComposer', () => {
     expect(pill.attributes('disabled')).toBeDefined();
     expect(pill.text()).toContain('始终思考');
   });
+
+  it('clears slash query when entering /skills submenu via ArrowRight so skill options are shown', async () => {
+    const wrapper = createWrapper({
+      skills: [
+        {
+          body: '表单校验规范正文',
+          id: 'form-validation',
+          keywords: ['form', 'validation', '校验'],
+          manifest: {
+            description: '表单字段校验规则',
+            name: '表单校验',
+          },
+          source: 'builtin',
+        },
+        {
+          body: '表格分页规范正文',
+          id: 'table-pagination',
+          keywords: ['table', 'pagination', '分页'],
+          manifest: {
+            description: '表格分页与刷新约定',
+            name: '表格分页',
+          },
+          source: 'builtin',
+        },
+      ],
+    });
+    const textarea = wrapper.find('textarea');
+
+    await textarea.setValue('/skills');
+    textarea.element.setSelectionRange(7, 7);
+    await textarea.trigger('input');
+    await nextTick();
+
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
+
+    await textarea.trigger('keydown', { key: 'ArrowRight' });
+    await nextTick();
+
+    expect(wrapper.find('.ai-cmenu__head-title').text()).toBe(
+      '选择要挂载的技能',
+    );
+    expect(textarea.element.value).toBe('/');
+    expect(textarea.element.selectionStart).toBe(1);
+    expect(textarea.element.selectionEnd).toBe(1);
+    const options = wrapper.findAll('[role="option"]');
+    expect(options).toHaveLength(2);
+    expect(options.map((o) => o.text())).toEqual([
+      expect.stringContaining('表单校验'),
+      expect.stringContaining('表格分页'),
+    ]);
+  });
 });

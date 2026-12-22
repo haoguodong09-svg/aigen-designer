@@ -4,6 +4,7 @@ import type {
   AiMode,
   ComponentSchema,
   PageSchema,
+  SkillDefinition,
   ThinkingControlMode,
 } from '@aigen-designer/types';
 
@@ -39,10 +40,12 @@ export interface ComposerMenuOption {
 }
 
 export interface BuildMentionOptionsInput {
+  disabledSkillIds?: string[];
   knowledgeBase: ComponentKnowledgeBase;
   maxNodes?: number;
   pageSchema: PageSchema;
   selectedNode: ComponentSchema | null;
+  skills?: SkillDefinition[];
   tools: AiToolDefinition[];
 }
 
@@ -59,6 +62,7 @@ export const MENTION_CATEGORY_TABS: MentionCategoryTab[] = [
   { id: 'rule', label: '联动' },
   { id: 'component', label: '组件' },
   { id: 'tool', label: '工具' },
+  { id: 'skill', label: '技能' },
 ];
 
 const MAX_SERIALIZE_CHARS = 2000;
@@ -154,12 +158,15 @@ export function buildMentionOptions(
   input: BuildMentionOptionsInput,
 ): ComposerMenuOption[] {
   const {
+    disabledSkillIds = [],
     knowledgeBase,
     maxNodes = 60,
     pageSchema,
     selectedNode,
+    skills = [],
     tools,
   } = input;
+  const disabledSkillSet = new Set(disabledSkillIds);
   const items: ComposerMenuOption[] = [];
   const seenNodeIds = new Set<string>();
 
@@ -299,6 +306,36 @@ export function buildMentionOptions(
     });
   }
 
+  // 8. 已启用技能（仅传递轻量引用 ID，正文在 buildSystemPrompt 独立通道注入）
+  for (const skill of skills) {
+    if (disabledSkillSet.has(skill.id)) continue;
+    if (skill.manifest.userInvocable === false) continue;
+    items.push({
+      badge:
+        skill.source === 'user'
+          ? '自定义'
+          : skill.source === 'host'
+            ? '宿主'
+            : '技能',
+      category: 'skill',
+      description: skill.manifest.whenToUse || skill.manifest.description,
+      icon: 'sparkles',
+      iconTone: 'violet',
+      id: `skill:${skill.id}`,
+      keywords: [
+        skill.id,
+        skill.manifest.name,
+        skill.manifest.description,
+        skill.manifest.whenToUse ?? '',
+        ...(skill.keywords ?? []),
+        '技能',
+        'skill',
+      ],
+      payload: { kind: 'skill', skill },
+      title: skill.manifest.name,
+    });
+  }
+
   return items;
 }
 
@@ -405,6 +442,20 @@ export function serializeMentionAttachment(
     };
   }
 
+  if (kind === 'skill') {
+    const skill = payload.skill as SkillDefinition;
+    // 仅序列化轻量引用存根，严禁内联完整正文（规避 MAX_SERIALIZE_CHARS=2000 截断）
+    return {
+      content: `[技能引用: ${skill.id}] ${skill.manifest.name}`,
+      id: skill.id,
+      kind,
+      label: skill.manifest.name,
+      subtitle: skill.manifest.disableModelInvocation
+        ? `${skill.id} · 仅手动`
+        : skill.id,
+    };
+  }
+
   return null;
 }
 
@@ -420,12 +471,15 @@ export interface BuildSlashCommandsInput {
   activeModel: string;
   activeProviderId?: string;
   availableModels: string[];
+  disabledSkillIds?: string[];
   providerGroups?: ProviderModelGroup[];
+  skills?: SkillDefinition[];
   thinkingEnabled: boolean;
   thinkingMode?: ThinkingControlMode;
 }
 
 export type SlashActionPayload =
+  | { id: string; label: string; subtitle?: string; type: 'attach-skill' }
   | { mode: AiMode; type: 'set-mode' }
   | { model: string; providerId?: string; type: 'set-model' }
   | { prompt: string; submit?: boolean; type: 'insert-prompt' }
@@ -509,6 +563,44 @@ export function buildSlashCommands(
           title: modelId,
         }));
 
+  const disabledSkillSet = new Set(input.disabledSkillIds ?? []);
+  const skillItems: ComposerMenuOption[] = (input.skills ?? [])
+    .filter(
+      (skill) =>
+        !disabledSkillSet.has(skill.id) &&
+        skill.manifest.userInvocable !== false,
+    )
+    .map((skill) => ({
+      badge:
+        skill.source === 'user'
+          ? '自定义'
+          : skill.source === 'host'
+            ? '宿主'
+            : '内置',
+      description: skill.manifest.whenToUse || skill.manifest.description,
+      icon: 'sparkles',
+      iconTone: 'violet' as const,
+      id: `skill:${skill.id}`,
+      keywords: [
+        skill.id,
+        skill.manifest.name,
+        skill.manifest.description,
+        skill.manifest.whenToUse ?? '',
+        ...(skill.keywords ?? []),
+        'skill',
+        '技能',
+      ],
+      payload: {
+        id: skill.id,
+        label: skill.manifest.name,
+        subtitle: skill.manifest.disableModelInvocation
+          ? `${skill.id} · 仅手动`
+          : skill.id,
+        type: 'attach-skill',
+      } satisfies SlashActionPayload,
+      title: skill.manifest.name,
+    }));
+
   const currentModeLabel =
     input.activeMode === 'agent'
       ? 'Agent 构建'
@@ -527,6 +619,20 @@ export function buildSlashCommands(
       submenuTitle: '切换运行模式',
       title: '模式',
     },
+    ...(skillItems.length > 0
+      ? [
+          {
+            description: `挂载 ${skillItems.length} 个可用技能`,
+            icon: 'sparkles',
+            iconTone: 'violet' as const,
+            id: 'cmd:skills',
+            keywords: ['skills', 'skill', '技能'],
+            submenu: skillItems,
+            submenuTitle: '选择要挂载的技能',
+            title: '技能',
+          },
+        ]
+      : []),
     {
       description: input.activeModel
         ? `当前：${input.activeModel}`

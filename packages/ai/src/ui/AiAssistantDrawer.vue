@@ -519,12 +519,14 @@ onBeforeUnmount(() => {
           :active-model="runtime.settings.value.activeModel"
           :active-provider-id="runtime.settings.value.activeProviderId"
           :available-models="availableModels"
+          :disabled-skill-ids="runtime.disabledSkillIds.value"
           :is-busy="isBusy"
           :knowledge-base="runtime.knowledgeBase"
           :mode="runtime.settings.value.mode"
           :page-schema="designer.pageSchema"
           :provider-groups="configuredProviderGroups"
           :selected-node="designer.state.selectedNode"
+          :skills="runtime.skills.value"
           :thinking-enabled="Boolean(runtime.settings.value.thinkingEnabled)"
           :thinking-mode="activeThinkingMode"
           :tools="enabledTools"
@@ -611,8 +613,15 @@ onBeforeUnmount(() => {
       />
       <AiToolsDrawer
         v-if="subView === 'tools'"
+        :disabled-skill-ids="runtime.disabledSkillIds.value"
         :runtime="runtime"
+        :skills="runtime.skills.value"
         @close="subView = 'none'"
+        @export-skill="(id, done) => done(runtime.exportSkillMarkdown(id))"
+        @import-skill="(raw, done) => done(runtime.importSkillMarkdown(raw))"
+        @remove-skill="(id, done) => done(runtime.removeUserSkill(id))"
+        @toggle-skill="(id, enabled) => runtime.setSkillEnabled(id, enabled)"
+        @upsert-skill="(skill, done) => done(runtime.upsertUserSkill(skill))"
       />
       <AiTraceDrawer
         v-if="subView === 'trace'"

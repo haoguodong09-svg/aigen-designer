@@ -163,4 +163,50 @@ describe('composerSources', () => {
     ).toBe(true);
     expect(thinkCmd?.badge).toBe('已开启');
   });
+
+  it('excludes disabled and userInvocable: false skills from @ mention options', () => {
+    const kb = createKnowledgeBase();
+    const items = buildMentionOptions({
+      disabledSkillIds: ['disabled-skill'],
+      knowledgeBase: kb,
+      pageSchema: sampleSchema,
+      selectedNode: null,
+      skills: [
+        {
+          body: 'body',
+          id: 'invocable-skill',
+          manifest: {
+            description: '可手动引用',
+            name: '表单规范',
+          },
+          source: 'builtin',
+        },
+        {
+          body: 'body',
+          id: 'hidden-skill',
+          manifest: {
+            description: '禁止手动引用',
+            name: '内部规范',
+            userInvocable: false,
+          },
+          source: 'builtin',
+        },
+        {
+          body: 'body',
+          id: 'disabled-skill',
+          manifest: {
+            description: '已禁用',
+            name: '停用规范',
+          },
+          source: 'user',
+        },
+      ],
+      tools: [],
+    });
+
+    const skillIds = items
+      .filter((i) => i.category === 'skill')
+      .map((i) => i.id);
+    expect(skillIds).toEqual(['skill:invocable-skill']);
+  });
 });
