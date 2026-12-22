@@ -10,6 +10,7 @@ import type {
 } from '@aigen-designer/types';
 
 import type { CanonicalToolDefinition } from '../providers/types';
+import type { SkillRegistry } from '../skills/skillRegistry';
 
 export interface AiToolExecutionContext {
   getOverview: () => import('@aigen-designer/types').PageContextOverview;
@@ -17,11 +18,13 @@ export interface AiToolExecutionContext {
   getSelectedNode: () => import('@aigen-designer/types').ComponentSchema | null;
   knowledgeBase: import('../context/componentKnowledge').ComponentKnowledgeBase;
   mode: AiMode;
+  onSkillLoaded?: (skillId: string) => void;
   onUpdatePlan: (steps: HarnessPlanStep[]) => void;
   requestUserInput?: (
     request: UserDecisionRequest,
   ) => Promise<UserDecisionResponse>;
   signal: AbortSignal;
+  skillRegistry?: SkillRegistry;
 }
 
 export interface AiToolDefinition {
@@ -35,6 +38,7 @@ export interface AiToolDefinition {
     | 'methods'
     | 'overview'
     | 'plan'
+    | 'skill'
     | 'vars';
   execute: (
     args: Record<string, unknown>,

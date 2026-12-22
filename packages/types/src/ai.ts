@@ -162,8 +162,65 @@ export type AiContextRefKind =
   | 'method'
   | 'node'
   | 'rule'
+  | 'skill'
   | 'tool'
   | 'var';
+
+/**
+ * 技能来源层级（优先级：builtin < host < user）
+ */
+export type SkillSource = 'builtin' | 'host' | 'user';
+
+/**
+ * 技能内联虚拟资源类型
+ */
+export type SkillResourceKind = 'reference' | 'template';
+
+/**
+ * 技能内联虚拟资源分片（替代浏览器不可用的文件系统目录）
+ */
+export interface SkillResource {
+  content: string;
+  kind: SkillResourceKind;
+  title?: string;
+}
+
+/**
+ * 兼容 agentskills.io 的 SKILL.md YAML frontmatter 元数据
+ */
+export interface SkillManifest {
+  allowedTools?: string[];
+  compatibility?: string;
+  description: string;
+  disableModelInvocation?: boolean;
+  license?: string;
+  metadata?: Record<string, string>;
+  name: string;
+  userInvocable?: boolean;
+  whenToUse?: string;
+}
+
+/**
+ * 标准 Skill 定义
+ */
+export interface SkillDefinition {
+  body: string;
+  id: string;
+  keywords?: string[];
+  manifest: SkillManifest;
+  resources?: Record<string, SkillResource>;
+  source: SkillSource;
+  summary?: string;
+}
+
+/**
+ * 会话内已激活的 Skill 记录（用于压缩存活与 LRU 预算重注入）
+ */
+export interface SkillActivation {
+  loadedAt: number;
+  mode: 'loaded' | 'pinned';
+  skillId: string;
+}
 
 /**
  * 持久化在会话消息中的轻量 @ 引用元数据
@@ -392,6 +449,7 @@ export interface HarnessRunTrace {
   endedAt?: number;
   error?: string;
   id: string;
+  loadedSkills?: string[];
   mode: AiMode;
   model: string;
   protocol: ModelProtocol;
@@ -453,6 +511,8 @@ export interface AiAssistantOptions {
   onAuditEvent?: (entry: AiAuditEntry) => void;
   /** 默认开发/生产代理地址 */
   proxyUrl?: string;
+  /** 宿主注入的业务领域 Skills */
+  skills?: SkillDefinition[];
   toolTimeoutMs?: number;
 }
 

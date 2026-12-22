@@ -1,0 +1,62 @@
+import type { SkillDefinition } from '@aigen-designer/types';
+
+export const REACTIVE_LINKAGE_SKILL: SkillDefinition = {
+  body: [
+    '### 响应式联动规则 `reactiveRules` 与 `JSExpression` 写法规范',
+    '',
+    '1. **联动规则 `reactiveRules` 结构**：',
+    '   - `condition` 必须为 `{ logic: "AND" | "OR", items: [{ field, operator, value? }] }`（`field` 支持表单字段或 `vars.xxx` 页面变量，不要传扁平对象）。',
+    '   - `effects` / `elseEffects` 必须为普通对象，合法键仅限：`hidden`、`disabled`、`readonly`、`required`、`computedValue`、`options`（**严禁传数组或 `visible`**）。',
+    '   - 目标 `targetField` 填写目标输入字段 `field` 或节点真实 `id`（先确认存在，避免悬挂规则）。',
+    '   - 极简示例：',
+    '     ```json',
+    '     {',
+    '       "id": "r_alert",',
+    '       "targetField": "success_alert",',
+    '       "condition": {',
+    '         "logic": "AND",',
+    '         "items": [{ "field": "vars.submitSuccess", "operator": "==", "value": true }]',
+    '       },',
+    '       "effects": { "hidden": false },',
+    '       "elseEffects": { "hidden": true }',
+    '     }',
+    '     ```',
+    '',
+    '2. **动态属性绑定协议（严禁 Vue `{{ }}` 模板语法）**：',
+    '   - 设计器**不解析** `"{{ ... }}"` 字符串；若需将 `props.text`、`label` 等属性动态绑定到页面变量或表单字段，**必须**写成对象：',
+    '     ```json',
+    '     {',
+    '       "type": "JSExpression",',
+    "       \"value\": \"vars.leaveDuration > 0 ? '请假时长：' + vars.leaveDuration + ' 小时' : '请选择起止时间'\"",
+    '     }',
+    '     ```',
+    '   - 表达式作用域提供 `vars`、`formData`、`funcs`，**不要**写 `state.xxx`。',
+    '   - 表达式引用的每个 `vars.xxx` 均须在 `pageSchema.vars` 中预先声明，避免未声明变量告警。',
+  ].join('\n'),
+  id: 'reactive-linkage',
+  keywords: [
+    'condition',
+    'effects',
+    'elseEffects',
+    'JSExpression',
+    'mustache',
+    'reactiveRules',
+    '联动',
+    '显隐',
+  ],
+  manifest: {
+    allowedTools: [
+      'batch_upsert_reactive_rules',
+      'batch_upsert_vars',
+      'get_reactive_rules',
+    ],
+    description:
+      'reactiveRules 条件/副作用格式规范及动态属性 JSExpression 绑定协议（禁 {{ }} 与 state.xxx）。',
+    name: '响应式联动与表达式规范',
+    whenToUse:
+      '配置 reactiveRules 显隐/禁用/必填联动或编写动态 JSExpression 绑定时加载',
+  },
+  source: 'builtin',
+  summary:
+    '- `condition` 须为 `{ logic: "AND"|"OR", items: [{ field, operator, value? }] }`\n- `effects`/`elseEffects` 为对象（仅限 `hidden/disabled/readonly/required/computedValue/options`，禁数组/`visible`）\n- 动态绑定用 `{ type: "JSExpression", value: "vars.xxx" }`，禁 `{{ }}` 与 `state.xxx`',
+};
