@@ -31,19 +31,9 @@ export default {
         type: 'switch',
       },
       {
-        field: 'props.round',
-        label: '圆角',
-        type: 'switch',
-      },
-      {
         field: 'props.icon',
         label: '图标',
         type: 'AigenIconPicker',
-      },
-      {
-        field: 'props.disabled',
-        label: '禁用',
-        type: 'switch',
       },
       {
         field: 'props.hidden',

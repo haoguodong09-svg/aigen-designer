@@ -21,28 +21,6 @@ export default {
         type: 'checkbox',
       },
       {
-        field: 'props.size',
-        label: '尺寸',
-        props: {
-          allowClear: true,
-          options: [
-            {
-              label: '大号',
-              value: 'large',
-            },
-            {
-              label: '中等',
-              value: 'middle',
-            },
-            {
-              label: '小型',
-              value: 'small',
-            },
-          ],
-        },
-        type: 'select',
-      },
-      {
         field: 'props.disabled',
         label: '禁用',
         type: 'switch',

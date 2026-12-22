@@ -104,6 +104,7 @@ const getProps = computed<Record<string, any>>(() => {
   if (isDesignerShell.value) {
     return {
       ...baseProps,
+      // ant-design-vue 4.2.6 仍使用 bodyStyle，不存在 React antd 5.10 的 styles.body prop
       bodyStyle: {
         height: props.fixedHeight ? 'calc(100vh - 108px)' : 'auto',
         padding: 0,

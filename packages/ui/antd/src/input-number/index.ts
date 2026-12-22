@@ -104,11 +104,6 @@ export default {
         type: 'switch',
       },
       {
-        field: 'props.allowClear',
-        label: '可清空',
-        type: 'switch',
-      },
-      {
         field: 'props.disabled',
         label: '禁用',
         type: 'switch',

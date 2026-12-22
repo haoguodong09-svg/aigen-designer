@@ -31,8 +31,8 @@ export default {
               value: 'large',
             },
             {
-              label: '中等',
-              value: 'middle',
+              label: '默认',
+              value: 'default',
             },
             {
               label: '小型',

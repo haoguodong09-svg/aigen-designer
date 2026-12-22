@@ -24,10 +24,6 @@ export default {
               value: 'primary',
             },
             {
-              label: 'ghost',
-              value: 'ghost',
-            },
-            {
               label: 'dashed',
               value: 'dashed',
             },
@@ -119,8 +115,8 @@ export default {
           allowClear: true,
           options: [
             {
-              label: 'default',
-              value: 'default',
+              label: 'middle',
+              value: 'middle',
             },
             {
               label: 'small',

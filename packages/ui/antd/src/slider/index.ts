@@ -26,28 +26,6 @@ export default {
         type: 'slider',
       },
       {
-        field: 'props.size',
-        label: '尺寸',
-        props: {
-          allowClear: true,
-          options: [
-            {
-              label: '大号',
-              value: 'large',
-            },
-            {
-              label: '中等',
-              value: 'middle',
-            },
-            {
-              label: '小型',
-              value: 'small',
-            },
-          ],
-        },
-        type: 'select',
-      },
-      {
         changeSync: true,
         field: 'props.range',
         label: '范围选择',
@@ -109,6 +87,18 @@ export default {
         props: {
           ruleType: 'number',
         },
+        show: ({ values }) => !values.props?.range,
+        type: 'AigenRuleEditor',
+      },
+      {
+        description: '校验规则需要配合表单使用',
+        field: 'rules',
+        label: '表单校验',
+        layout: 'vertical',
+        props: {
+          ruleType: 'array',
+        },
+        show: ({ values }) => Boolean(values.props?.range),
         type: 'AigenRuleEditor',
       },
     ],

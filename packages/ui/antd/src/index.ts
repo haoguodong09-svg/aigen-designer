@@ -1,11 +1,9 @@
 import type { PluginManager } from '@aigen-designer/manager';
-import type { SetupConfig } from '@aigen-designer/types';
-
-import { watchEffect } from 'vue';
+import type { ComponentConfigModel, SetupConfig } from '@aigen-designer/types';
 
 // 注册ant-design-vue ui
 import { pluginManager as pManager } from '@aigen-designer/manager';
-import { message, version } from 'ant-design-vue';
+import { message } from 'ant-design-vue';
 
 import { ANTD_COMPONENT_AI_METADATA } from './aiMetadata';
 // Phase 1 新增组件
@@ -56,23 +54,66 @@ import UploadImage from './upload-image';
 // 引入样式
 import './index.less';
 
+/**
+ * 为单次 setupAntd 调用派生不可变组件配置：
+ * - 不原地修改模块单例（ai、defaultSchema.props.action、config.attribute）
+ * - 将上传组件的 props.action show() 绑定到当前传入的 pluginManager 实例
+ */
+function prepareComponentConfig(
+  item: ComponentConfigModel,
+  aiMeta: ComponentConfigModel['ai'] | undefined,
+  pluginManager: PluginManager,
+  config: SetupConfig,
+): ComponentConfigModel {
+  const type = item.defaultSchema.type;
+  const uploadOverride =
+    type === 'upload-image'
+      ? { action: config.uploadImage, globalKey: 'uploadImage' as const }
+      : type === 'upload-file'
+        ? { action: config.uploadFile, globalKey: 'uploadFile' as const }
+        : null;
+
+  const shouldAttachAi = Boolean(aiMeta && !item.ai);
+  if (!shouldAttachAi && !uploadOverride) {
+    return item;
+  }
+
+  return {
+    ...item,
+    ...(shouldAttachAi ? { ai: aiMeta } : {}),
+    ...(uploadOverride
+      ? {
+          config: {
+            ...item.config,
+            attribute: item.config.attribute?.map((attr) =>
+              attr.field === 'props.action'
+                ? {
+                    ...attr,
+                    show: () => !pluginManager.global[uploadOverride.globalKey],
+                  }
+                : attr,
+            ),
+          },
+          defaultSchema: {
+            ...item.defaultSchema,
+            props: {
+              ...item.defaultSchema.props,
+              ...(uploadOverride.action
+                ? { action: uploadOverride.action }
+                : {}),
+            },
+          },
+        }
+      : {}),
+  };
+}
+
 export function setupAntd(
   pluginManager: PluginManager = pManager,
   config: SetupConfig = {},
 ): void {
-  // 版本兼容处理 start
-  const versionArray = version.split('.');
-  // 获取版本号第一个数字
-  const firstNumber = Number.parseInt(versionArray[0]);
-
   // modal 相关样式已按类名 scoped 注入到 index.less，不再向 document.head 全局追加
-  if (firstNumber <= 3) {
-    // v3版本
-    Form.config.attribute = Form.config.attribute?.filter(
-      (item) => item.label !== '禁用',
-    );
-  }
-  // 版本兼容处理 end
+  // Form 禁用项显隐已由 form/index.ts 通过声明式 show() 按 Antd 主版本控制
 
   // 加载组件
   pluginManager.component.add(
@@ -137,34 +178,15 @@ export function setupAntd(
     TreeSelect,
   ];
 
-  const { uploadFile, uploadImage } = config;
-  // 若配置了图片上传地址，则覆盖上传组件的默认接口地址
-  if (uploadImage) UploadImage.defaultSchema.props.action = uploadImage;
-  // 若配置了文件上传地址，则覆盖上传组件的默认接口地址
-  if (uploadFile) UploadFile.defaultSchema.props.action = uploadFile;
-
-  // 更新默认上传地址相关配置
-  watchEffect(() => {
-    // 当全局配置图片上传地址时，过滤该属性配置，默认使用全局配置
-    if (pluginManager.global.uploadImage) {
-      UploadImage.config.attribute = UploadImage.config.attribute?.filter(
-        (item) => item.field !== 'props.action',
-      );
-    }
-    // 当全局配置文件上传地址时，过滤该属性配置，默认使用全局配置
-    if (pluginManager.global.uploadFile) {
-      UploadFile.config.attribute = UploadFile.config.attribute?.filter(
-        (item) => item.field !== 'props.action',
-      );
-    }
-  });
-
   componentArray.forEach((item) => {
     const aiMeta = ANTD_COMPONENT_AI_METADATA[item.defaultSchema.type];
-    if (aiMeta && !('ai' in item && item.ai)) {
-      item.ai = aiMeta;
-    }
-    pluginManager.component.register(item);
+    const resolvedConfig = prepareComponentConfig(
+      item,
+      aiMeta,
+      pluginManager,
+      config,
+    );
+    pluginManager.component.register(resolvedConfig);
     pluginManager.component.addBaseComponentType(item.defaultSchema.type);
   });
 

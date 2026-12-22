@@ -47,23 +47,26 @@ export default {
         type: 'select',
       },
       {
-        defaultValue: 'default',
         field: 'props.type',
         label: '类型',
         props: {
           allowClear: true,
           options: [
             {
-              label: '默认',
-              value: 'default',
-            },
-            {
-              label: '主要',
-              value: 'primary',
-            },
-            {
               label: '次要',
               value: 'secondary',
+            },
+            {
+              label: '成功',
+              value: 'success',
+            },
+            {
+              label: '警告',
+              value: 'warning',
+            },
+            {
+              label: '危险',
+              value: 'danger',
             },
           ],
         },

@@ -1,5 +1,7 @@
 import type { ComponentConfigModel } from '@aigen-designer/types';
 
+import { version } from 'ant-design-vue';
+
 export default {
   component: () => import('./form.vue'),
   config: {
@@ -35,7 +37,6 @@ export default {
         group: '外观与布局',
         label: '表单布局',
         props: {
-          allowClear: true,
           'option-type': 'button',
           options: [
             {
@@ -125,7 +126,7 @@ export default {
         type: 'radio',
       },
       {
-        defaultValue: 'default',
+        defaultValue: 'middle',
         description: '统一设置表单内所有控件的尺寸大小',
         field: 'props.size',
         group: '外观与布局',
@@ -187,6 +188,7 @@ export default {
         field: 'props.disabled',
         group: '校验与限制',
         label: '禁用',
+        show: () => Number.parseInt(version.split('.')[0]) > 3,
         type: 'switch',
       },
       {
