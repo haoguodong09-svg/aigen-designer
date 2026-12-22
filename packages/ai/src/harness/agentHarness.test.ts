@@ -11,6 +11,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ComponentKnowledgeBase } from '../context/componentKnowledge';
 import { ProviderAdapterRegistry } from '../providers/registry';
+import { BUILTIN_SKILLS } from '../skills/builtin';
+import { SkillRegistry } from '../skills/skillRegistry';
+import { SkillStore } from '../skills/skillStore';
+import { createSkillTools } from '../skills/skillTools';
 import { createBuiltinTools } from '../tools/builtinTools';
 import { ToolRegistry } from '../tools/toolRegistry';
 import { AgentHarness } from './agentHarness';
@@ -49,7 +53,12 @@ function setupHarness(
   options?: {
     budget?: import('@aigen-designer/types').AgentLoopBudget;
     confirmPolicy?: 'ask-destructive' | 'ask-writes' | 'auto-session';
+    initialActiveSkills?: import('@aigen-designer/types').SkillActivation[];
     maxToolRounds?: number;
+    onActiveSkillsChange?: (
+      skills: import('@aigen-designer/types').SkillActivation[],
+    ) => void;
+    pinnedSkillIds?: string[];
     requestApproval?: () => Promise<
       | 'allow-once'
       | 'allow-risk-session'
@@ -68,6 +77,7 @@ function setupHarness(
       req: import('@aigen-designer/types').UserDecisionRequest,
       signal: AbortSignal,
     ) => Promise<import('@aigen-designer/types').UserDecisionResponse>;
+    skillRegistry?: SkillRegistry;
   },
 ) {
   const pageSchema: PageSchema = {
@@ -96,6 +106,9 @@ function setupHarness(
   const knowledgeBase = new ComponentKnowledgeBase(() => ({}));
   const toolRegistry = new ToolRegistry();
   toolRegistry.registerAll(createBuiltinTools(bridge));
+  if (options?.skillRegistry) {
+    toolRegistry.registerAll(createSkillTools());
+  }
   const providerRegistry = new ProviderAdapterRegistry();
   providerRegistry.register(adapter);
   const checkpoints = new CheckpointManager();
@@ -118,12 +131,16 @@ function setupHarness(
     }),
     getPageSchema: () => pageSchema,
     getSelectedNode: () => bridge.state.selectedNode,
+    initialActiveSkills: options?.initialActiveSkills,
     knowledgeBase,
     maxToolRounds: options?.maxToolRounds,
+    onActiveSkillsChange: options?.onActiveSkillsChange,
     permissions,
+    pinnedSkillIds: options?.pinnedSkillIds,
     providerRegistry,
     requestApproval: options?.requestApproval ?? (async () => 'allow-once'),
     requestUserInput: options?.requestUserInput,
+    skillRegistry: options?.skillRegistry,
     toolRegistry,
     traceCollector,
   });
@@ -702,5 +719,265 @@ describe('agentHarness', () => {
           result.messages[i].role === 'user',
       ).toBe(false);
     }
+  });
+
+  it('skills 端到端：load_skill 触发记录、压缩存活重注入、pinned 绕过 2000 字截断且不降级', async () => {
+    const longBody = `LONG_SKILL_START_${'A'.repeat(2600)}_LONG_SKILL_END`;
+    const skillRegistry = new SkillRegistry({
+      builtinSkills: BUILTIN_SKILLS,
+      hostSkills: [
+        {
+          body: longBody,
+          id: 'custom-long-skill',
+          manifest: {
+            description: '超长自定义技能测试',
+            name: '超长技能',
+          },
+          source: 'host',
+        },
+      ],
+      store: new SkillStore({ storage: null }),
+    });
+
+    const adapter = createMockAdapter([
+      // Turn 1: 调用 load_skill 加载 table-pagination 与已固定的 custom-long-skill
+      () => [
+        {
+          toolCall: {
+            arguments: '{"name":"table-pagination"}',
+            id: 'ls_1',
+            name: 'load_skill',
+          },
+          type: 'tool_call',
+        },
+        {
+          toolCall: {
+            arguments: '{"name":"custom-long-skill"}',
+            id: 'ls_2',
+            name: 'load_skill',
+          },
+          type: 'tool_call',
+        },
+        {
+          type: 'usage',
+          usage: {
+            completionTokens: 50,
+            promptTokens: 99_000,
+            totalTokens: 99_050,
+          },
+        },
+        { type: 'done' },
+      ],
+      // Turn 2: 触发压缩后仍应在 system prompt 中看到完整正文与目录
+      () => [{ delta: '已完成', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const loadedEvents: Array<{ mode: string; skillId: string }> = [];
+    let persistedSkills: import('@aigen-designer/types').SkillActivation[] = [];
+    const { harness, provider } = setupHarness(adapter, {
+      onActiveSkillsChange: (skills) => {
+        persistedSkills = skills;
+      },
+      skillRegistry,
+    });
+    harness.subscribe((evt) => {
+      if (evt.type === 'skill_loaded') {
+        loadedEvents.push({ mode: evt.mode, skillId: evt.skillId });
+      }
+    });
+
+    const history: CanonicalMessage[] = [
+      { content: 'u1', createdAt: 1, id: 'u1', role: 'user' },
+      { content: 'a1', createdAt: 2, id: 'a1', role: 'assistant' },
+      { content: 'u2', createdAt: 3, id: 'u2', role: 'user' },
+      { content: 'a2', createdAt: 4, id: 'a2', role: 'assistant' },
+      { content: 'u3', createdAt: 5, id: 'u3', role: 'user' },
+      { content: 'a3', createdAt: 6, id: 'a3', role: 'assistant' },
+    ];
+
+    const res = await harness.runTurn({
+      contextAttachments: [
+        {
+          content: longBody,
+          id: 'custom-long-skill',
+          kind: 'skill',
+          label: '超长技能',
+        },
+      ],
+      input: '搭建带分页的列表页',
+      messages: history,
+      mode: 'agent',
+      model: 'DeepSeek-V4.1-Flash-1214-Event',
+      provider,
+    });
+
+    // 首轮 system prompt 应包含完整 >2600 字 pinned 技能正文且不被截断
+    const req1Sys = adapter.capturedRequests[0][0].content;
+    expect(req1Sys).toContain('LONG_SKILL_START_');
+    expect(req1Sys).toContain('_LONG_SKILL_END');
+    expect(req1Sys).not.toContain('内容过长已截断');
+    expect(req1Sys).toContain('可用领域技能目录');
+
+    // 压缩后第二轮 system prompt 应重注入 table-pagination 与 custom-long-skill
+    expect(res.trace.compactions).toBeGreaterThanOrEqual(1);
+    const req2Sys = adapter.capturedRequests[1][0].content;
+    expect(req2Sys).toContain('table-pagination');
+    expect(req2Sys).toContain('_LONG_SKILL_END');
+
+    // 校验压缩摘要保留已激活技能提示
+    const summaryMsg = res.messages.find((m) =>
+      m.content.includes('自动压缩摘要'),
+    );
+    expect(summaryMsg?.content).toContain('已激活技能：');
+    expect(summaryMsg?.content).toContain('custom-long-skill');
+
+    // custom-long-skill 虽然也被 load_skill 调用过，但绝不降级为 loaded
+    expect(
+      persistedSkills.find((s) => s.skillId === 'custom-long-skill')?.mode,
+    ).toBe('pinned');
+    expect(
+      persistedSkills.find((s) => s.skillId === 'table-pagination')?.mode,
+    ).toBe('loaded');
+    expect(res.trace.loadedSkills).toContain('custom-long-skill');
+    expect(res.trace.loadedSkills).toContain('table-pagination');
+    expect(loadedEvents.some((e) => e.mode === 'pinned')).toBe(true);
+    expect(loadedEvents.some((e) => e.mode === 'loaded')).toBe(true);
+  });
+
+  it('schema-patch 模式跳过 skillCatalog 但预注入显式 pinned Skill 正文', async () => {
+    const skillRegistry = new SkillRegistry({
+      builtinSkills: BUILTIN_SKILLS,
+      store: new SkillStore({ storage: null }),
+    });
+    const adapter = createMockAdapter([
+      () => [
+        {
+          delta:
+            '[{"op":"add","path":"/schemas/0/children/-","value":{"id":"b1","type":"button","label":"确定"}}]',
+          type: 'text_delta',
+        },
+        { type: 'done' },
+      ],
+    ]);
+    const { harness, provider } = setupHarness(adapter, { skillRegistry });
+    const res = await harness.runTurn({
+      input: '加一个按钮',
+      messages: [],
+      mode: 'schema-patch',
+      model: 'mock-model',
+      pinnedSkillIds: ['modal-detail-ui'],
+      provider,
+    });
+    expect(res.trace.status).toBe('completed');
+    const sys = adapter.capturedRequests[0][0].content;
+    expect(sys).not.toContain('可用领域技能目录');
+    expect(sys).toContain('已激活技能规范');
+    expect(sys).toContain('modal-detail-ui');
+    expect(res.trace.loadedSkills).toEqual(['modal-detail-ui']);
+  });
+
+  it('跳过已禁用的 pinnedSkillIds 与压缩摘要中的禁用技能，但保留用户显式固定的 disableModelInvocation 技能', async () => {
+    const skillRegistry = new SkillRegistry({
+      builtinSkills: BUILTIN_SKILLS,
+      hostSkills: [
+        {
+          body: 'MANUAL_ONLY_BODY_SENTINEL',
+          id: 'manual-only-enabled',
+          manifest: {
+            description: '仅允许用户手动固定',
+            disableModelInvocation: true,
+            name: '手动技能',
+          },
+          source: 'host',
+        },
+        {
+          body: 'DISABLED_INITIAL_SENTINEL',
+          id: 'disabled-after-load',
+          manifest: {
+            description: '加载后被禁用',
+            name: '禁用技能',
+          },
+          source: 'host',
+        },
+      ],
+      store: new SkillStore({ storage: null }),
+    });
+    skillRegistry.setEnabled('form-validation', false);
+    skillRegistry.setEnabled('disabled-after-load', false);
+
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'ov_1', name: 'get_page_overview' },
+          type: 'tool_call',
+        },
+        {
+          type: 'usage',
+          usage: {
+            completionTokens: 10,
+            promptTokens: 99_000,
+            totalTokens: 99_010,
+          },
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '完成', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const loadedEvents: string[] = [];
+    const { harness, provider } = setupHarness(adapter, { skillRegistry });
+    harness.subscribe((evt) => {
+      if (evt.type === 'skill_loaded') {
+        loadedEvents.push(evt.skillId);
+      }
+    });
+
+    const history: CanonicalMessage[] = [
+      { content: 'u1', createdAt: 1, id: 'u1', role: 'user' },
+      { content: 'a1', createdAt: 2, id: 'a1', role: 'assistant' },
+      { content: 'u2', createdAt: 3, id: 'u2', role: 'user' },
+      { content: 'a2', createdAt: 4, id: 'a2', role: 'assistant' },
+      { content: 'u3', createdAt: 5, id: 'u3', role: 'user' },
+      { content: 'a3', createdAt: 6, id: 'a3', role: 'assistant' },
+      { content: 'u4', createdAt: 7, id: 'u4', role: 'user' },
+      { content: 'a4', createdAt: 8, id: 'a4', role: 'assistant' },
+    ];
+
+    const res = await harness.runTurn({
+      contextAttachments: [
+        {
+          content: 'should skip disabled attachment',
+          id: 'form-validation',
+          kind: 'skill',
+          label: '表单校验',
+        },
+      ],
+      initialActiveSkills: [
+        { loadedAt: 10, mode: 'loaded', skillId: 'disabled-after-load' },
+      ],
+      input: '检查技能过滤',
+      messages: history,
+      mode: 'agent',
+      model: 'DeepSeek-V4.1-Flash-1214-Event',
+      pinnedSkillIds: ['form-validation', 'manual-only-enabled'],
+      provider,
+    });
+
+    expect(loadedEvents).toEqual(['manual-only-enabled']);
+    expect(res.trace.loadedSkills).not.toContain('form-validation');
+    expect(res.trace.loadedSkills).toContain('manual-only-enabled');
+
+    const sys = adapter.capturedRequests[0][0].content;
+    expect(sys).toContain('MANUAL_ONLY_BODY_SENTINEL');
+    expect(sys).not.toContain('DISABLED_INITIAL_SENTINEL');
+
+    // 压缩摘要仅保留仍启用的技能 ID
+    const summaryMsg = res.messages.find((m) =>
+      m.content.includes('自动压缩摘要'),
+    );
+    expect(summaryMsg).toBeDefined();
+    expect(summaryMsg?.content).toContain('manual-only-enabled');
+    expect(summaryMsg?.content).not.toContain('disabled-after-load');
+    expect(summaryMsg?.content).not.toContain('form-validation');
   });
 });

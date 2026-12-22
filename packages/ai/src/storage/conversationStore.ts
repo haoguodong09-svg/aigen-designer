@@ -1,6 +1,11 @@
-import type { AiMode, CanonicalMessage } from '@aigen-designer/types';
+import type {
+  AiMode,
+  CanonicalMessage,
+  SkillActivation,
+} from '@aigen-designer/types';
 
 export interface AiConversation {
+  activeSkillIds?: SkillActivation[];
   id: string;
   messages: CanonicalMessage[];
   mode: AiMode;
@@ -20,6 +25,7 @@ export function createEmptyConversation(
   mode: AiMode = 'agent',
 ): AiConversation {
   return {
+    activeSkillIds: [],
     id: `conv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     messages: [],
     mode,
@@ -35,7 +41,13 @@ export function loadConversations(): AiConversation[] {
     const raw = storage.getItem(CONVERSATIONS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as AiConversation[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((conv) => ({
+      ...conv,
+      activeSkillIds: Array.isArray(conv.activeSkillIds)
+        ? conv.activeSkillIds
+        : [],
+    }));
   } catch {
     return [];
   }

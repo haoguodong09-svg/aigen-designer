@@ -98,6 +98,7 @@ export type HarnessEvent =
   | { message: string; status?: number; type: 'error' }
   | { messageId: string; text: string; type: 'reasoning_delta' }
   | { messageId: string; text: string; type: 'text_delta' }
+  | { mode: 'loaded' | 'pinned'; skillId: string; type: 'skill_loaded' }
   | { proposal: AiSchemaPatchProposal; type: 'patch_proposed' }
   | { reason: AgentStopReason; summary: string; type: 'run_paused' }
   | { request: ApprovalRequest; type: 'approval_required' }

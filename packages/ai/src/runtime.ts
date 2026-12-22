@@ -13,6 +13,7 @@ import type {
   HarnessCheckpoint,
   HarnessPlanStep,
   HarnessRunTrace,
+  SkillDefinition,
   UserDecisionRequest,
   UserDecisionResponse,
 } from '@aigen-designer/types';
@@ -24,6 +25,7 @@ import type {
   HarnessStatus,
 } from './harness/types';
 import type { NodeCopilotProposal } from './patch/nodeCopilot';
+import type { SkillStoreOperationResult } from './skills/types';
 import type { PersistedAiSettings } from './storage/configStore';
 import type { AiConversation } from './storage/conversationStore';
 import type { DesignerHostBridge } from './tools/builtinTools';
@@ -49,6 +51,11 @@ import {
 } from './patch/nodeCopilot';
 import { createDefaultProviderRegistry } from './providers/registry';
 import { KeyVault } from './security/keyVault';
+import { BUILTIN_SKILLS } from './skills/builtin';
+import { SkillRegistry } from './skills/skillRegistry';
+import { SkillStore } from './skills/skillStore';
+import { createSkillTools } from './skills/skillTools';
+import { createUiUxProMaxTools } from './skills/uiUxProMax/index';
 import { loadAiSettings, saveAiSettings } from './storage/configStore';
 import {
   createEmptyConversation,
@@ -75,14 +82,19 @@ export interface AiRuntimeController {
   createConversation: () => void;
   deleteConversation: (id: string) => void;
   deleteProvider: (id: string) => void;
+  disabledSkillIds: import('vue').Ref<string[]>;
   disabledTools: import('vue').Ref<string[]>;
   disconnectMcpServer: (serverId: string) => Promise<void>;
   discoverModelsForProvider: (
     provider: AiProviderConfig,
   ) => Promise<DiscoveredModel[]>;
   dismissPausedRun: () => void;
+  exportSkillMarkdown: (id: string) => null | string;
+  getSkills: () => SkillDefinition[];
   harnessStatus: import('vue').Ref<HarnessStatus>;
+  importSkillMarkdown: (raw: string) => SkillStoreOperationResult;
   isOpen: import('vue').Ref<boolean>;
+  isSkillEnabled: (id: string) => boolean;
   knowledgeBase: ComponentKnowledgeBase;
   lastError: import('vue').Ref<null | string>;
   mcpStates: import('vue').Ref<ExternalMcpServerState[]>;
@@ -105,6 +117,7 @@ export interface AiRuntimeController {
   rejectNodeCopilot: () => void;
   rejectPatchProposal: (messageId: string) => void;
   removeMcpServer: (serverId: string) => Promise<void>;
+  removeUserSkill: (id: string) => boolean;
   resolveApproval: (decision: ApprovalResponse, note?: string) => void;
   resolveDecision: (response: UserDecisionResponse) => void;
   restoreCheckpoint: (checkpointId: string) => boolean;
@@ -117,9 +130,12 @@ export interface AiRuntimeController {
   ) => Promise<void>;
   setConfirmPolicy: (policy: AiConfirmPolicy) => void;
   setMode: (mode: AiMode) => void;
+  setSkillEnabled: (id: string, enabled: boolean) => void;
   setThinkingEnabled: (enabled: boolean) => void;
   settings: import('vue').Ref<PersistedAiSettings>;
   setToolEnabled: (name: string, enabled: boolean) => void;
+  skillRegistry: SkillRegistry;
+  skills: import('vue').Ref<SkillDefinition[]>;
   stopRun: () => void;
   switchConversation: (id: string) => void;
   toggleDrawer: () => void;
@@ -127,6 +143,7 @@ export interface AiRuntimeController {
   traces: import('vue').Ref<HarnessRunTrace[]>;
   updateSettings: (patch: Partial<PersistedAiSettings>) => void;
   upsertProvider: (provider: AiProviderConfig) => void;
+  upsertUserSkill: (skill: SkillDefinition) => SkillStoreOperationResult;
   vault: KeyVault;
 }
 
@@ -235,8 +252,24 @@ export function createAiRuntime(
   const knowledgeBase = new ComponentKnowledgeBase(() =>
     pluginManager.component.getComponentConfigs(),
   );
+  const skillRegistry = new SkillRegistry({
+    builtinSkills: BUILTIN_SKILLS,
+    hostSkills: options.skills,
+    store: new SkillStore(),
+  });
+  const skills = ref<SkillDefinition[]>(skillRegistry.list());
+  const disabledSkillIds = ref<string[]>(
+    skillRegistry.snapshot().disabledSkillIds,
+  );
+  skillRegistry.subscribe((snap) => {
+    skills.value = snap.effectiveSkills;
+    disabledSkillIds.value = snap.disabledSkillIds;
+  });
+
   const toolRegistry = new ToolRegistry();
   toolRegistry.registerAll(createBuiltinTools(bridge));
+  toolRegistry.registerAll(createSkillTools());
+  toolRegistry.registerAll(createUiUxProMaxTools());
   toolRegistry.setDisabledNames(initialSettings.disabledTools);
 
   const permissions = new PermissionEngine(initialSettings.confirmPolicy);
@@ -343,6 +376,7 @@ export function createAiRuntime(
         );
       });
     },
+    skillRegistry,
     toolRegistry,
     toolTimeoutMs: options.toolTimeoutMs ?? 15_000,
     traceCollector,
@@ -508,6 +542,43 @@ export function createAiRuntime(
     persistSettings();
   }
 
+  function getSkills(): SkillDefinition[] {
+    return skillRegistry.list();
+  }
+
+  function isSkillEnabled(id: string): boolean {
+    return skillRegistry.isEnabled(id);
+  }
+
+  function setSkillEnabled(id: string, enabled: boolean): void {
+    skillRegistry.setEnabled(id, enabled);
+  }
+
+  function upsertUserSkill(skill: SkillDefinition): SkillStoreOperationResult {
+    return skillRegistry.upsertUserSkill(skill);
+  }
+
+  function removeUserSkill(id: string): boolean {
+    const existsAsUser = skillRegistry
+      .list({ source: 'user' })
+      .some((s) => s.id === id);
+    if (!existsAsUser) return false;
+    return skillRegistry.removeUserSkill(id).ok;
+  }
+
+  function importSkillMarkdown(raw: string): SkillStoreOperationResult {
+    const res = skillRegistry.importMarkdown(raw);
+    return {
+      ...(res.error ? { error: res.error } : {}),
+      ok: res.ok,
+      ...(res.persisted === undefined ? {} : { persisted: res.persisted }),
+    };
+  }
+
+  function exportSkillMarkdown(id: string): null | string {
+    return skillRegistry.exportMarkdown(id);
+  }
+
   function createConversation() {
     stopRun();
     const conv = createEmptyConversation(settings.value.mode);
@@ -599,15 +670,28 @@ export function createAiRuntime(
     let currentIsResume = isResume;
     let autoContinued = 0;
 
+    // 独立提取 @skill / /skills 引用 ID，绝不让 Skill 正文走 2000 字附件截断
+    const pinnedSkillIds = (contextAttachments ?? [])
+      .filter((a) => a.kind === 'skill')
+      .map((a) => a.id);
+    const sanitizedAttachments = contextAttachments?.map((a) =>
+      a.kind === 'skill' ? { ...a, content: '' } : a,
+    );
+
     while (true) {
       const historyBefore = conv.messages.slice();
       const result = await harness.runTurn({
-        contextAttachments: currentIsResume ? undefined : contextAttachments,
+        contextAttachments: currentIsResume ? undefined : sanitizedAttachments,
+        initialActiveSkills: conv.activeSkillIds ?? [],
         input: currentInput,
         isResume: currentIsResume,
         messages: historyBefore,
         mode: settings.value.mode,
         model: settings.value.activeModel || provider.model,
+        onActiveSkillsChange: (nextSkills) => {
+          conv.activeSkillIds = nextSkills;
+        },
+        pinnedSkillIds: currentIsResume ? undefined : pinnedSkillIds,
         provider: runtimeProvider,
         thinkingEnabled: Boolean(settings.value.thinkingEnabled),
       });
@@ -905,12 +989,17 @@ export function createAiRuntime(
     createConversation,
     deleteConversation,
     deleteProvider,
+    disabledSkillIds,
     disabledTools,
     disconnectMcpServer,
     discoverModelsForProvider,
     dismissPausedRun,
+    exportSkillMarkdown,
+    getSkills,
     harnessStatus,
+    importSkillMarkdown,
     isOpen,
+    isSkillEnabled,
     knowledgeBase,
     lastError,
     mcpStates,
@@ -932,6 +1021,7 @@ export function createAiRuntime(
     rejectNodeCopilot,
     rejectPatchProposal,
     removeMcpServer,
+    removeUserSkill,
     resolveApproval,
     resolveDecision,
     restoreCheckpoint,
@@ -941,9 +1031,12 @@ export function createAiRuntime(
     sendMessage,
     setConfirmPolicy,
     setMode,
+    setSkillEnabled,
     setThinkingEnabled,
     settings,
     setToolEnabled,
+    skillRegistry,
+    skills,
     stopRun,
     switchConversation,
     toggleDrawer: () => {
@@ -953,6 +1046,7 @@ export function createAiRuntime(
     traces,
     updateSettings,
     upsertProvider,
+    upsertUserSkill,
     vault,
   };
 

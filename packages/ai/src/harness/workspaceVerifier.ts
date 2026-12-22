@@ -69,27 +69,54 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+function extractFirstParamName(rawCode: string): string | undefined {
+  const code = rawCode.trim();
+  const prefix = String.raw`(?:(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*|[A-Za-z_$][\w$]*\s*:\s*)?(?:async\s+)?`;
+  const fnMatch = code.match(
+    new RegExp(
+      String.raw`^${prefix}function\s*(?:[A-Za-z_$][\w$]*\s*)?\(\s*([A-Za-z_$][\w$]*)`,
+    ),
+  );
+  if (fnMatch?.[1]) return fnMatch[1];
+  const arrowMatch = code.match(
+    new RegExp(
+      String.raw`^${prefix}(?:\(\s*([A-Za-z_$][\w$]*)(?:\s*[,=][^)]*)?\)|([A-Za-z_$][\w$]*))\s*=>`,
+    ),
+  );
+  return arrowMatch?.[1] ?? arrowMatch?.[2];
+}
+
+export interface VerificationIssue {
+  message: string;
+  recommendedSkill?: string;
+}
+
+function formatVerificationIssue(issue: VerificationIssue): string {
+  if (!issue.recommendedSkill) return issue.message;
+  return `${issue.message}（建议先调用 load_skill('${issue.recommendedSkill}') 查阅规范）`;
+}
+
 /**
  * 写后自检钩子（Workspace Verifier）：
- * 自动检查 Schema 结构合法性、重复 ID、约束白名单、废弃 script 字段、
- * 事件绑定协议（node.on vs node.events）、方法体幻觉 API（this.$form 等）、
- * 悬挂联动规则及业务可运行语义契约（嵌套 {{ }}、未声明 vars、占位文本、
- * descriptions span、modal 可达性、table 分页闭环、number 钳制冲突）。
+ * 返回带可选 `recommendedSkill` 的结构化告警列表，用于从 Harness 侧闭环解决漏触发问题。
  */
-export function verifyWorkspaceSchema(
+export function verifyWorkspaceSchemaIssues(
   schema: PageSchema,
   getComponentConfig: (type: string) => ComponentConfigModel | undefined,
-): string[] {
-  const warnings: string[] = [];
+): VerificationIssue[] {
+  const issues: VerificationIssue[] = [];
+  const pushIssue = (message: string, recommendedSkill?: string) => {
+    issues.push(recommendedSkill ? { message, recommendedSkill } : { message });
+  };
 
   if ('script' in (schema as unknown as Record<string, unknown>)) {
-    warnings.push('检测到已废弃的 script 字段，请迁入 methods');
+    pushIssue('检测到已废弃的 script 字段，请迁入 methods');
   }
 
   try {
     normalizeImportedPageSchema(schema);
   } catch (error) {
-    warnings.push(
+    pushIssue(
       `Schema 规范化校验失败: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
@@ -107,8 +134,9 @@ export function verifyWorkspaceSchema(
       hits.add(`this.$${match[1]}`);
     }
     if (hits.size > 0) {
-      warnings.push(
+      pushIssue(
         `方法 ${name} 调用了运行时不存在的上下文 API（${[...hits].join(', ')}），请改用 this.find(id) 操作表单/组件实例`,
+        'page-methods-vars',
       );
     }
     const wrongStateVars = new Set<string>();
@@ -118,8 +146,9 @@ export function verifyWorkspaceSchema(
       }
     }
     if (wrongStateVars.size > 0) {
-      warnings.push(
+      pushIssue(
         `方法 ${name} 通过 this.state 访问了页面变量（${[...wrongStateVars].join(', ')}）；this.state 指向全局非响应式对象，请改用 this.setVar/this.getVar 或 this.vars.xxx`,
+        'page-methods-vars',
       );
     }
   }
@@ -129,6 +158,7 @@ export function verifyWorkspaceSchema(
   const fields = new Set<string>();
   const modalNodes: ComponentSchema[] = [];
   const paginationChangeMethods = new Set<string>();
+  let hasAigenReadyHook = false;
   const queryForms: Array<{
     fields: string[];
     id: string;
@@ -145,28 +175,29 @@ export function verifyWorkspaceSchema(
     const nodeLabel = `${node.type}#${node.id ?? '?'}`;
 
     if ('events' in (node as unknown as Record<string, unknown>)) {
-      warnings.push(
+      pushIssue(
         `节点 ${nodeLabel} 使用了无效的 events 字段，运行时只监听 node.on，请改为 on: { [eventName]: [{ type: "custom", methodName: "..." }] }`,
       );
     }
 
     if (node.on && typeof node.on === 'object') {
+      if (Array.isArray(node.on.aigenReady) && node.on.aigenReady.length > 0) {
+        hasAigenReadyHook = true;
+      }
       for (const [eventName, actions] of Object.entries(node.on)) {
         if (!Array.isArray(actions)) {
-          warnings.push(
+          pushIssue(
             `节点 ${nodeLabel} 的 on.${eventName} 必须是动作数组 ActionsModel[]`,
           );
           continue;
         }
         for (const action of actions) {
           if (!action || typeof action !== 'object') {
-            warnings.push(
-              `节点 ${nodeLabel} 的 on.${eventName} 存在非对象动作项`,
-            );
+            pushIssue(`节点 ${nodeLabel} 的 on.${eventName} 存在非对象动作项`);
             continue;
           }
           if (!VALID_ACTION_TYPES.has(String(action.type ?? ''))) {
-            warnings.push(
+            pushIssue(
               `节点 ${nodeLabel} 的 on.${eventName} 使用了无效动作 type "${String(action.type ?? '')}"（合法值: component/custom/public/api/event/navigate）`,
             );
             continue;
@@ -177,11 +208,11 @@ export function verifyWorkspaceSchema(
           }
           if (action.type === 'custom') {
             if (!action.methodName) {
-              warnings.push(
+              pushIssue(
                 `节点 ${nodeLabel} 的 on.${eventName} 缺少 custom 动作的 methodName`,
               );
             } else if (!methodNames.has(action.methodName)) {
-              warnings.push(
+              pushIssue(
                 `节点 ${nodeLabel} 的 on.${eventName} 引用了不存在的方法: ${action.methodName}`,
               );
             }
@@ -209,8 +240,9 @@ export function verifyWorkspaceSchema(
                 BARE_TABLE_ROW_ARG_RE.test(argVal.trim())
               ) {
                 const token = argVal.trim();
-                warnings.push(
+                pushIssue(
                   `表格插槽节点 ${nodeLabel} 的 on.${eventName} 参数 args[${argIdx}] 为裸字符串 "${token}"（不会按行数据求值），请改为 { "type": "JSExpression", "value": "${token}" }`,
+                  'table-pagination',
                 );
               }
             }
@@ -226,25 +258,27 @@ export function verifyWorkspaceSchema(
     insideTableSlot = false,
   ) => {
     if (!node || !node.type) {
-      warnings.push('存在缺少 type 的组件节点');
+      pushIssue('存在缺少 type 的组件节点');
       return;
     }
     if (node.type === 'form-item' || node.type === 'formItem') {
-      warnings.push(
+      pushIssue(
         `检测到内部封装组件 ${node.type}#${node.id ?? '?'}：它不会渲染 children，请改为将输入控件直接放入 form.children`,
+        'form-validation',
       );
     }
     if (
       node.type === 'date' &&
       (node.props?.type === 'datetime' || node.props?.type === 'datetimerange')
     ) {
-      warnings.push(
+      pushIssue(
         `节点 ${node.type}#${node.id ?? '?'} 使用了 props.type="${String(node.props.type)}"，请优先改为 props.type="date"（或 "daterange"）并配合 props.showTime=true`,
+        'form-validation',
       );
     }
     if (node.id) {
       if (seenIds.has(node.id)) {
-        warnings.push(`存在重复节点 ID: ${node.id}`);
+        pushIssue(`存在重复节点 ID: ${node.id}`);
       }
       seenIds.add(node.id);
       const rawName =
@@ -267,8 +301,9 @@ export function verifyWorkspaceSchema(
     const checkExpressionsRecursively = (fieldPath: string, value: unknown) => {
       if (typeof value === 'string') {
         if (MUSTACHE_RE.test(value)) {
-          warnings.push(
+          pushIssue(
             `节点 ${node.type}#${node.id ?? '?'} 的 ${fieldPath} 使用了无效的 Vue 插值语法 "{{ ... }}"，设计器不会求值，请改为 { type: "JSExpression", value: "..." }（页面变量用 vars.xxx）`,
+            'reactive-linkage',
           );
         }
         return;
@@ -278,8 +313,9 @@ export function verifyWorkspaceSchema(
           for (const m of value.value.matchAll(JS_EXPR_VARS_REF_RE)) {
             const varName = m[1];
             if (!declaredVarNames.has(varName)) {
-              warnings.push(
+              pushIssue(
                 `节点 ${node.type}#${node.id ?? '?'} 的 ${fieldPath} 引用了未声明的页面变量 vars.${varName}`,
+                'reactive-linkage',
               );
             }
           }
@@ -312,8 +348,9 @@ export function verifyWorkspaceSchema(
         (textVal === '标题文本' || textVal === undefined || textVal === '') &&
         (!node.label || node.label === '标题')
       ) {
-        warnings.push(
+        pushIssue(
           `节点 heading#${node.id ?? '?'} 仍保留默认占位文案 "标题文本"，请将业务标题写入 props.text`,
+          'modal-detail-ui',
         );
       }
     }
@@ -325,8 +362,9 @@ export function verifyWorkspaceSchema(
           textVal === '') &&
         (!node.label || node.label === '段落')
       ) {
-        warnings.push(
+        pushIssue(
           `节点 p#${node.id ?? '?'} 仍保留默认占位文案 "这是一段文本内容"，请将实际内容写入 props.text`,
+          'modal-detail-ui',
         );
       }
     }
@@ -336,8 +374,9 @@ export function verifyWorkspaceSchema(
       typeof node.label === 'string' &&
       DEFAULT_PLACEHOLDER_TAG_LABELS.has(node.label.trim())
     ) {
-      warnings.push(
+      pushIssue(
         `表格插槽内 tag#${node.id ?? '?'} 的 label 仍为静态占位 "${node.label}"，请改为 JSExpression 绑定 row 字段值`,
+        'modal-detail-ui',
       );
     }
 
@@ -355,10 +394,11 @@ export function verifyWorkspaceSchema(
       if (!hasMsg && !hasDesc) {
         const hasChildren =
           Array.isArray(node.children) && node.children.length > 0;
-        warnings.push(
+        pushIssue(
           hasChildren
             ? `提示条 alert#${node.id ?? '?'} 的 props.message 为空且把内容放在了 children 中，请将提示文案写入 props.message`
             : `提示条 alert#${node.id ?? '?'} 缺少 props.message 与 props.description 文案`,
+          'modal-detail-ui',
         );
       }
     }
@@ -379,16 +419,18 @@ export function verifyWorkspaceSchema(
             ? Number((rawItem as Record<string, unknown>).span)
             : 1;
         if (itemSpan > colCount) {
-          warnings.push(
+          pushIssue(
             `描述列表 descriptions#${node.id ?? '?'} 的 items[${idx}].span (${itemSpan}) 超过 column (${colCount})`,
+            'modal-detail-ui',
           );
           lineSpan = 0;
           continue;
         }
         lineSpan += itemSpan;
         if (lineSpan > colCount) {
-          warnings.push(
+          pushIssue(
             `描述列表 descriptions#${node.id ?? '?'} 第 items[${idx}] 项导致行 span 之和 (${lineSpan}) 超过 column (${colCount})`,
+            'modal-detail-ui',
           );
           lineSpan = itemSpan;
         } else if (lineSpan === colCount) {
@@ -396,24 +438,99 @@ export function verifyWorkspaceSchema(
         }
       }
       if (lineSpan !== 0) {
-        warnings.push(
+        pushIssue(
           `描述列表 descriptions#${node.id ?? '?'} 末行 span 之和 (${lineSpan}) 未对齐 column (${colCount})`,
+          'modal-detail-ui',
         );
       }
     }
 
-    // 语义契约 3：table 分页闭环（设置受控 total 但缺少 on.change 事件）
-    if (node.type === 'table' && node.props?.pagination !== false) {
-      const pagCfg = node.props?.paginationConfig;
-      const hasTotal =
-        pagCfg && typeof pagCfg === 'object' && pagCfg.total !== undefined;
-      const hasChangeEvent =
-        Array.isArray(node.on?.change) && node.on.change.length > 0;
-      if (hasTotal && !hasChangeEvent) {
-        warnings.push(
-          `表格 table#${node.id ?? '?'} 配置了 paginationConfig.total，但缺少 on.change 事件处理（会导致翻页高亮变化但数据未切片）`,
+    // 语义契约 3：table 分页闭环与受控行选择闭环
+    if (node.type === 'table') {
+      if (node.props?.pagination !== false) {
+        const pagCfg = node.props?.paginationConfig;
+        const hasTotal =
+          pagCfg && typeof pagCfg === 'object' && pagCfg.total !== undefined;
+        const hasChangeEvent =
+          Array.isArray(node.on?.change) && node.on.change.length > 0;
+        if (hasTotal && !hasChangeEvent) {
+          pushIssue(
+            `表格 table#${node.id ?? '?'} 配置了 paginationConfig.total，但缺少 on.change 事件处理（会导致翻页高亮变化但数据未切片）`,
+            'table-pagination',
+          );
+        }
+      }
+      const rowSelCfg =
+        node.props?.rowSelectionConfig &&
+        typeof node.props.rowSelectionConfig === 'object'
+          ? (node.props.rowSelectionConfig as Record<string, unknown>)
+          : undefined;
+      const usesRowSelection =
+        node.props?.rowSelectionEnabled === true ||
+        isJSExpressionObj(rowSelCfg?.selectedRowKeys);
+      const hasSelectionChange =
+        Array.isArray(node.on?.selectionChange) &&
+        node.on.selectionChange.length > 0;
+      if (usesRowSelection && !hasSelectionChange) {
+        pushIssue(
+          `表格 table#${node.id ?? '?'} 启用了行选择（rowSelectionEnabled / selectedRowKeys），但缺少 on.selectionChange 回写 vars.selectedRowKeys（受控模式勾选框会立即弹回）`,
+          'table-pagination',
         );
       }
+    }
+
+    // 语义契约 3.2：table / tree-table 自定义列插槽必须在 node.slots[slotName] 非空（严禁误放 node.children）
+    if (
+      (node.type === 'table' || node.type === 'tree-table') &&
+      Array.isArray(node.props?.columns)
+    ) {
+      const childIds = new Set<string>();
+      const collectChildIds = (list: unknown) => {
+        if (!Array.isArray(list)) return;
+        for (const ch of list) {
+          if (!ch || typeof ch !== 'object') continue;
+          const child = ch as ComponentSchema;
+          if (typeof child.id === 'string' && child.id) {
+            childIds.add(child.id);
+          }
+          collectChildIds(child.children);
+        }
+      };
+      collectChildIds(node.children);
+      const slotsObj =
+        node.slots && typeof node.slots === 'object' ? node.slots : undefined;
+      for (const rawCol of node.props.columns as unknown[]) {
+        if (!rawCol || typeof rawCol !== 'object') continue;
+        const col = rawCol as Record<string, unknown>;
+        if (col.customSlot !== true || typeof col.slotName !== 'string') {
+          continue;
+        }
+        const slotName = col.slotName.trim();
+        if (!slotName) continue;
+        const slotNodes = slotsObj?.[slotName];
+        if (!Array.isArray(slotNodes) || slotNodes.length === 0) {
+          const misplacedInChildren = childIds.has(slotName);
+          pushIssue(
+            misplacedInChildren
+              ? `表格 ${node.type}#${node.id ?? '?'} 的自定义列插槽 "${slotName}" 在 node.slots["${slotName}"] 中为空或缺失，检测到同 id 节点被误放到了 node.children 中（table 不会将 children 渲染进单元格，请移至 slots["${slotName}"]）`
+              : `表格 ${node.type}#${node.id ?? '?'} 的自定义列插槽 "${slotName}"（customSlot: true）在 node.slots["${slotName}"] 中为空或缺失（会导致该列渲染为空白）`,
+            'table-pagination',
+          );
+        }
+      }
+    }
+
+    // 语义契约 3.5：校验规则误放在 props.rules 而非顶层 node.rules
+    if (
+      node.props &&
+      'rules' in node.props &&
+      Array.isArray(node.props.rules) &&
+      node.props.rules.length > 0
+    ) {
+      pushIssue(
+        `节点 ${node.type}#${node.id ?? '?'} 将校验规则放在了 props.rules 中（运行时仅读取顶层 node.rules），请将 rules 移至节点顶层`,
+        'form-validation',
+      );
     }
 
     // 语义契约 4：number 硬性 min/max 钳制与校验规则冲突
@@ -429,8 +546,9 @@ export function verifyWorkspaceSchema(
             r.validator),
       );
       if (hasHardBound && hasRangeRule) {
-        warnings.push(
+        pushIssue(
           `数字框 number#${node.id ?? '?'} 同时配置了 props.min/max 与范围校验 rules，失焦会自动钳制导致校验提示不可达；如需展示越界错误提示请移除 props.min/max`,
+          'form-validation',
         );
       }
     }
@@ -501,13 +619,13 @@ export function verifyWorkspaceSchema(
       const childCfg = getComponentConfig(node.type);
       const childWL = parentCfg?.editConstraints?.childWhitelist;
       if (childWL?.length && !childWL.includes(node.type)) {
-        warnings.push(
+        pushIssue(
           `组件 ${node.type}#${node.id ?? '?'} 不在父容器 ${parent.type} 的 childWhitelist 内`,
         );
       }
       const parentWL = childCfg?.editConstraints?.parentWhitelist;
       if (parentWL?.length && !parentWL.includes(parent.type)) {
-        warnings.push(
+        pushIssue(
           `组件 ${node.type}#${node.id ?? '?'} 不允许放置在父容器 ${parent.type} 内`,
         );
       }
@@ -536,8 +654,9 @@ export function verifyWorkspaceSchema(
       !fields.has(rule.targetField) &&
       !seenIds.has(rule.targetField)
     ) {
-      warnings.push(
+      pushIssue(
         `联动规则 ${rule.id} 指向了不存在的目标字段/ID: ${rule.targetField}`,
+        'reactive-linkage',
       );
     }
     const rawRule = rule as unknown as Record<string, unknown>;
@@ -549,8 +668,9 @@ export function verifyWorkspaceSchema(
         Array.isArray(cond) ||
         !Array.isArray(cond.items)
       ) {
-        warnings.push(
+        pushIssue(
           `联动规则 ${rule.id} 的 condition 格式非法，必须为 { logic: "AND"|"OR", items: [{ field, operator, value? }] }`,
+          'reactive-linkage',
         );
       }
     }
@@ -558,15 +678,17 @@ export function verifyWorkspaceSchema(
       const val = rawRule[key];
       if (val === undefined) continue;
       if (Array.isArray(val) || typeof val !== 'object' || val === null) {
-        warnings.push(
+        pushIssue(
           `联动规则 ${rule.id} 的 ${key} 必须是普通对象（如 { hidden: false, required: true }），不能是数组`,
+          'reactive-linkage',
         );
         continue;
       }
       for (const effKey of Object.keys(val as Record<string, unknown>)) {
         if (!VALID_REACTIVE_EFFECT_KEYS.has(effKey)) {
-          warnings.push(
+          pushIssue(
             `联动规则 ${rule.id} 的 ${key} 包含非法键 "${effKey}"（请使用 hidden/disabled/readonly/required/computedValue/options）`,
+            'reactive-linkage',
           );
         }
       }
@@ -583,12 +705,14 @@ export function verifyWorkspaceSchema(
       if (seenIds.has(target)) continue;
       const mappedIds = nameToIds.get(target);
       if (mappedIds?.length) {
-        warnings.push(
+        pushIssue(
           `方法 ${name} 的 this.${fnName}("${target}") 传入的是 props.name 而非节点 id，请改为 this.find("${mappedIds[0]}") 或 this.find("${target}", "props.name")`,
+          'page-methods-vars',
         );
       } else {
-        warnings.push(
+        pushIssue(
           `方法 ${name} 的 this.${fnName}("${target}") 未匹配到任何节点 id`,
+          'page-methods-vars',
         );
       }
     }
@@ -597,18 +721,21 @@ export function verifyWorkspaceSchema(
       const target = match[3];
       if (nameToIds.has(target)) continue;
       if (seenIds.has(target)) {
-        warnings.push(
+        pushIssue(
           `方法 ${name} 的 this.${fnName}("${target}", "props.name") 未匹配到 props.name（它是节点 id），请改为 this.find("${target}")`,
+          'page-methods-vars',
         );
       } else {
-        warnings.push(
+        pushIssue(
           `方法 ${name} 的 this.${fnName}("${target}", "props.name") 未匹配到任何表单 props.name`,
+          'page-methods-vars',
         );
       }
     }
     for (const match of def.value.matchAll(THIS_FIND_INSTANCE_METHOD_RE)) {
-      warnings.push(
+      pushIssue(
         `方法 ${name} 在 this.findInstance(...) 上直接调用了 .${match[1]}()；findInstance 返回的是原始 Vue 实例而非 exposed 代理，请改用 this.find(id)`,
+        'page-methods-vars',
       );
     }
   }
@@ -624,8 +751,9 @@ export function verifyWorkspaceSchema(
     const hasComponentAction = allActionRefs.has(modalId);
     const hasMethodRef = allMethodCode.includes(modalId);
     if (!hasDynamicVisibility && !hasComponentAction && !hasMethodRef) {
-      warnings.push(
+      pushIssue(
         `弹窗 modal#${modalId} 未绑定动态 open/modelValue 且未被任何动作或方法调用（.open()/.toggle()），点击按钮将无法打开`,
+        'modal-detail-ui',
       );
     }
 
@@ -642,8 +770,9 @@ export function verifyWorkspaceSchema(
       !isDynamicTitle &&
       (!rawModalTitle || DEFAULT_PLACEHOLDER_MODAL_TITLES.has(rawModalTitle))
     ) {
-      warnings.push(
+      pushIssue(
         `弹窗 modal#${modalId} 的标题仍为默认占位 "${rawModalTitle || '空'}"，请改为业务标题或动态 JSExpression（如 vars.formMode === 'edit' ? '编辑' : '新增'）`,
+        'modal-detail-ui',
       );
     }
 
@@ -663,8 +792,9 @@ export function verifyWorkspaceSchema(
           childTitle &&
           childTitle.replaceAll(/\s+/g, '') === normalizedModalTitle
         ) {
-          warnings.push(
+          pushIssue(
             `弹窗 modal#${modalId} 的标题 "${rawModalTitle}" 与内部 ${child.type}#${child.id ?? '?'} 标题重复，建议仅保留一处标题`,
+            'modal-detail-ui',
           );
           break;
         }
@@ -672,16 +802,13 @@ export function verifyWorkspaceSchema(
     }
   }
 
-  // 语义契约 5：独立 pagination 组件 on.change 回调参数签名错配检测
+  // 语义契约 5：独立 pagination 组件 on.change 回调参数签名错配检测（兼容 function 与箭头函数）
   for (const methodName of paginationChangeMethods) {
     const def = methodsMap[methodName];
     if (!def || def.type !== 'JSFunction' || typeof def.value !== 'string') {
       continue;
     }
-    const sigMatch = def.value.match(
-      /function\s*(?:[A-Z_$][\w$]*\s*)?\(\s*([A-Z_$][\w$]*)/i,
-    );
-    const firstParam = sigMatch?.[1];
+    const firstParam = extractFirstParamName(def.value);
     if (!firstParam) continue;
     const escapedParam = firstParam.replaceAll(
       /[.*+?^${}()|[\]\\]/g,
@@ -694,8 +821,9 @@ export function verifyWorkspaceSchema(
       `typeof\\s+${escapedParam}\\s*===\\s*['"]number['"]`,
     ).test(def.value);
     if (readsPaginationObj && !checksNumberType) {
-      warnings.push(
+      pushIssue(
         `独立分页 pagination 的 on.change 方法 ${methodName}(${firstParam}) 按对象读取了 .current/.pageSize，但独立分页实际传入 (page, pageSize) 两个数字，请改为 function ${methodName}(page, pageSize) 或先判断 typeof ${firstParam} === 'number'`,
+        'table-pagination',
       );
     }
   }
@@ -717,8 +845,9 @@ export function verifyWorkspaceSchema(
           new RegExp(`\\bthis\\.vars\\.${f}(?:Filter)?\\b`).test(def.value),
         );
         if (readsMatchingVar && !readsFormData) {
-          warnings.push(
+          pushIssue(
             `查询方法 ${mName} 直接读取 this.vars.*，但查询表单 form#${qf.id} 字段（${unboundFields.join(', ')}）未绑定到 vars 且方法未调用 getData()，会导致查询不生效`,
+            'table-pagination',
           );
         }
       }
@@ -730,8 +859,9 @@ export function verifyWorkspaceSchema(
           /\.resetData\s*\(/.test(def.value) ||
           /\.setData\s*\(/.test(def.value);
         if (!resetsForm && !refsQueryForm) {
-          warnings.push(
+          pushIssue(
             `重置方法 ${mName} 未调用查询表单 form#${qf.id} 的 resetData()/setData()，会导致重置后输入框仍保留旧值`,
+            'table-pagination',
           );
         } else if (
           !resetsForm &&
@@ -739,8 +869,9 @@ export function verifyWorkspaceSchema(
             new RegExp(`\\bthis\\.vars\\.${f}(?:Filter)?\\s*=`).test(def.value),
           )
         ) {
-          warnings.push(
+          pushIssue(
             `重置方法 ${mName} 仅清空了 this.vars.*，未调用查询表单 form#${qf.id} 的 resetData()/setData()，会导致重置后输入框仍保留旧值`,
+            'table-pagination',
           );
         }
       }
@@ -768,8 +899,9 @@ export function verifyWorkspaceSchema(
       continue;
     const obj = rawDef as Record<string, unknown>;
     if ('spell' in obj) {
-      warnings.push(
+      pushIssue(
         `变量 vars.${varName} 包含非标准 spell 字段（运行时不会执行 spell），请改用普通初值 + refreshTable() 方法，或使用 accessor.getter`,
+        'page-methods-vars',
       );
     }
     const exprObj = isJSExpressionObj(obj)
@@ -793,8 +925,9 @@ export function verifyWorkspaceSchema(
         }
       }
       if (bareHits.size > 0) {
-        warnings.push(
+        pushIssue(
           `变量 vars.${varName} 的 JSExpression "${exprObj.value.slice(0, 60)}" 直接使用了裸标识符（${[...bareHits].join(', ')}），表达式作用域需加 vars. 前缀或改用普通初值 + refreshTable()`,
+          'page-methods-vars',
         );
       }
       const deps: string[] = [];
@@ -812,8 +945,9 @@ export function verifyWorkspaceSchema(
   const detectCycle = (node: string, stack: string[]): boolean => {
     const st = visitState.get(node);
     if (st === 1) {
-      warnings.push(
+      pushIssue(
         `页面变量存在 JSExpression 循环依赖：${stack.slice(stack.indexOf(node)).join(' -> ')} -> ${node}`,
+        'page-methods-vars',
       );
       return true;
     }
@@ -851,12 +985,48 @@ export function verifyWorkspaceSchema(
           def.value,
         );
       if (!mutatesListVar && !callsRefresh) {
-        warnings.push(
+        pushIssue(
           `方法 ${mName} 仅修改筛选/分页变量，未直接更新 vars.tableData/filteredData 且未调用 refreshTable()/applyFilter()，会导致视图不刷新`,
+          'table-pagination',
         );
       }
     }
   }
 
-  return warnings.slice(0, 12);
+  // 语义契约 10.5：initPage + 非空 allData + 空 tableData 但缺失 root.on.aigenReady 首屏挂载钩子
+  const hasInitPageMethod = Boolean(
+    methodsMap.initPage &&
+      methodsMap.initPage.type === 'JSFunction' &&
+      typeof methodsMap.initPage.value === 'string',
+  );
+  if (
+    hasInitPageMethod &&
+    Array.isArray(rawVarsMap.allData) &&
+    rawVarsMap.allData.length > 0 &&
+    Array.isArray(rawVarsMap.tableData) &&
+    rawVarsMap.tableData.length === 0 &&
+    !hasAigenReadyHook
+  ) {
+    pushIssue(
+      '检测到 initPage 方法与非空 vars.allData、空初值 vars.tableData，但未绑定 root.on.aigenReady（首屏预览不会自动执行 initPage），请在根节点配置 on.aigenReady: [{ type: "custom", methodName: "initPage" }]',
+      'table-pagination',
+    );
+  }
+
+  return issues.slice(0, 12);
+}
+
+/**
+ * 写后自检钩子（Workspace Verifier）：
+ * 自动检查 Schema 结构合法性、重复 ID、约束白名单、废弃 script 字段、
+ * 事件绑定协议（node.on vs node.events）、方法体幻觉 API（this.$form 等）、
+ * 悬挂联动规则及业务可运行语义契约，并在命中领域契约时附带 recommendedSkill 提示。
+ */
+export function verifyWorkspaceSchema(
+  schema: PageSchema,
+  getComponentConfig: (type: string) => ComponentConfigModel | undefined,
+): string[] {
+  return verifyWorkspaceSchemaIssues(schema, getComponentConfig).map(
+    formatVerificationIssue,
+  );
 }

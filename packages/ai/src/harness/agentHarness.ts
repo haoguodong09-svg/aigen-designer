@@ -12,6 +12,7 @@ import type {
   HarnessPlanStep,
   HarnessRunTrace,
   PageSchema,
+  SkillActivation,
   UserDecisionRecord,
   UserDecisionRequest,
   UserDecisionResponse,
@@ -20,6 +21,7 @@ import type {
 import type { ComponentKnowledgeBase } from '../context/componentKnowledge';
 import type { ProviderAdapterRegistry } from '../providers/registry';
 import type { ProviderAdapter } from '../providers/types';
+import type { SkillRegistry } from '../skills/skillRegistry';
 import type {
   AiToolExecutionContext,
   ToolRegistry,
@@ -71,12 +73,15 @@ export interface AgentHarnessOptions {
   getPageSchema: () => PageSchema;
   getSelectedNode: () => import('@aigen-designer/types').ComponentSchema | null;
   hooks?: HarnessHooks;
+  initialActiveSkills?: SkillActivation[];
   knowledgeBase: ComponentKnowledgeBase;
   maxConsecutiveErrors?: number;
   maxRepairRounds?: number;
   /** 兼容旧参数：映射到 budget.maxTurns */
   maxToolRounds?: number;
+  onActiveSkillsChange?: (skills: SkillActivation[]) => void;
   permissions: PermissionEngine;
+  pinnedSkillIds?: string[];
   providerRegistry: ProviderAdapterRegistry;
   requestApproval: (
     request: ApprovalRequest,
@@ -86,6 +91,7 @@ export interface AgentHarnessOptions {
     request: UserDecisionRequest,
     signal: AbortSignal,
   ) => Promise<UserDecisionResponse>;
+  skillRegistry?: SkillRegistry;
   toolRegistry: ToolRegistry;
   toolTimeoutMs?: number;
   traceCollector: TraceCollector;
@@ -217,11 +223,14 @@ export class AgentHarness {
    */
   async runTurn(params: {
     contextAttachments?: AiContextAttachment[];
+    initialActiveSkills?: SkillActivation[];
     input: string;
     isResume?: boolean;
     messages: CanonicalMessage[];
     mode: AiMode;
     model: string;
+    onActiveSkillsChange?: (skills: SkillActivation[]) => void;
+    pinnedSkillIds?: string[];
     provider: AiProviderConfig;
     thinkingEnabled?: boolean;
   }): Promise<{
@@ -284,6 +293,78 @@ export class AgentHarness {
       params.contextAttachments && params.contextAttachments.length > 0
         ? params.contextAttachments.map(({ content: _c, ...meta }) => meta)
         : undefined;
+    const nonSkillAttachments = params.contextAttachments?.filter(
+      (a) => a.kind !== 'skill',
+    );
+    const activeSkills = new Map<string, SkillActivation>();
+    const seedActiveSkills =
+      params.initialActiveSkills ?? this.options.initialActiveSkills ?? [];
+    for (const act of seedActiveSkills) {
+      if (!act?.skillId) continue;
+      activeSkills.set(act.skillId, { ...act });
+    }
+    const notifyActiveSkillsChange = () => {
+      trace.loadedSkills = Array.from(activeSkills.keys());
+      this.options.traceCollector.recordTrace(trace);
+      const list = Array.from(activeSkills.values()).map((a) => ({ ...a }));
+      params.onActiveSkillsChange?.(list);
+      this.options.onActiveSkillsChange?.(list);
+    };
+    const rawPinnedIds = [
+      ...(this.options.pinnedSkillIds ?? []),
+      ...(params.pinnedSkillIds ?? []),
+      ...(params.contextAttachments ?? [])
+        .filter((a) => a.kind === 'skill')
+        .map((a) => a.id),
+    ];
+    let pinnedChanged = false;
+    for (const rawId of rawPinnedIds) {
+      const skillId = rawId?.trim();
+      if (!skillId) continue;
+      if (
+        this.options.skillRegistry &&
+        !this.options.skillRegistry.isEnabled(skillId)
+      ) {
+        continue;
+      }
+      const existing = activeSkills.get(skillId);
+      if (existing?.mode !== 'pinned') {
+        activeSkills.set(skillId, {
+          loadedAt: Date.now(),
+          mode: 'pinned',
+          skillId,
+        });
+        pinnedChanged = true;
+      }
+      this.emit({ mode: 'pinned', skillId, type: 'skill_loaded' });
+    }
+    if (activeSkills.size > 0) {
+      trace.loadedSkills = Array.from(activeSkills.keys());
+    }
+    if (pinnedChanged) {
+      notifyActiveSkillsChange();
+    }
+    const handleSkillLoaded = (skillId: string) => {
+      const trimmed = skillId?.trim();
+      if (!trimmed) return;
+      const existing = activeSkills.get(trimmed);
+      // 绝不把已固定的 pinned 技能降级为 loaded
+      const nextMode: SkillActivation['mode'] =
+        existing?.mode === 'pinned' ? 'pinned' : 'loaded';
+      activeSkills.set(trimmed, {
+        loadedAt: Date.now(),
+        mode: nextMode,
+        skillId: trimmed,
+      });
+      this.emit({ mode: nextMode, skillId: trimmed, type: 'skill_loaded' });
+      notifyActiveSkillsChange();
+    };
+    const getSkillCatalog = () =>
+      this.options.skillRegistry?.formatCatalogForPrompt() || undefined;
+    const getActiveSkillsPrompt = () =>
+      this.options.skillRegistry?.buildActiveSkillsSection(
+        Array.from(activeSkills.values()),
+      ) || undefined;
     const userMessage: CanonicalMessage = {
       content: params.input,
       ...(contextRefs ? { contextRefs } : {}),
@@ -331,10 +412,14 @@ export class AgentHarness {
     try {
       if (params.mode === 'schema-patch') {
         proposedPatch = await this.executeSchemaPatchFlow({
+          activeSkillsPrompt: getActiveSkillsPrompt(),
           controller,
           conversation,
           maxTokens: modelLimits.maxOutputTokens,
-          params,
+          params: {
+            ...params,
+            contextAttachments: nonSkillAttachments,
+          },
           runId,
           trace,
         });
@@ -409,7 +494,14 @@ export class AgentHarness {
           hitRealPromptThreshold ||
           shouldCompactContext(conversation, tokenBudget)
         ) {
+          const registry = this.options.skillRegistry;
+          const activeSkillIds = registry
+            ? Array.from(activeSkills.keys()).filter((id) =>
+                registry.isEnabled(id),
+              )
+            : Array.from(activeSkills.keys());
           const compacted = compactConversationMessages(conversation, {
+            activeSkillIds,
             keepRecentToolGroups: hitRealPromptThreshold ? 4 : 6,
             keepRecentTurns: 3,
           });
@@ -427,12 +519,14 @@ export class AgentHarness {
         }
 
         const systemPrompt = buildSystemPrompt({
-          contextAttachments: params.contextAttachments,
+          activeSkillsPrompt: getActiveSkillsPrompt(),
+          contextAttachments: nonSkillAttachments,
           currentPlan: this.planSteps,
           dataDictionary: this.options.dataDictionary,
           knowledgeBase: this.options.knowledgeBase,
           mode: params.mode,
           overview: this.options.getOverview(),
+          skillCatalog: getSkillCatalog(),
           transientDirective,
           verificationFeedback,
         });
@@ -604,6 +698,7 @@ export class AgentHarness {
                 onCheckpointCreated: (id) => {
                   createdCheckpointId = id;
                 },
+                onSkillLoaded: handleSkillLoaded,
                 paramsInput: params.input,
                 runId,
                 tc,
@@ -631,6 +726,7 @@ export class AgentHarness {
             onCheckpointCreated: (id) => {
               createdCheckpointId = id;
             },
+            onSkillLoaded: handleSkillLoaded,
             paramsInput: params.input,
             runId,
             tc,
@@ -693,13 +789,18 @@ export class AgentHarness {
       if (pauseReason) {
         finalizePlan(pauseReason.stopReason);
         const summary = await this.executeWrapUpTurn({
+          activeSkillsPrompt: getActiveSkillsPrompt(),
           adapter,
           controller,
           conversation,
           maxTokens: modelLimits.maxOutputTokens,
-          params,
+          params: {
+            ...params,
+            contextAttachments: nonSkillAttachments,
+          },
           pauseMessage: pauseReason.message,
           runId,
+          skillCatalog: getSkillCatalog(),
           stopReason: pauseReason.stopReason,
           trace,
         });
@@ -786,6 +887,7 @@ export class AgentHarness {
   }
 
   private async executeSchemaPatchFlow(args: {
+    activeSkillsPrompt?: string;
     controller: AbortController;
     conversation: CanonicalMessage[];
     maxTokens: number;
@@ -804,6 +906,7 @@ export class AgentHarness {
       args.params.provider.protocol,
     );
     const systemPrompt = buildSystemPrompt({
+      activeSkillsPrompt: args.activeSkillsPrompt,
       contextAttachments: args.params.contextAttachments,
       dataDictionary: this.options.dataDictionary,
       knowledgeBase: this.options.knowledgeBase,
@@ -931,6 +1034,7 @@ export class AgentHarness {
     guard: LoopGuard;
     mode: AiMode;
     onCheckpointCreated: (id: string) => void;
+    onSkillLoaded?: (skillId: string) => void;
     paramsInput: string;
     runId: string;
     tc: CanonicalToolCall;
@@ -1116,6 +1220,7 @@ export class AgentHarness {
       getSelectedNode: this.options.getSelectedNode,
       knowledgeBase: this.options.knowledgeBase,
       mode,
+      onSkillLoaded: args.onSkillLoaded,
       onUpdatePlan: (steps) => {
         this.planSteps = steps;
         this.emit({ steps: [...steps], type: 'plan_updated' });
@@ -1147,6 +1252,7 @@ export class AgentHarness {
           }
         : undefined,
       signal: controller.signal,
+      skillRegistry: this.options.skillRegistry,
     };
 
     const decision = this.options.permissions.evaluate(
@@ -1430,6 +1536,7 @@ export class AgentHarness {
   }
 
   private async executeWrapUpTurn(args: {
+    activeSkillsPrompt?: string;
     adapter: ProviderAdapter;
     controller: AbortController;
     conversation: CanonicalMessage[];
@@ -1443,6 +1550,7 @@ export class AgentHarness {
     };
     pauseMessage: string;
     runId: string;
+    skillCatalog?: string;
     stopReason: Extract<
       AgentStopReason,
       'budget_exhausted' | 'loop_detected' | 'stalled'
@@ -1481,12 +1589,14 @@ export class AgentHarness {
 
     try {
       const systemPrompt = buildSystemPrompt({
+        activeSkillsPrompt: args.activeSkillsPrompt,
         contextAttachments: params.contextAttachments,
         currentPlan: this.planSteps,
         dataDictionary: this.options.dataDictionary,
         knowledgeBase: this.options.knowledgeBase,
         mode: params.mode,
         overview: this.options.getOverview(),
+        skillCatalog: args.skillCatalog,
         transientDirective: directive,
       });
       const requestMessages = sanitizeMessagesForRequest(

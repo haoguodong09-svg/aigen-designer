@@ -37,8 +37,12 @@ function groupAtomicUnits(messages: CanonicalMessage[]): CanonicalMessage[][] {
 function summarizeMessages(
   older: CanonicalMessage[],
   maxSummaryChars: number,
+  activeSkillIds?: string[],
 ): string {
   const lines: string[] = ['[历史上下文自动压缩摘要]'];
+  if (activeSkillIds && activeSkillIds.length > 0) {
+    lines.push(`已激活技能：${activeSkillIds.join(', ')}`);
+  }
   for (const msg of older) {
     if (msg.role === 'user') {
       lines.push(
@@ -69,6 +73,7 @@ function summarizeMessages(
 export function compactConversationMessages(
   messages: CanonicalMessage[],
   options: {
+    activeSkillIds?: string[];
     keepRecentToolGroups?: number;
     keepRecentTurns?: number;
     maxSummaryChars?: number;
@@ -77,6 +82,7 @@ export function compactConversationMessages(
   const keepRecentTurns = options.keepRecentTurns ?? 3;
   const keepRecentToolGroups = options.keepRecentToolGroups ?? 6;
   const maxSummaryChars = options.maxSummaryChars ?? 1600;
+  const activeSkillIds = options.activeSkillIds;
   const body = messages.filter((m) => m.role !== 'system');
 
   const userTurnIndices: number[] = [];
@@ -92,7 +98,7 @@ export function compactConversationMessages(
 
     if (older.length > 0) {
       const summaryMessage: CanonicalMessage = {
-        content: summarizeMessages(older, maxSummaryChars),
+        content: summarizeMessages(older, maxSummaryChars, activeSkillIds),
         createdAt: Date.now(),
         id: `compacted_${Date.now()}`,
         role: 'user',
@@ -135,7 +141,11 @@ export function compactConversationMessages(
     };
   }
 
-  const summaryText = summarizeMessages(middleMessages, maxSummaryChars);
+  const summaryText = summarizeMessages(
+    middleMessages,
+    maxSummaryChars,
+    activeSkillIds,
+  );
   const headMessages = headUnits.flat();
   const beforeTokens = estimateConversationTokens(messages);
 

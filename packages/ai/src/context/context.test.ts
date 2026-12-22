@@ -5,6 +5,9 @@ import type {
 
 import { describe, expect, it } from 'vitest';
 
+import { BUILTIN_SKILLS } from '../skills/builtin';
+import { SkillRegistry } from '../skills/skillRegistry';
+import { SkillStore } from '../skills/skillStore';
 import { compactConversationMessages } from './compactor';
 import { ComponentKnowledgeBase } from './componentKnowledge';
 import {
@@ -297,5 +300,146 @@ describe('compactor & promptBuilder & knowledgeBase', () => {
     );
     expect(sanitized[1].toolCalls).toHaveLength(1);
     expect(sanitized.filter((m) => m.role === 'tool')).toHaveLength(1);
+  });
+
+  it('prompt 体积回归：精简 Core + 5 条内置技能目录较旧 6,698 字基线降低 >= 65%', () => {
+    const kb = new ComponentKnowledgeBase(() => ({}));
+    const registry = new SkillRegistry({
+      builtinSkills: BUILTIN_SKILLS,
+      store: new SkillStore({ storage: null }),
+    });
+    const catalog = registry.formatCatalogForPrompt();
+    const promptWithSkills = buildSystemPrompt({
+      knowledgeBase: kb,
+      mode: 'agent',
+      overview: {
+        canvasMode: 'desktop',
+        cssLength: 0,
+        methodNames: [],
+        nodeCount: 1,
+        reactiveRuleCount: 0,
+        selectedNode: null,
+        varNames: [],
+      },
+      skillCatalog: catalog,
+    });
+    const startIdx = promptWithSkills.indexOf(
+      '## aigen-designer Schema 核心底线',
+    );
+    const endIdx = promptWithSkills.indexOf('## 当前画布状态快照');
+    const corePlusCatalog = promptWithSkills.slice(startIdx, endIdx).trim();
+
+    // 旧 schemaContract 基线为 6,698 字符，目标降低 >= 65%（即 <= 2,344 字符）
+    const OLD_SCHEMA_CONTRACT_CHARS = 6698;
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(endIdx).toBeGreaterThan(startIdx);
+    expect(corePlusCatalog.length).toBeLessThanOrEqual(
+      OLD_SCHEMA_CONTRACT_CHARS * 0.35,
+    );
+  });
+
+  it('buildSystemPrompt 按模式正确注入 skillCatalog 与 activeSkillsPrompt，并跳过 @skill 附件截断通道', () => {
+    const kb = new ComponentKnowledgeBase(() => ({}));
+    const overview = {
+      canvasMode: 'desktop' as const,
+      cssLength: 0,
+      methodNames: [],
+      nodeCount: 1,
+      reactiveRuleCount: 0,
+      selectedNode: null,
+      varNames: [],
+    };
+    const longSkillBody = `SKILL_BODY_${'X'.repeat(2600)}_END`;
+    const agentPrompt = buildSystemPrompt({
+      activeSkillsPrompt: `## 已激活技能规范\n${longSkillBody}`,
+      contextAttachments: [
+        {
+          content: 'SHOULD_NOT_APPEAR_IN_ATTACHMENTS',
+          id: 'table-pagination',
+          kind: 'skill',
+          label: '表格分页',
+        },
+      ],
+      knowledgeBase: kb,
+      mode: 'agent',
+      overview,
+      skillCatalog: '## 可用领域技能目录\n- `table-pagination`: 分页',
+    });
+    expect(agentPrompt).toContain('可用领域技能目录');
+    expect(agentPrompt).toContain('load_skill');
+    expect(agentPrompt).toContain(longSkillBody);
+    expect(agentPrompt).not.toContain('SHOULD_NOT_APPEAR_IN_ATTACHMENTS');
+    expect(agentPrompt).not.toContain('内容过长已截断');
+
+    const askPrompt = buildSystemPrompt({
+      activeSkillsPrompt: '## 已激活技能规范\nACTIVE_ASK',
+      knowledgeBase: kb,
+      mode: 'ask',
+      overview,
+      skillCatalog: '## 可用领域技能目录\nCATALOG_ASK',
+    });
+    expect(askPrompt).toContain('CATALOG_ASK');
+    expect(askPrompt).toContain('ACTIVE_ASK');
+    expect(askPrompt).toContain('load_skill');
+
+    const patchPrompt = buildSystemPrompt({
+      activeSkillsPrompt: '## 已激活技能规范\nACTIVE_PATCH',
+      knowledgeBase: kb,
+      mode: 'schema-patch',
+      overview,
+      skillCatalog: '## 可用领域技能目录\nCATALOG_SHOULD_SKIP',
+    });
+    expect(patchPrompt).not.toContain('CATALOG_SHOULD_SKIP');
+    expect(patchPrompt).not.toContain('load_skill');
+    expect(patchPrompt).toContain('ACTIVE_PATCH');
+  });
+
+  it('compactConversationMessages 在多轮和单轮工具链压缩摘要中均保留已激活技能提示', () => {
+    const multiTurn: CanonicalMessage[] = [
+      { content: 'u1', createdAt: 1, id: 'u1', role: 'user' },
+      { content: 'a1', createdAt: 2, id: 'a1', role: 'assistant' },
+      { content: 'u2', createdAt: 3, id: 'u2', role: 'user' },
+      { content: 'a2', createdAt: 4, id: 'a2', role: 'assistant' },
+    ];
+    const multiRes = compactConversationMessages(multiTurn, {
+      activeSkillIds: ['table-pagination', 'form-validation'],
+      keepRecentTurns: 1,
+    });
+    expect(multiRes.compacted).toBe(true);
+    expect(multiRes.messages[0].content).toContain(
+      '已激活技能：table-pagination, form-validation',
+    );
+
+    const toolChain: CanonicalMessage[] = [
+      { content: '长工具链', createdAt: 1, id: 'u1', role: 'user' },
+    ];
+    for (let i = 1; i <= 6; i++) {
+      toolChain.push(
+        {
+          content: '',
+          createdAt: i * 10,
+          id: `a_${i}`,
+          role: 'assistant',
+          toolCalls: [{ arguments: '{}', id: `tc_${i}`, name: 'get_vars' }],
+        },
+        {
+          content: '{"ok":true}',
+          createdAt: i * 10 + 1,
+          id: `t_${i}`,
+          role: 'tool',
+          toolCallId: `tc_${i}`,
+          toolName: 'get_vars',
+        },
+      );
+    }
+    const toolRes = compactConversationMessages(toolChain, {
+      activeSkillIds: ['page-methods-vars'],
+      keepRecentToolGroups: 2,
+      keepRecentTurns: 3,
+    });
+    expect(toolRes.compacted).toBe(true);
+    expect(toolRes.messages[0].content).toContain(
+      '已激活技能：page-methods-vars',
+    );
   });
 });

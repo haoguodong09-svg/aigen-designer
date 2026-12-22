@@ -2,7 +2,10 @@ import type { PageSchema } from '@aigen-designer/types';
 
 import { describe, expect, it } from 'vitest';
 
-import { verifyWorkspaceSchema } from './workspaceVerifier';
+import {
+  verifyWorkspaceSchema,
+  verifyWorkspaceSchemaIssues,
+} from './workspaceVerifier';
 
 const noopConfig = () => undefined;
 
@@ -704,5 +707,347 @@ describe('verifyWorkspaceSchema', () => {
       ),
     ).toBe(true);
     expect(warnings.some((w) => w.includes('onPageChange'))).toBe(false);
+  });
+
+  it('为命中的契约告警附带 recommendedSkill 并在文本中推荐 load_skill', () => {
+    const schema = {
+      methods: {
+        badMethod: {
+          type: 'JSFunction',
+          value: "function badMethod() { this.$form('f1'); }",
+        },
+      },
+      reactiveRules: [
+        {
+          condition: { field: 'a', operator: '==' },
+          effects: [{ type: 'visible' }],
+          id: 'r_invalid',
+          targetField: 'missing_target',
+        } as any,
+      ],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            { id: 'fi_1', type: 'form-item' } as any,
+            {
+              id: 't_1',
+              props: { pagination: true, paginationConfig: { total: 20 } },
+              type: 'table',
+            } as any,
+            { id: 'm_1', label: '模态框', props: {}, type: 'modal' } as any,
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    const recommended = new Set(issues.map((i) => i.recommendedSkill));
+    expect(recommended.has('page-methods-vars')).toBe(true);
+    expect(recommended.has('reactive-linkage')).toBe(true);
+    expect(recommended.has('form-validation')).toBe(true);
+    expect(recommended.has('table-pagination')).toBe(true);
+    expect(recommended.has('modal-detail-ui')).toBe(true);
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(
+      warnings.some((w) => w.includes("load_skill('page-methods-vars')")),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes("load_skill('table-pagination')")),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes("load_skill('form-validation')")),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes("load_skill('reactive-linkage')")),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes("load_skill('modal-detail-ui')")),
+    ).toBe(true);
+  });
+
+  it('检测箭头函数分页签名错配、props.rules 误嵌套、缺失 aigenReady 与受控行选择缺 selectionChange', () => {
+    const schema = {
+      methods: {
+        arrowPageChange: {
+          type: 'JSFunction',
+          value:
+            '(pagination) => { this.vars.page = pagination.current || 1; }',
+        },
+        constPageChange: {
+          type: 'JSFunction',
+          value:
+            'const constPageChange = (pg, size) => { this.vars.page = pg.pageSize; };',
+        },
+        initPage: {
+          type: 'JSFunction',
+          value: 'function initPage() { this.refreshTable(); }',
+        },
+        refreshTable: {
+          type: 'JSFunction',
+          value:
+            'function refreshTable() { this.vars.tableData = this.vars.allData; }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'p_arrow',
+              on: {
+                change: [{ methodName: 'arrowPageChange', type: 'custom' }],
+              },
+              type: 'pagination',
+            },
+            {
+              id: 'p_const',
+              on: {
+                change: [{ methodName: 'constPageChange', type: 'custom' }],
+              },
+              type: 'pagination',
+            },
+            {
+              field: 'username',
+              id: 'u_input',
+              input: true,
+              props: {
+                rules: [{ message: '必填', required: true }],
+              },
+              type: 'input',
+            },
+            {
+              id: 'sel_table',
+              props: {
+                columns: [],
+                dataSource: { type: 'JSExpression', value: 'vars.tableData' },
+                rowSelectionConfig: {
+                  selectedRowKeys: {
+                    type: 'JSExpression',
+                    value: 'vars.selectedRowKeys',
+                  },
+                },
+                rowSelectionEnabled: true,
+              },
+              type: 'table',
+            },
+          ],
+        },
+      ],
+      vars: {
+        allData: [{ id: '1' }],
+        page: 1,
+        selectedRowKeys: [],
+        tableData: [],
+      },
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('arrowPageChange') &&
+          i.recommendedSkill === 'table-pagination',
+      ),
+    ).toBe(true);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('constPageChange') &&
+          i.recommendedSkill === 'table-pagination',
+      ),
+    ).toBe(true);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('props.rules') &&
+          i.recommendedSkill === 'form-validation',
+      ),
+    ).toBe(true);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('root.on.aigenReady') &&
+          i.recommendedSkill === 'table-pagination',
+      ),
+    ).toBe(true);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('sel_table') &&
+          i.message.includes('on.selectionChange') &&
+          i.recommendedSkill === 'table-pagination',
+      ),
+    ).toBe(true);
+  });
+
+  it('当已绑定 root.on.aigenReady 与 table.on.selectionChange 时不误报', () => {
+    const schema = {
+      methods: {
+        initPage: {
+          type: 'JSFunction',
+          value: 'function initPage() { this.refreshTable(); }',
+        },
+        onSelectionChange: {
+          type: 'JSFunction',
+          value:
+            'function onSelectionChange(keys) { this.vars.selectedRowKeys = keys; }',
+        },
+        refreshTable: {
+          type: 'JSFunction',
+          value:
+            'function refreshTable() { this.vars.tableData = this.vars.allData; }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          on: {
+            aigenReady: [{ methodName: 'initPage', type: 'custom' }],
+          },
+          type: 'page',
+          children: [
+            {
+              id: 'ok_table',
+              on: {
+                selectionChange: [
+                  { methodName: 'onSelectionChange', type: 'custom' },
+                ],
+              },
+              props: {
+                columns: [],
+                dataSource: { type: 'JSExpression', value: 'vars.tableData' },
+                rowSelectionConfig: {
+                  selectedRowKeys: {
+                    type: 'JSExpression',
+                    value: 'vars.selectedRowKeys',
+                  },
+                },
+                rowSelectionEnabled: true,
+              },
+              type: 'table',
+            },
+          ],
+        },
+      ],
+      vars: {
+        allData: [{ id: '1' }],
+        selectedRowKeys: [],
+        tableData: [],
+      },
+    } as unknown as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(warnings.some((w) => w.includes('aigenReady'))).toBe(false);
+    expect(warnings.some((w) => w.includes('selectionChange'))).toBe(false);
+  });
+
+  it('检测 table / tree-table 的 customSlot 列缺失 slots[slotName] 或误放进 node.children', () => {
+    const schema = {
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'bad_table',
+              props: {
+                columns: [
+                  {
+                    customSlot: true,
+                    dataIndex: 'amount',
+                    slotName: 'cell_amount',
+                    title: '金额',
+                  },
+                  {
+                    customSlot: true,
+                    dataIndex: 'action',
+                    slotName: 'cell_action',
+                    title: '操作',
+                  },
+                  {
+                    customSlot: true,
+                    dataIndex: 'status',
+                    slotName: 'cell_status',
+                    title: '状态',
+                  },
+                ],
+                dataSource: [],
+              },
+              slots: {
+                cell_status: [
+                  {
+                    id: 'status_tag',
+                    label: { type: 'JSExpression', value: 'row.status' },
+                    type: 'tag',
+                  },
+                ],
+              },
+              type: 'table',
+              children: [
+                {
+                  id: 'cell_amount',
+                  props: {
+                    text: { type: 'JSExpression', value: 'row.amount' },
+                  },
+                  type: 'text',
+                },
+              ],
+            },
+            {
+              id: 'bad_tree_table',
+              props: {
+                columns: [
+                  {
+                    customSlot: true,
+                    dataIndex: 'op',
+                    slotName: 'cell_op',
+                    title: '操作',
+                  },
+                ],
+                dataSource: [],
+              },
+              type: 'tree-table',
+            },
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('bad_table') &&
+          i.message.includes('cell_amount') &&
+          i.message.includes('node.children') &&
+          i.recommendedSkill === 'table-pagination',
+      ),
+    ).toBe(true);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('bad_table') &&
+          i.message.includes('cell_action') &&
+          !i.message.includes('node.children') &&
+          i.recommendedSkill === 'table-pagination',
+      ),
+    ).toBe(true);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('bad_tree_table') &&
+          i.message.includes('cell_op') &&
+          i.recommendedSkill === 'table-pagination',
+      ),
+    ).toBe(true);
+    expect(issues.some((i) => i.message.includes('cell_status'))).toBe(false);
   });
 });
