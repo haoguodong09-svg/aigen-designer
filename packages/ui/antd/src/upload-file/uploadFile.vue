@@ -112,20 +112,27 @@ const beforeUpload = (): void => {
   // return isJpgOrPng && isLt2M;
 };
 
-const getUploadProps = computed<UploadProps>(() => ({
-  ...attrs,
-  action: pluginManager.global.uploadFile ?? attrs.action,
-  beforeUpload:
-    (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
-  headers: {
-    ...pluginManager.global.axiosConfig?.headers,
-    ...(attrs.headers as Record<string, string> | undefined),
-  },
-  onChange: handleChange,
-  onPreview: handlePreview,
-  'file-list': fileList.value,
-  'onUpdate:file-list': handleUpdate,
-}));
+const getUploadProps = computed<UploadProps>(() => {
+  const {
+    model: _ignoredModel,
+    'onUpdate:modelValue': _ignoredUpdate,
+    ...restAttrs
+  } = attrs as Record<string, any>;
+  return {
+    ...restAttrs,
+    action: pluginManager.global.uploadFile ?? attrs.action,
+    beforeUpload:
+      (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
+    headers: {
+      ...pluginManager.global.axiosConfig?.headers,
+      ...(attrs.headers as Record<string, string> | undefined),
+    },
+    onChange: handleChange,
+    onPreview: handlePreview,
+    'file-list': fileList.value,
+    'onUpdate:file-list': handleUpdate,
+  };
+});
 
 /**
  * 预览功能

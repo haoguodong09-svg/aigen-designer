@@ -7,6 +7,7 @@ export interface SafeProxyOptions {
 /** 预置常用 Getter 方法的类型安全中立回退表 */
 export const SAFE_GETTER_DEFAULTS: Record<string, () => unknown> = {
   getComponentState: () => ({ mounted: false, unmounted: true }),
+  getData: () => ({}),
   getFormData: () => ({}),
   getHtml: () => '',
   getNativeRef: () => null,
@@ -80,7 +81,19 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
         };
       }
 
-      // 策略 C: 其它控制命令方法优雅失败，提供明确诊断，不使管道崩溃
+      // 策略 C: validate 缺失实例时必须 reject，防止 try { await form.validate() } 假阳性放行空表单
+      if (stringKey === 'validate') {
+        return async () => {
+          const isMounted = Boolean(liveInstance);
+          const msg = isMounted
+            ? `组件 '${componentId}' 未暴露 validate 方法`
+            : `未找到或未挂载表单组件 '${componentId}'，无法完成校验`;
+          console.warn(`[Aigen Proxy]: ${msg}`);
+          throw new Error(msg);
+        };
+      }
+
+      // 策略 D: 其它控制命令方法优雅失败，提供明确诊断，不使管道崩溃
       return async (..._args: unknown[]) => {
         const isMounted = Boolean(liveInstance);
         console.warn(

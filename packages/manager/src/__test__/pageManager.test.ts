@@ -236,3 +236,84 @@ describe('pageManager 页面事件总线（emitEvent/onEvent）', () => {
     expect(() => pageManager.emitEvent('no-listener-test', 1)).not.toThrow();
   });
 });
+
+describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', () => {
+  it('function 声明调用时正确绑定 this，支持 this.vars 读写及 this.setVar/this.find（不污染 this.state）', () => {
+    const pageManager = createPageManager();
+    pageManager.setPageSchema({
+      methods: {
+        calc: {
+          type: 'JSFunction',
+          value: `function calc() {
+            const cur = this.vars.count || 0;
+            this.vars.count = cur + 33;
+            this.setVar('label', '共 ' + this.vars.count + ' 小时');
+            return {
+              keys: Object.keys(this.vars),
+              hasFind: typeof this.find === 'function',
+              stateLeaked: 'count' in this.state,
+              count: this.getVar('count'),
+              label: this.getVar('label'),
+            };
+          }`,
+        },
+      },
+      schemas: [{ id: 'root', type: 'page' }],
+      vars: {
+        count: 0,
+        label: '',
+      },
+    });
+    pageManager.setPageMethods(pageManager.pageSchema.methods);
+
+    // 模拟 actionExecutionEngine 以无 receiver 形式调用 customFunc(...args)
+    const result = pageManager.doActions([
+      { methodName: 'calc', type: 'custom' },
+    ]);
+    expect(result).toBeInstanceOf(Promise);
+    return result.then((res: { finalResult: Record<string, unknown> }) => {
+      expect(res.finalResult).toMatchObject({
+        count: 33,
+        hasFind: true,
+        label: '共 33 小时',
+        stateLeaked: false,
+      });
+      expect(res.finalResult.keys).toEqual(
+        expect.arrayContaining(['count', 'label']),
+      );
+      expect(pageManager.getVar('count')).toBe(33);
+      expect(pageManager.getVar('label')).toBe('共 33 小时');
+    });
+  });
+
+  it('find(name) 在未命中 id 时回退匹配 props.name，且缺失组件 validate() 必须 reject', async () => {
+    const pageManager = createPageManager();
+    const mockValidate = vi.fn().mockResolvedValue({ ok: true });
+    pageManager.setPageSchema({
+      schemas: [
+        {
+          id: 'form_6n6o69',
+          props: { name: 'leave_form' },
+          type: 'form',
+        },
+      ],
+    });
+    pageManager.addComponentInstance('form_6n6o69', {
+      exposed: {
+        getData: () => ({ name: '张三' }),
+        validate: mockValidate,
+      },
+    } as any);
+
+    // 传入 props.name 仍能命中真实 form_6n6o69 实例
+    const proxy = pageManager.find('leave_form');
+    expect(proxy.getData()).toEqual({ name: '张三' });
+    await expect(proxy.validate()).resolves.toEqual({ ok: true });
+    expect(mockValidate).toHaveBeenCalledTimes(1);
+
+    // 完全不存在的表单：validate 必须 reject，避免假阳性放行空表单
+    const missing = pageManager.find('ghost_form');
+    await expect(missing.validate()).rejects.toThrow(/ghost_form/);
+    await expect(missing.getData()).resolves.toEqual({});
+  });
+});

@@ -156,6 +156,34 @@ export function createPageManager() {
     reactiveEngine.evaluateAllRules();
   }
 
+  function resolveNodeIdByIdOrName(
+    queryValue: string,
+    scopeName = DEFAULT_SCOPE,
+  ): string {
+    if (componentInstances.value[queryValue]?.[scopeName]) {
+      return queryValue;
+    }
+    if (pageSchema.schemas?.length) {
+      const byId = findSchemas(
+        pageSchema.schemas,
+        (schema) => schema.id === queryValue,
+        true,
+      ) as ComponentSchema | false;
+      if (byId) return queryValue;
+      // 兼容将表单 props.name / schema.name 误传给 this.find(name) / this.findInstance(name) 的场景
+      const byName = findSchemas(
+        pageSchema.schemas,
+        (schema) =>
+          schema.props?.name === queryValue || schema.name === queryValue,
+        true,
+      ) as ComponentSchema | false;
+      if (byName && byName.id) {
+        return byName.id;
+      }
+    }
+    return queryValue;
+  }
+
   /**
    * 查找组件的exposed属性（集成 SafeComponentProxy 生命周期安全代理）
    * @param queryValue - 要查找的查询值
@@ -169,7 +197,7 @@ export function createPageManager() {
   ): AigenNodeInstance['exposed'] | any {
     if (queryField === 'id') {
       return createSafeComponentProxy({
-        componentId: queryValue,
+        componentId: resolveNodeIdByIdOrName(queryValue, scopeName),
         pageManager: pageManagerApi,
         scopeName,
       });
@@ -221,9 +249,10 @@ export function createPageManager() {
     queryField = 'id',
     scopeName = DEFAULT_SCOPE,
   ): AigenNodeInstance | null {
-    // 如果查询字段是 id，直接在组件实例映射中查找
+    // 如果查询字段是 id，直接在组件实例映射中查找（未命中时兼容 props.name / schema.name）
     if (queryField === 'id') {
-      return componentInstances.value[queryValue]?.[scopeName] ?? null;
+      const resolvedId = resolveNodeIdByIdOrName(queryValue, scopeName);
+      return componentInstances.value[resolvedId]?.[scopeName] ?? null;
     }
 
     // 通过递归查询所有组件 schema，找到第一个与指定字段和值匹配的 schema
@@ -356,6 +385,36 @@ export function createPageManager() {
       }
     }
 
+    // 页面响应式变量代理：对齐 TinyEngine 直观写法，支持 this.vars.xxx 读写并复用 getVar/setVar（含 setter 拦截器）
+    const varsProxy = new Proxy({} as Record<string, unknown>, {
+      deleteProperty(_target, prop) {
+        if (typeof prop === 'symbol') return false;
+        delete (vars.value as Record<string, unknown>)[String(prop)];
+        return true;
+      },
+      get(_target, prop) {
+        if (typeof prop === 'symbol') {
+          return (vars.value as Record<symbol, unknown>)[prop];
+        }
+        return getVar(String(prop));
+      },
+      getOwnPropertyDescriptor(_target, prop) {
+        const desc = Object.getOwnPropertyDescriptor(vars.value, prop);
+        return desc ? { ...desc, configurable: true } : undefined;
+      },
+      has(_target, prop) {
+        return prop in vars.value;
+      },
+      ownKeys() {
+        return Reflect.ownKeys(vars.value);
+      },
+      set(_target, prop, value) {
+        if (typeof prop === 'symbol') return false;
+        setVar(String(prop), value);
+        return true;
+      },
+    });
+
     const context = {
       ...publicMethods,
       find,
@@ -366,6 +425,7 @@ export function createPageManager() {
       pluginManager,
       publicMethods,
       state: pluginManager.global,
+      vars: varsProxy,
     };
 
     const compiled: Record<string, Function> = {};
@@ -407,7 +467,7 @@ export function createPageManager() {
       if (result && typeof result === 'object') {
         for (const [name] of validEntries) {
           if (typeof result[name] === 'function') {
-            compiled[name] = result[name] as Function;
+            compiled[name] = (result[name] as Function).bind(context);
           }
         }
       }
@@ -418,7 +478,7 @@ export function createPageManager() {
           // eslint-disable-next-line no-new-func
           const fn = new Function(singleCode).bind(context)();
           if (typeof fn === 'function') {
-            compiled[name] = fn;
+            compiled[name] = (fn as Function).bind(context);
           } else {
             errors.push(`方法 "${name}" 未声明同名函数`);
           }

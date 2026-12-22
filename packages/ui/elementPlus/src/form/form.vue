@@ -31,9 +31,11 @@ const attrs = useAttrs();
 provideBuilderDisabled(computed(() => props.disabled));
 
 const form = ref<FormInstance | null>(null);
-const { formData, formInstances } = useForm(
-  props.componentSchema?.props?.name ?? 'default',
-);
+const formName =
+  props.componentSchema?.props?.name ??
+  props.componentSchema?.name ??
+  ('default' as string);
+const { formData, formInstances } = useForm(formName);
 
 /**
  * 获取表单数据
@@ -86,6 +88,8 @@ onMounted(async () => {
 
 const formProps = computed(() => {
   const recordProps = props.componentSchema?.props ?? {};
+  // 过滤 AigenNode 透传的父级 model（如页面级 pageFormData），防止覆盖表单自身的 formData
+  const { model: _ignoredModel, ...restAttrs } = attrs;
   let labelCol = recordProps.labelCol;
   let wrapperCol = recordProps.wrapperCol;
   if (recordProps.labelLayout === 'fixed') {
@@ -97,7 +101,7 @@ const formProps = computed(() => {
     wrapperCol = { style: 'width:auto;flex:1' };
   }
   return {
-    ...attrs,
+    ...restAttrs,
     ...recordProps,
     ...(props.disabled ? { disabled: true } : {}),
     labelCol,
@@ -120,7 +124,7 @@ defineExpose({
 </script>
 
 <template>
-  <ElForm ref="form" :model="formData" v-bind="formProps">
+  <ElForm ref="form" v-bind="formProps" :model="formData">
     <slot name="edit-node">
       <slot
         v-for="item in children"

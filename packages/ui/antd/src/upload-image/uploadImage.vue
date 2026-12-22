@@ -118,26 +118,33 @@ const beforeUpload = (): void => {
   // return isJpgOrPng && isLt2M;
 };
 
-const getUploadProps = computed<UploadProps>(() => ({
-  ...attrs,
-  accept:
-    (attrs.accept as string | undefined) ??
-    'image/gif,image/jpeg,image/png,image/webp,image/svg+xml',
-  action: pluginManager.global.uploadImage ?? attrs.action,
-  beforeUpload:
-    (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
-  headers: {
-    ...pluginManager.global.axiosConfig?.headers,
-    ...(attrs.headers as Record<string, string> | undefined),
-  },
-  onChange: handleChange,
-  onPreview: handlePreview,
-  'file-list': fileList.value,
-  'list-type': (attrs['list-type'] ??
-    attrs.listType ??
-    'picture-card') as UploadProps['listType'],
-  'onUpdate:file-list': handleUpdate,
-}));
+const getUploadProps = computed<UploadProps>(() => {
+  const {
+    model: _ignoredModel,
+    'onUpdate:modelValue': _ignoredUpdate,
+    ...restAttrs
+  } = attrs as Record<string, any>;
+  return {
+    ...restAttrs,
+    accept:
+      (attrs.accept as string | undefined) ??
+      'image/gif,image/jpeg,image/png,image/webp,image/svg+xml',
+    action: pluginManager.global.uploadImage ?? attrs.action,
+    beforeUpload:
+      (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
+    headers: {
+      ...pluginManager.global.axiosConfig?.headers,
+      ...(attrs.headers as Record<string, string> | undefined),
+    },
+    onChange: handleChange,
+    onPreview: handlePreview,
+    'file-list': fileList.value,
+    'list-type': (attrs['list-type'] ??
+      attrs.listType ??
+      'picture-card') as UploadProps['listType'],
+    'onUpdate:file-list': handleUpdate,
+  };
+});
 
 /**
  * 预览功能

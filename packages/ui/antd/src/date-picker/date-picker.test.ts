@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils';
 
 import { DatePicker } from 'ant-design-vue';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import AigenDatePicker from './date-picker';
 
@@ -58,5 +58,27 @@ describe('aigenDatePicker', () => {
     expect(monthWrapper.findComponent(DatePicker).props('showTime')).toBe(
       false,
     );
+  });
+
+  it('emits onChange only once without forwarding attrs.onChange to inner DatePicker', async () => {
+    const onChange = vi.fn();
+    const wrapper = mount(AigenDatePicker, {
+      props: {
+        format: 'YYYY-MM-DD HH:mm:ss',
+        onChange,
+        showTime: true,
+        type: 'date',
+        valueFormat: 'YYYY-MM-DD HH:mm:ss',
+      },
+    });
+
+    const picker = wrapper.findComponent(DatePicker);
+    const fakeDayjs = { format: () => '2026-12-22 09:00:00' };
+    picker.vm.$emit('update:value', fakeDayjs);
+    picker.vm.$emit('change', fakeDayjs, '2026-12-22 09:00:00');
+    await wrapper.vm.$nextTick();
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith('2026-12-22 09:00:00');
   });
 });

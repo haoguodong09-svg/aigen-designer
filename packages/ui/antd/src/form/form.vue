@@ -41,9 +41,11 @@ const attrs = useAttrs();
 provideBuilderDisabled(computed(() => props.disabled));
 
 const form = ref<FormInstance | null>(null);
-const { formData, formInstances } = useForm(
-  props.componentSchema?.props?.name ?? 'default',
-);
+const formName =
+  props.componentSchema?.props?.name ??
+  props.componentSchema?.name ??
+  ('default' as string);
+const { formData, formInstances } = useForm(formName);
 
 /**
  * 获取表单数据
@@ -107,6 +109,8 @@ const mountedForm = (vNode: VNode) => {
 
 const formProps = computed(() => {
   const recordProps = props.componentSchema?.props ?? {};
+  // 过滤 AigenNode 透传的父级 model（如页面级 pageFormData），防止覆盖表单自身的 formData
+  const { model: _ignoredModel, ...restAttrs } = attrs;
   let labelCol = recordProps.labelCol;
   let wrapperCol = recordProps.wrapperCol;
   if (recordProps.layout === 'vertical') {
@@ -129,7 +133,7 @@ const formProps = computed(() => {
   }
 
   return {
-    ...attrs,
+    ...restAttrs,
     ...recordProps,
     ...(props.disabled ? { disabled: true } : {}),
     labelCol,
@@ -156,8 +160,8 @@ defineExpose({
 </script>
 <template>
   <Form
-    :model="formData"
     v-bind="formProps"
+    :model="formData"
     @finish="onFinish"
     @vue:mounted="mountedForm"
   >

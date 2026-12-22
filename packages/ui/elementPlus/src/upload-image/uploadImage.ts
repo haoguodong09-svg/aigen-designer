@@ -106,28 +106,36 @@ export default defineComponent({
     };
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-expect-error
-    const getUploadProps = computed<UploadProps>(() => ({
-      ...attrs,
-      accept:
-        (attrs.accept as string | undefined) ??
-        'image/gif,image/jpeg,image/png,image/webp,image/svg+xml',
-      action: pluginManager.global.uploadImage ?? attrs.action,
-      beforeUpload:
-        (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
-      headers: {
-        ...pluginManager.global.axiosConfig?.headers,
-        ...(attrs.headers as Record<string, string> | undefined),
-      },
-      limit: attrs.maxCount ?? attrs.limit,
-      onError: handleError,
-      onPreview: handlePreview,
-      onRemove: handleRemove,
-      onSuccess: handleSuccess,
-      'file-list': fileList.value,
-      'list-type': (attrs['list-type'] ??
-        attrs.listType ??
-        'picture-card') as UploadProps['listType'],
-    }));
+    const getUploadProps = computed<UploadProps>(() => {
+      const {
+        model: _ignoredModel,
+        onChange: _ignoredOnChange,
+        'onUpdate:modelValue': _ignoredUpdate,
+        ...restAttrs
+      } = attrs as Record<string, any>;
+      return {
+        ...restAttrs,
+        accept:
+          (attrs.accept as string | undefined) ??
+          'image/gif,image/jpeg,image/png,image/webp,image/svg+xml',
+        action: pluginManager.global.uploadImage ?? attrs.action,
+        beforeUpload:
+          (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
+        headers: {
+          ...pluginManager.global.axiosConfig?.headers,
+          ...(attrs.headers as Record<string, string> | undefined),
+        },
+        limit: attrs.maxCount ?? attrs.limit,
+        onError: handleError,
+        onPreview: handlePreview,
+        onRemove: handleRemove,
+        onSuccess: handleSuccess,
+        'file-list': fileList.value,
+        'list-type': (attrs['list-type'] ??
+          attrs.listType ??
+          'picture-card') as UploadProps['listType'],
+      };
+    });
 
     return () => {
       // const type = attrs.type;

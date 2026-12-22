@@ -335,9 +335,11 @@ const show = isPropMode
 
       // 解析 props.hidden（支持布尔值与 JSExpressionBinding）
       const rawHidden = schema.props?.hidden;
-      const resolvedHidden = isJSExpressionBinding(rawHidden)
+      const staticHidden = isJSExpressionBinding(rawHidden)
         ? Boolean(resolvePropBinding(rawHidden))
         : Boolean(rawHidden);
+      // 派生显隐状态优先，防止 reactiveRules 设为显示时仍残留静态 .aigen-hidden class
+      const resolvedHidden = derivedState.value?.hidden ?? staticHidden;
 
       // fieldStateType 属性优先级
       if (fieldStateType.value === 'WRITE') {
@@ -430,9 +432,11 @@ const getFormItemProps = isPropMode
       }
 
       const rawHidden = schema.props?.hidden;
-      const resolvedHidden = isJSExpressionBinding(rawHidden)
+      const staticHidden = isJSExpressionBinding(rawHidden)
         ? Boolean(resolvePropBinding(rawHidden))
         : Boolean(rawHidden);
+      // 派生显隐状态优先，防止 reactiveRules 设为显示时仍残留静态 .aigen-hidden class
+      const resolvedHidden = derivedState.value?.hidden ?? staticHidden;
 
       const style = schema.props?.style ?? {};
       const resolvedLabel = isJSExpressionBinding(schema.label)
@@ -613,7 +617,12 @@ const getProps = isPropMode
       if (!useFormItemWrapper && attrs.class) extraClasses.push(attrs.class);
       if (!useFormItemWrapper && customClassName)
         extraClasses.push(customClassName);
-      if (resolvedProps.hidden) extraClasses.push('aigen-hidden');
+      if (
+        !useFormItemWrapper &&
+        (derivedState.value?.hidden ?? Boolean(resolvedProps.hidden))
+      ) {
+        extraClasses.push('aigen-hidden');
+      }
       if (resolvedReadonly) extraClasses.push('aigen-readonly');
 
       return {
@@ -911,7 +920,6 @@ if (!isPropMode) {
     :is="componentRef"
     v-bind="getProps"
     v-model:[getProps.bindModel]="innerValue"
-    :model="formData"
   />
   <dynamicFormItem
     v-else-if="componentRef && show"
@@ -929,7 +937,6 @@ if (!isPropMode) {
       "
       v-bind="getProps"
       v-model:[getProps.bindModel]="innerValue"
-      :model="formData"
       @check="handleCheck"
       @vue:mounted="handleAddComponentInstance"
     >

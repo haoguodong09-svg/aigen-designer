@@ -29,8 +29,14 @@ export default defineComponent({
 
     return () => {
       const options = dynamicOptions.value ?? (attrs.options as any[]) ?? [];
+      const {
+        model: _ignoredModel,
+        'onUpdate:value': _ignoredUpdateValue,
+        value: _ignoredValue,
+        ...restAttrs
+      } = attrs as Record<string, any>;
       const props: Record<string, any> = {
-        ...attrs,
+        ...restAttrs,
         key: String(attrs.multiple),
         modelValue: 'modelValue' in attrs ? attrs.modelValue : attrs.value,
         'onUpdate:modelValue': handleUpdate,

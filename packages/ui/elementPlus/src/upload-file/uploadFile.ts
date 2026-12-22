@@ -92,21 +92,29 @@ export default defineComponent({
     // ts报错先忽略了
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-expect-error
-    const getUploadProps = computed<UploadProps>(() => ({
-      ...attrs,
-      action: pluginManager.global.uploadFile ?? attrs.action,
-      beforeUpload:
-        (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
-      headers: {
-        ...pluginManager.global.axiosConfig?.headers,
-        ...(attrs.headers as Record<string, string> | undefined),
-      },
-      limit: attrs.maxCount ?? attrs.limit,
-      onError: handleError,
-      onRemove: handleRemove,
-      onSuccess: handleSuccess,
-      'file-list': fileList.value,
-    }));
+    const getUploadProps = computed<UploadProps>(() => {
+      const {
+        model: _ignoredModel,
+        onChange: _ignoredOnChange,
+        'onUpdate:modelValue': _ignoredUpdate,
+        ...restAttrs
+      } = attrs as Record<string, any>;
+      return {
+        ...restAttrs,
+        action: pluginManager.global.uploadFile ?? attrs.action,
+        beforeUpload:
+          (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
+        headers: {
+          ...pluginManager.global.axiosConfig?.headers,
+          ...(attrs.headers as Record<string, string> | undefined),
+        },
+        limit: attrs.maxCount ?? attrs.limit,
+        onError: handleError,
+        onRemove: handleRemove,
+        onSuccess: handleSuccess,
+        'file-list': fileList.value,
+      };
+    });
 
     return () => {
       return h('div', null, {
