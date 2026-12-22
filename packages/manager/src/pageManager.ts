@@ -81,27 +81,37 @@ export function createPageManager() {
     if (!pendingOperations.value[id]) {
       pendingOperations.value[id] = [];
     }
-    pendingOperations.value[id].push(op);
+    const queue = pendingOperations.value[id];
+    // 防止未挂载期间无限累积：保留最近 50 条待决操作
+    if (queue.length >= 50) {
+      queue.shift();
+    }
+    queue.push(op);
   }
 
   function replayPendingOperations(id: string, instance: AigenNodeInstance) {
     const queue = pendingOperations.value[id];
-    if (queue && queue.length > 0 && instance.exposed) {
-      while (queue.length > 0) {
-        const op = queue.shift();
-        if (!op) break;
-        if (typeof instance.exposed[op.methodName] === 'function') {
-          try {
-            instance.exposed[op.methodName](...op.args);
-          } catch (error) {
-            console.error(
-              `[Aigen Replay Error] Failed to replay ${op.methodName} on ${id}:`,
-              error,
-            );
-          }
+    if (!queue || queue.length === 0 || !instance.exposed) {
+      return;
+    }
+    // 仅消费当前实例已暴露的方法；中间态（AigenNode 壳 / AsyncComponentWrapper）
+    // 尚未暴露的目标方法保留在队列中，等待真实组件实例挂载后按 FIFO 顺序回放
+    const remaining: typeof queue = [];
+    for (const op of queue) {
+      if (typeof instance.exposed[op.methodName] === 'function') {
+        try {
+          instance.exposed[op.methodName](...op.args);
+        } catch (error) {
+          console.error(
+            `[Aigen Replay Error] Failed to replay ${op.methodName} on ${id}:`,
+            error,
+          );
         }
+      } else {
+        remaining.push(op);
       }
     }
+    pendingOperations.value[id] = remaining;
   }
 
   // 性能文档 P-W7：forms 容器改用 shallowRef，避免容器被深度代理
@@ -203,13 +213,13 @@ export function createPageManager() {
       });
     }
 
+    const matchingSchema = findSchemas(
+      pageSchema.schemas,
+      (schema) => getValueByPath(schema, queryField) === queryValue,
+      true,
+    ) as ComponentSchema | false;
     const instance = findInstance(queryValue, queryField, scopeName);
-    if (instance) {
-      const matchingSchema = findSchemas(
-        pageSchema.schemas,
-        (schema) => getValueByPath(schema, queryField) === queryValue,
-        true,
-      ) as ComponentSchema | false;
+    if (instance || (matchingSchema && matchingSchema.id)) {
       const compId =
         matchingSchema && matchingSchema.id ? matchingSchema.id : queryValue;
       return createSafeComponentProxy({
@@ -415,7 +425,7 @@ export function createPageManager() {
       },
     });
 
-    const context = {
+    const baseContext: Record<string, unknown> = {
       ...publicMethods,
       find,
       findAll,
@@ -427,10 +437,20 @@ export function createPageManager() {
       state: pluginManager.global,
       vars: varsProxy,
     };
-
+    // 通过原型链隔离核心运行时 API 与用户自定义方法：
+    // 兄弟方法挂载在 methodContext 自身属性上，支持 this.refreshTable() 互调且不覆盖 find/vars/state 等保留键
+    const reservedKeys = new Set(Object.keys(baseContext));
+    const methodContext: Record<string, unknown> = Object.create(baseContext);
     const compiled: Record<string, Function> = {};
     const validEntries: Array<[string, string]> = [];
     const errors: string[] = [];
+    const registerCompiledMethod = (name: string, fn: Function) => {
+      const bound = fn.bind(methodContext);
+      compiled[name] = bound;
+      if (!reservedKeys.has(name) && !DANGEROUS_KEYS.has(name)) {
+        methodContext[name] = bound;
+      }
+    };
 
     for (const key of Object.keys(methods)) {
       if (DANGEROUS_KEYS.has(key)) {
@@ -451,7 +471,7 @@ export function createPageManager() {
       validEntries.push([key, def.value]);
     }
 
-    // 尝试批量编译，保证方法间可互相调用；如批量失败则逐个编译以精确定位出错方法名
+    // 尝试批量编译，保证方法间可词法互调与 this.<methodName>() 互调；如批量失败则逐个编译以精确定位出错方法名
     const buildReturnBlock = (names: string[]) =>
       names.length ? `\nreturn { ${names.join(', ')} };` : '\nreturn {};';
 
@@ -460,14 +480,14 @@ export function createPageManager() {
         .map(([, val]) => val)
         .join('\n\n')}${buildReturnBlock(validEntries.map(([name]) => name))}`;
       // eslint-disable-next-line no-new-func
-      const result = new Function(code).bind(context)() as Record<
+      const result = new Function(code).bind(methodContext)() as Record<
         string,
         unknown
       >;
       if (result && typeof result === 'object') {
         for (const [name] of validEntries) {
           if (typeof result[name] === 'function') {
-            compiled[name] = (result[name] as Function).bind(context);
+            registerCompiledMethod(name, result[name] as Function);
           }
         }
       }
@@ -476,9 +496,9 @@ export function createPageManager() {
         try {
           const singleCode = `const aigen = this;\n${val}\nreturn typeof ${name} === 'function' ? ${name} : undefined;`;
           // eslint-disable-next-line no-new-func
-          const fn = new Function(singleCode).bind(context)();
+          const fn = new Function(singleCode).bind(methodContext)();
           if (typeof fn === 'function') {
-            compiled[name] = (fn as Function).bind(context);
+            registerCompiledMethod(name, fn as Function);
           } else {
             errors.push(`方法 "${name}" 未声明同名函数`);
           }
@@ -686,18 +706,52 @@ export function createPageManager() {
   }
 
   /**
-   * 写入字段值（支持传组件 id，自动解析为所属表单域与 field）
+   * 写入字段值（支持传组件 id，自动解析为所属表单域与 field），
+   * 并通知对应表单项同步校验状态（仅在字段已有错误态时重校验/清除，避免初始化误报错）。
    */
   function setFieldValue(
     target: string,
     value: unknown,
     scopeName = DEFAULT_SCOPE,
   ): void {
-    setValueByPath(
-      resolveTargetFormData(target, scopeName),
-      resolveFieldName(target),
-      value,
-    );
+    const fieldName = resolveFieldName(target);
+    const targetData = resolveTargetFormData(target, scopeName);
+    const prevValue = getValueByPath(targetData, fieldName);
+    setValueByPath(targetData, fieldName, value);
+    if (prevValue === value) return;
+
+    // 定位目标节点及其所属表单实例，触发程序化赋值后的校验状态同步
+    if (!pageSchema.schemas?.length) return;
+    const matched = findSchemas(
+      pageSchema.schemas,
+      (schema) => schema.id === target || schema.field === target,
+      true,
+    ) as ComponentSchema | false;
+    if (!matched || !matched.id) return;
+
+    const formItemInst = findInstance(`${matched.id}_formItem`);
+    const notifyItem = formItemInst?.exposed?.notifyProgrammaticChange as
+      | ((val: unknown) => void)
+      | undefined;
+    if (typeof notifyItem === 'function') {
+      notifyItem(value);
+      return;
+    }
+
+    const ancestors = getMatchedById(pageSchema.schemas, matched.id);
+    for (let i = ancestors.length - 2; i >= 0; i--) {
+      const ancestor = ancestors[i];
+      if (ancestor?.type === 'form' && ancestor.id) {
+        const formInst = findInstance(ancestor.id);
+        const notifyForm = formInst?.exposed?.notifyFieldChange as
+          | ((field: string) => void)
+          | undefined;
+        if (typeof notifyForm === 'function') {
+          notifyForm(fieldName);
+        }
+        break;
+      }
+    }
   }
 
   /**
@@ -715,10 +769,40 @@ export function createPageManager() {
     if (forms.value[formName]) {
       // 存在表单数据，合并到旧数据（内部数据仍是 reactive，属性级更新保持响应式）
       const reactiveFormData = forms.value[formName] as Record<string, unknown>;
+      const changedKeys: string[] = [];
 
       Object.keys(formData).forEach((key) => {
+        if (!Object.is(reactiveFormData[key], formData[key])) {
+          changedKeys.push(key);
+        }
         reactiveFormData[key] = formData[key];
       });
+
+      if (changedKeys.length > 0 && pageSchema.schemas?.length) {
+        const matchedForm = findSchemas(
+          pageSchema.schemas,
+          (schema) =>
+            schema.type === 'form' &&
+            String(schema.props?.name ?? schema.name ?? DEFAULT_SCOPE) ===
+              formName,
+          true,
+        ) as ComponentSchema | false;
+        if (matchedForm && matchedForm.id) {
+          const formInst = findInstance(matchedForm.id);
+          const notifyBatch = formInst?.exposed?.notifyFieldsChange as
+            | ((fields: string[]) => void)
+            | undefined;
+          const notifySingle = formInst?.exposed?.notifyFieldChange as
+            | ((field: string) => void)
+            | undefined;
+          if (typeof notifyBatch === 'function') {
+            notifyBatch(changedKeys);
+          } else if (typeof notifySingle === 'function') {
+            changedKeys.forEach((k) => notifySingle(k));
+          }
+        }
+      }
+
       return reactiveFormData; // 返回已存在的响应式数据
     }
     // 没有表单数据时，创建响应式数据
@@ -783,14 +867,99 @@ export function createPageManager() {
   }
 
   /**
+   * 从 JSExpression 源码中提取 vars.<ident> 依赖（剔除字符串字面量与嵌套属性上的 .vars.）。
+   */
+  function extractVarExpressionDeps(
+    expr: string,
+    allKeys: Set<string>,
+    selfKey: string,
+  ): string[] {
+    const stripped = expr.replaceAll(/(['"`])(?:\\.|(?!\1)[^\\])*\1/g, '""');
+    const deps = new Set<string>();
+    const re = /(?<![.\w$])vars\.([A-Za-z_$][\w$]*)\b/g;
+    for (const match of stripped.matchAll(re)) {
+      const dep = match[1];
+      if (dep && dep !== selfKey && allKeys.has(dep)) {
+        deps.add(dep);
+      }
+    }
+    return [...deps];
+  }
+
+  /**
+   * 对 pageSchema.vars 做 Kahn 拓扑排序，确保 JSExpression 链式初值按依赖顺序求值
+   * （如 allData -> filteredData -> tableData / total）；若存在环依赖则告警并按原序降级。
+   */
+  function sortVarEntriesTopologically(
+    entries: Array<[string, unknown]>,
+  ): Array<[string, unknown]> {
+    if (entries.length <= 1) return entries;
+    const allKeys = new Set(entries.map(([k]) => k));
+    const entryMap = new Map(entries);
+    const inDegree = new Map<string, number>();
+    const dependents = new Map<string, string[]>();
+
+    for (const [key] of entries) {
+      inDegree.set(key, 0);
+      dependents.set(key, []);
+    }
+
+    for (const [key, rawDef] of entries) {
+      const rawDefault = unwrapVarDefaultValue(rawDef);
+      if (!isJSExpressionVar(rawDefault)) continue;
+      const deps = extractVarExpressionDeps(rawDefault.value, allKeys, key);
+      inDegree.set(key, deps.length);
+      for (const dep of deps) {
+        dependents.get(dep)?.push(key);
+      }
+    }
+
+    const queue: string[] = [];
+    for (const [key] of entries) {
+      if (inDegree.get(key) === 0) queue.push(key);
+    }
+
+    const ordered: Array<[string, unknown]> = [];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (!cur) continue;
+      const val = entryMap.get(cur);
+      if (entryMap.has(cur)) {
+        ordered.push([cur, val]);
+      }
+      for (const next of dependents.get(cur) ?? []) {
+        const nextDeg = (inDegree.get(next) ?? 1) - 1;
+        inDegree.set(next, nextDeg);
+        if (nextDeg === 0) queue.push(next);
+      }
+    }
+
+    if (ordered.length < entries.length) {
+      const placed = new Set(ordered.map(([k]) => k));
+      const cycleKeys: string[] = [];
+      for (const entry of entries) {
+        if (!placed.has(entry[0])) {
+          cycleKeys.push(entry[0]);
+          ordered.push(entry);
+        }
+      }
+      console.warn(
+        `[Aigen:applyVarsSchema] 检测到变量初值循环依赖: ${cycleKeys.join(', ')}`,
+      );
+    }
+
+    return ordered;
+  }
+
+  /**
    * 解析页面变量 Schema（含普通初值、JSExpression 初值与 getter/setter 访问器）
    * 并重建响应式 watchEffect 依赖链。
    */
   function applyVarsSchema(rawVars?: Record<string, unknown>): void {
     clearStateAccessors();
-    const entries = Object.entries(rawVars ?? {});
+    const entries = sortVarEntriesTopologically(Object.entries(rawVars ?? {}));
 
-    // 第一轮：解析所有变量初值，确保跨变量引用的 JSExpression 与后续 getter 初值就绪
+    // 第一轮：按依赖拓扑顺序解析所有变量初值，确保跨变量引用的 JSExpression 与后续 getter 初值就绪
     const nextVars: Record<string, unknown> = {};
     for (const [key, rawDef] of entries) {
       const rawDefault = unwrapVarDefaultValue(rawDef);

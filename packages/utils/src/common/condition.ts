@@ -3,16 +3,15 @@ import type { ConditionGroup } from '@aigen-designer/types';
 import { getValueByPath } from './data';
 
 /**
- * 条件求值上下文：表单数据 + 触发事件参数。
- * 与 doActions 表达式计算的 context（{ event, formData, vars }）同构，
- * 其中 vars 为全局状态（P3 运行时），条件求值暂只消费 formData / event。
+ * 条件求值上下文：表单数据 + 页面状态变量 + 触发事件参数。
+ * 与 doActions / reactiveRuleEngine 表达式上下文（{ event, formData, vars }）同构。
  */
 export interface ConditionContext {
   /** 触发事件参数（doActions 的 args） */
   event?: unknown[];
   /** 表单数据（formData 上下文） */
   formData?: Record<string, any>;
-  /** 全局状态变量（P3 运行时），条件求值消费 */
+  /** 页面状态变量（vars 上下文），条件求值支持显式 vars./$vars. 前缀及未命中 formData 时的回退读取 */
   vars?: Record<string, any>;
 }
 
@@ -106,6 +105,59 @@ interface ConditionItem {
   value?: unknown;
 }
 
+function hasPath(obj: unknown, path: string): boolean {
+  if (!obj || typeof obj !== 'object' || !path) return false;
+  const segments = path
+    .replaceAll(/\[(\d+)\]/g, '.$1')
+    .split('.')
+    .filter(Boolean);
+  let cursor: any = obj;
+  for (const seg of segments) {
+    if (cursor === null || cursor === undefined || typeof cursor !== 'object') {
+      return false;
+    }
+    if (!Object.prototype.hasOwnProperty.call(cursor, seg)) {
+      return false;
+    }
+    cursor = cursor[seg];
+  }
+  return true;
+}
+
+/**
+ * 统一解析条件字段值：
+ * - 显式前缀优先：$vars. / vars. -> context.vars；$formData. / formData. -> context.formData
+ * - 无前缀：若路径存在于 context.formData（含空值/undefined）则优先返回表单字段，否则回退读取 context.vars
+ */
+function resolveConditionValue(
+  field: string,
+  context: ConditionContext,
+): unknown {
+  if (!field) return undefined;
+  if (field.startsWith('$vars.')) {
+    return getValueByPath(context.vars ?? {}, field.slice(6));
+  }
+  if (field.startsWith('vars.')) {
+    return getValueByPath(context.vars ?? {}, field.slice(5));
+  }
+  if (field.startsWith('$formData.')) {
+    return getValueByPath(context.formData ?? {}, field.slice(10));
+  }
+  if (field.startsWith('formData.')) {
+    return getValueByPath(context.formData ?? {}, field.slice(9));
+  }
+  if (context.formData !== undefined) {
+    const formVal = getValueByPath(context.formData, field);
+    if (formVal !== undefined || hasPath(context.formData, field)) {
+      return formVal;
+    }
+  }
+  if (context.vars && hasPath(context.vars, field)) {
+    return getValueByPath(context.vars, field);
+  }
+  return undefined;
+}
+
 /**
  * 求值单个字段比较条件。
  * @param item 字段比较条件项
@@ -114,8 +166,8 @@ interface ConditionItem {
  */
 function evaluateItem(item: ConditionItem, context: ConditionContext): boolean {
   const { field, operator, value } = item;
-  // 从表单数据中提取字段值；字段缺失按 undefined 参与比较
-  const actual = getValueByPath(context.formData ?? {}, field);
+  // 从 formData / vars 上下文中解析条件字段值
+  const actual = resolveConditionValue(field, context);
 
   switch (operator) {
     case '!=': {

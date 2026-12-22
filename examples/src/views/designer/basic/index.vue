@@ -5,6 +5,7 @@ import { computed, ref } from 'vue';
 import { useRoute } from 'vue-router';
 
 import { AigenDesigner } from '@aigen-designer/core';
+import { message } from 'ant-design-vue';
 
 const route = useRoute();
 const designerRef = ref<InstanceType<typeof AigenDesigner>>();
@@ -18,6 +19,7 @@ const previewUrl = computed(() => {
  */
 function handleSubmit(e: PageSchema) {
   console.log(e);
+  message.success('保存成功（基础示例已在控制台输出 PageSchema）');
 }
 </script>
 <template>

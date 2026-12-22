@@ -13,7 +13,7 @@ import {
   isJSExpressionBinding,
   resolveBoundValue,
 } from '@aigen-designer/utils';
-import { Table } from 'ant-design-vue';
+import { Table, theme } from 'ant-design-vue';
 
 import TableCellScope from './TableCellScope.vue';
 
@@ -70,6 +70,14 @@ const emit = defineEmits<{
 
 const slots = useSlots();
 const pageManager = inject(PAGE_MANAGER_KEY, null);
+const { token } = theme.useToken();
+
+const tableThemeVars = computed(() => ({
+  '--aigen-table-bg': token.value.colorBgContainer || '#ffffff',
+  '--aigen-table-bg-header': token.value.colorFillAlter || '#fafafa',
+  '--aigen-table-bg-hover': token.value.colorFillAlter || '#fafafa',
+  '--aigen-table-bg-selected': token.value.controlItemBgActive || '#e6f4ff',
+}));
 
 const isDesignEditMode = computed(
   () =>
@@ -352,6 +360,30 @@ const resolvedPagination = computed<false | Record<string, any> | undefined>(
   },
 );
 
+let warnedEmptyWithTotal = false;
+watch(
+  () => [
+    isDesignEditMode.value,
+    normalizedDataSource.value.length,
+    resolvedPagination.value && typeof resolvedPagination.value === 'object'
+      ? Number(resolvedPagination.value.total)
+      : 0,
+  ],
+  ([designMode, len, total]) => {
+    if (!designMode && len === 0 && typeof total === 'number' && total > 0) {
+      if (!warnedEmptyWithTotal) {
+        warnedEmptyWithTotal = true;
+        console.warn(
+          `[Aigen Table] dataSource 为空但 pagination.total=${total} > 0，请检查数据源绑定、筛选/切片逻辑或 vars 初始化。`,
+        );
+      }
+    } else if (typeof len === 'number' && (len > 0 || total === 0)) {
+      warnedEmptyWithTotal = false;
+    }
+  },
+  { immediate: true },
+);
+
 const localSelectedRowKeys = ref<(number | string)[]>([]);
 
 watch(
@@ -519,7 +551,7 @@ function handleExpandedRowsChange(...args: any[]) {
 </script>
 
 <template>
-  <div class="aigen-antd-table-wrap">
+  <div class="aigen-antd-table-wrap" :style="tableThemeVars">
     <Table
       v-bind="tableBindProps"
       :columns="normalizedColumns"
@@ -576,6 +608,47 @@ function handleExpandedRowsChange(...args: any[]) {
 <style scoped lang="less">
 .aigen-antd-table-wrap {
   width: 100%;
+}
+
+// 固定列（left / right）使用 Antd 主题 token 设置不透明背景、层级与边缘阴影，
+// 防止宽表横向滚动或局部重绘时相邻列文字穿透操作列
+:deep(.ant-table-cell-fix-left),
+:deep(.ant-table-cell-fix-right) {
+  background: var(--aigen-table-bg, #ffffff) !important;
+  z-index: 2;
+  overflow: hidden;
+}
+
+:deep(.ant-table-thead > tr > .ant-table-cell-fix-left),
+:deep(.ant-table-thead > tr > .ant-table-cell-fix-right) {
+  background: var(--aigen-table-bg-header, #fafafa) !important;
+  z-index: 3;
+}
+
+:deep(.ant-table-tbody > tr.ant-table-row:hover > .ant-table-cell-fix-left),
+:deep(.ant-table-tbody > tr.ant-table-row:hover > .ant-table-cell-fix-right) {
+  background: var(--aigen-table-bg-hover, #fafafa) !important;
+}
+
+:deep(.ant-table-tbody > tr.ant-table-row-selected > .ant-table-cell-fix-left),
+:deep(
+  .ant-table-tbody > tr.ant-table-row-selected > .ant-table-cell-fix-right
+) {
+  background: var(--aigen-table-bg-selected, #e6f4ff) !important;
+}
+
+:deep(.ant-table-cell-fix-right-first::after) {
+  box-shadow: inset -10px 0 8px -8px rgba(5, 5, 5, 0.08);
+}
+
+:deep(.ant-table-cell-fix-left-last::after) {
+  box-shadow: inset 10px 0 8px -8px rgba(5, 5, 5, 0.08);
+}
+
+:deep(.ant-table-cell-fix-right .aigen-table-cell-slot.is-runtime),
+:deep(.ant-table-cell-fix-left .aigen-table-cell-slot.is-runtime) {
+  flex-wrap: nowrap;
+  white-space: nowrap;
 }
 
 :deep(.aigen-table-cell-slot),

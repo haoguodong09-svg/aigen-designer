@@ -32,7 +32,25 @@ import {
 } from '../thinkingProfile';
 import { createLeakedMarkupStreamFilter } from '../toolCallMarkupFilter';
 
-function toOpenAiChatMessages(messages: CanonicalMessage[]) {
+function safeToolArgumentsJson(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '{}';
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return trimmed;
+    }
+    return JSON.stringify({ _value: parsed });
+  } catch {
+    return JSON.stringify({ _rawInvalid: trimmed.slice(0, 200) });
+  }
+}
+
+function toOpenAiChatMessages(
+  messages: CanonicalMessage[],
+  options?: { preserveReasoningContent?: boolean },
+) {
+  const preserveReasoning = Boolean(options?.preserveReasoningContent);
   return messages
     .filter(
       (msg) =>
@@ -57,12 +75,19 @@ function toOpenAiChatMessages(messages: CanonicalMessage[]) {
         if (msg.toolCalls && msg.toolCalls.length > 0) {
           out.tool_calls = msg.toolCalls.map((tc) => ({
             function: {
-              arguments: tc.arguments || '{}',
+              arguments: safeToolArgumentsJson(tc.arguments),
               name: tc.name,
             },
             id: tc.id,
             type: 'function',
           }));
+          // 仅在显式开启思考模式时为 DeepSeek 历史 tool_calls 补齐 reasoning_content，
+          // 避免 thinking=disabled 时混入 reasoning_content 触发 HTTP 400
+          if (preserveReasoning) {
+            out.reasoning_content = msg.reasoningContent ?? '';
+          }
+        } else if (preserveReasoning && msg.reasoningContent) {
+          out.reasoning_content = msg.reasoningContent;
         }
         return out;
       }
@@ -108,8 +133,17 @@ export const openaiChatAdapter: ProviderAdapter = {
       },
     );
 
+    const isDeepSeekFamily =
+      /deepseek/i.test(request.model) ||
+      /deepseek/i.test(request.provider.baseUrl || '') ||
+      /deepseek/i.test(request.provider.presetId || '');
+    const preserveReasoningContent =
+      isDeepSeekFamily && Boolean(request.thinkingEnabled);
+
     const body: Record<string, unknown> = {
-      messages: toOpenAiChatMessages(request.messages),
+      messages: toOpenAiChatMessages(request.messages, {
+        preserveReasoningContent,
+      }),
       model: request.model,
       stream: true,
       stream_options: { include_usage: true },
@@ -153,7 +187,7 @@ export const openaiChatAdapter: ProviderAdapter = {
       }));
     }
 
-    const res = await fetchWithMaxTokensFallback({
+    let res = await fetchWithMaxTokensFallback({
       body,
       field: 'max_tokens',
       modelId: request.model,
@@ -170,6 +204,74 @@ export const openaiChatAdapter: ProviderAdapter = {
           url,
         }),
     });
+
+    // 通用 HTTP 400 渐进恢复阶梯（应对网关仅返回 "Invalid request parameters" 而未指明具体字段的场景）
+    if (!res.ok && res.status === 400) {
+      let errPreview = '';
+      try {
+        errPreview = (await res.clone().text()).toLowerCase();
+      } catch {
+        errPreview = '';
+      }
+      const isAuthError =
+        errPreview.includes('api key') ||
+        errPreview.includes('bad key') ||
+        errPreview.includes('unauthorized') ||
+        errPreview.includes('authentication');
+      const isGenericParamError =
+        !isAuthError &&
+        (errPreview.includes('invalid request parameters') ||
+          errPreview.includes('invalid_request_error'));
+      if (isGenericParamError) {
+        // 恢复档 1：仅在实际存在可剥离字段时才重试，剥离 thinking / reasoning_content / stream_options
+        let strippedSomething = 'thinking' in body || 'stream_options' in body;
+        const sanitizedMsgs = Array.isArray(body.messages)
+          ? (body.messages as Array<Record<string, unknown>>).map((m) => {
+              if (m && 'reasoning_content' in m) {
+                strippedSomething = true;
+                const { reasoning_content: _rc, ...rest } = m;
+                return rest;
+              }
+              return m;
+            })
+          : body.messages;
+        let recoveryBody1: Record<string, unknown> = {
+          ...body,
+          messages: sanitizedMsgs,
+        };
+        if (strippedSomething) {
+          delete recoveryBody1.thinking;
+          delete recoveryBody1.stream_options;
+          res = await fetch(url, {
+            body: JSON.stringify(recoveryBody1),
+            headers,
+            method: 'POST',
+            signal: request.signal,
+          });
+        } else {
+          recoveryBody1 = body;
+        }
+
+        // 恢复档 2：若仍为 400，降档 max_tokens 至安全上限 8192（规避 prompt + max_tokens > contextWindow）
+        if (
+          !res.ok &&
+          res.status === 400 &&
+          typeof recoveryBody1.max_tokens === 'number' &&
+          recoveryBody1.max_tokens > 8192
+        ) {
+          const recoveryBody2: Record<string, unknown> = {
+            ...recoveryBody1,
+            max_tokens: 8192,
+          };
+          res = await fetch(url, {
+            body: JSON.stringify(recoveryBody2),
+            headers,
+            method: 'POST',
+            signal: request.signal,
+          });
+        }
+      }
+    }
     if (!res.ok) {
       await throwForBadResponse(
         res,

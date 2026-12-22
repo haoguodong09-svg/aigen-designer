@@ -241,6 +241,61 @@ export function aiDevProxyPlugin(): Plugin {
           const ct = upstream.headers.get('content-type');
           if (ct) res.setHeader('Content-Type', ct);
 
+          // 仅在开发态上游返回 4xx/5xx 时打印安全结构元数据（零密钥、零提示正文）
+          if (upstream.status >= 400 && method === 'POST' && body) {
+            try {
+              const parsed = JSON.parse(body) as {
+                max_tokens?: number;
+                messages?: Array<{
+                  reasoning_content?: unknown;
+                  role?: string;
+                  tool_calls?: Array<{ function?: { arguments?: string } }>;
+                }>;
+                model?: string;
+                thinking?: unknown;
+                tools?: unknown[];
+              };
+              const msgs = Array.isArray(parsed.messages)
+                ? parsed.messages
+                : [];
+              let toolCallCount = 0;
+              let hasInvalidToolArgs = false;
+              let hasReasoningContent = false;
+              for (const m of msgs) {
+                if (m && 'reasoning_content' in m) hasReasoningContent = true;
+                if (Array.isArray(m?.tool_calls)) {
+                  toolCallCount += m.tool_calls.length;
+                  for (const tc of m.tool_calls) {
+                    const argStr = tc?.function?.arguments;
+                    if (typeof argStr === 'string' && argStr.trim()) {
+                      try {
+                        JSON.parse(argStr);
+                      } catch {
+                        hasInvalidToolArgs = true;
+                      }
+                    }
+                  }
+                }
+              }
+              console.warn('[aigen:ai-proxy] upstream error metadata:', {
+                bodyBytes: Buffer.byteLength(body, 'utf8'),
+                hasInvalidToolArgs,
+                hasReasoningContent,
+                hasThinking: parsed.thinking !== undefined,
+                maxTokens: parsed.max_tokens,
+                messageCount: msgs.length,
+                model: parsed.model,
+                status: upstream.status,
+                toolCallCount,
+                toolsSchemaCount: Array.isArray(parsed.tools)
+                  ? parsed.tools.length
+                  : 0,
+              });
+            } catch {
+              // 忽略非 JSON 请求体
+            }
+          }
+
           if (!upstream.body) {
             res.end();
             return;

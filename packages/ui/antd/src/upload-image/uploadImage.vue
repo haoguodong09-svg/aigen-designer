@@ -36,14 +36,24 @@ const setVisible = (value: boolean): void => {
 
 watch(
   () => fileList.value,
-  (list) => {
-    urlString = (list ?? [])
+  (list, oldList) => {
+    const nextUrl = (list ?? [])
       .filter((file) => file.status === 'done' && file.url)
       .map((file) => file.url)
       .join(',');
-    emits('update:modelValue', urlString);
-    emits('change', urlString);
-    formItemContext.onFieldChange();
+    if (
+      nextUrl === urlString &&
+      (oldList?.length ?? 0) === (list?.length ?? 0)
+    ) {
+      return;
+    }
+    const prevUrl = urlString;
+    urlString = nextUrl;
+    if (prevUrl !== nextUrl) {
+      emits('update:modelValue', urlString);
+      emits('change', urlString);
+      formItemContext.onFieldChange();
+    }
   },
   { deep: true },
 );
@@ -78,6 +88,23 @@ function handleUpdate(e: UploadProps['fileList']): void {
   });
 }
 
+function formatUploadError(info: UploadChangeParam): string {
+  const err = info.file.error as (Error & { status?: number }) | undefined;
+  const resp = info.file.response as
+    | undefined
+    | { message?: string; msg?: string };
+  if (resp?.message || resp?.msg) {
+    return `图片上传失败：${resp.message || resp.msg}`;
+  }
+  if (err?.status) {
+    return `图片上传失败（HTTP ${err.status}）：${info.file.name || '图片'}`;
+  }
+  if (err?.message) {
+    return `图片上传失败：${err.message}`;
+  }
+  return `图片上传失败：${info.file.name || '图片'}（请检查上传接口配置或网络状态）`;
+}
+
 // 处理数据结果
 const handleChange = (info: UploadChangeParam): void => {
   if (info.file.status === 'uploading') {
@@ -85,45 +112,47 @@ const handleChange = (info: UploadChangeParam): void => {
   }
 
   if (info.file.status === 'done') {
-    // Get this url from response in real world.
     const url: string | undefined =
       info.file.response?.data?.url ??
       info.file.response?.data ??
       info.file.url;
     if (!url || typeof url !== 'string') {
       info.file.status = 'error';
-      message.error('上传失败');
+      message.error(
+        '图片上传失败：接口响应缺少图片地址（期望 data.url 或 data）',
+      );
       return;
     }
-    // 赋值url
     info.file.url = url;
     info.file.thumbUrl = url;
+    return;
   }
 
   if (info.file.status === 'error') {
-    message.error('upload error');
+    message.error(formatUploadError(info));
   }
 };
 
 // 上传前处理
-const beforeUpload = (): void => {
-  // const isJpgOrPng = file.type === 'image/jpeg' || file.type === 'image/png';
-  // if (!isJpgOrPng) {
-  //   message.error('您只能上传JPG/PNG文件!');
-  // }
-  // const isLt2M = file.size / 1024 / 1024 < 2;
-  // if (!isLt2M) {
-  //   message.error('图片大小超过 2MB!');
-  // }
-  // return isJpgOrPng && isLt2M;
+const beforeUpload = (): boolean | void => {
+  const resolvedAction = pluginManager.global.uploadImage ?? attrs.action;
+  const resolvedCustomRequest =
+    attrs.customRequest ?? pluginManager.global.customUploadRequest;
+  if (!resolvedAction && typeof resolvedCustomRequest !== 'function') {
+    message.error('未配置图片上传接口地址或 customUploadRequest，无法上传图片');
+    return false;
+  }
 };
 
 const getUploadProps = computed<UploadProps>(() => {
   const {
+    customRequest: attrCustomRequest,
     model: _ignoredModel,
     'onUpdate:modelValue': _ignoredUpdate,
     ...restAttrs
   } = attrs as Record<string, any>;
+  const customRequest =
+    attrCustomRequest ?? pluginManager.global.customUploadRequest;
   return {
     ...restAttrs,
     accept:
@@ -132,6 +161,7 @@ const getUploadProps = computed<UploadProps>(() => {
     action: pluginManager.global.uploadImage ?? attrs.action,
     beforeUpload:
       (attrs.beforeUpload as UploadProps['beforeUpload']) ?? beforeUpload,
+    ...(typeof customRequest === 'function' ? { customRequest } : {}),
     headers: {
       ...pluginManager.global.axiosConfig?.headers,
       ...(attrs.headers as Record<string, string> | undefined),

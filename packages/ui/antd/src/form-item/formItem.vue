@@ -61,6 +61,19 @@ function syncAttrsToHost(el?: HTMLElement | null) {
     }
   }
 
+  // Ant Design Vue 4 会将 data-field 透传至内层 .ant-form-item-row，
+  // 必须同步到承载 .ant-form-item-has-error 的外层 .ant-form-item 根节点，否则错误态选择器永远无法命中
+  const fieldAttr = rawAttrs.field ? String(rawAttrs.field) : '';
+  if (fieldAttr) {
+    if (host.dataset.field !== fieldAttr) {
+      host.dataset.field = fieldAttr;
+    }
+    const row = host.querySelector(':scope > .ant-form-item-row');
+    if (row instanceof HTMLElement && row.dataset.field === fieldAttr) {
+      delete row.dataset.field;
+    }
+  }
+
   const draggable = rawAttrs.draggable;
   if (draggable !== undefined && draggable !== null) {
     const nextDraggable = String(draggable);
@@ -119,21 +132,38 @@ const attrs = computed<any>(() => {
     style: _style,
     ...rest
   } = rawAttrs;
+  const fieldKey = rest.field ? String(rest.field) : undefined;
   if (!props.checkPayload) {
-    return rest;
+    return {
+      ...rest,
+      ...(fieldKey ? { 'data-field': fieldKey } : {}),
+    };
   }
 
   return {
     ...rest,
+    ...(fieldKey ? { 'data-field': fieldKey } : {}),
     help:
       props.checkPayload.message ??
       (props.checkPayload.result ? '校验通过' : '校验失败'),
     validateStatus: props.checkPayload.result ? 'success' : 'error',
   };
 });
+
+const formItemRef = ref<any>(null);
+
+defineExpose({
+  clearValidate: () => formItemRef.value?.clearValidate?.(),
+  validate: (trigger?: string) => formItemRef.value?.validate?.(trigger),
+});
 </script>
 <template>
-  <FormItem v-bind="attrs" :name="attrs.field" @vue:mounted="handleMounted">
+  <FormItem
+    ref="formItemRef"
+    v-bind="attrs"
+    :name="attrs.field"
+    @vue:mounted="handleMounted"
+  >
     <slot></slot>
   </FormItem>
 </template>

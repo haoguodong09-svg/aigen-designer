@@ -61,6 +61,116 @@ export function isFormulaExpressionModel(
 }
 
 /**
+ * 判断是否为任意表达式绑定协议（JSExpression 或 FormulaExpressionModel）
+ */
+export function isAnyExpressionBinding(
+  val: unknown,
+): val is
+  | { __isExpression__: true; content: string }
+  | { type: 'JSExpression'; value: string } {
+  return isJSExpressionBinding(val) || isFormulaExpressionModel(val);
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * 递归探测对象/数组子树中是否包含任意表达式绑定（无绑定时可用于跳过克隆）
+ */
+export function hasAnyExpressionBinding(
+  val: unknown,
+  visited = new WeakSet<object>(),
+): boolean {
+  if (isAnyExpressionBinding(val)) {
+    return true;
+  }
+  if (!val || typeof val !== 'object') {
+    return false;
+  }
+  if (visited.has(val)) {
+    return false;
+  }
+  if (Array.isArray(val)) {
+    visited.add(val);
+    return val.some((item) => hasAnyExpressionBinding(item, visited));
+  }
+  if (isPlainObject(val)) {
+    visited.add(val);
+    for (const key of Object.keys(val)) {
+      if (hasAnyExpressionBinding(val[key], visited)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 写时复制（Copy-on-Write）的递归双协议求值入口：
+ * - 命中 `{ type: 'JSExpression', value }` 或 `{ __isExpression__: true, content }` 时求值；
+ * - 对数组与普通对象递归解析内部嵌套绑定（如 descriptions.items[].value、steps.items[].title、table.paginationConfig.*）；
+ * - 跳过 Date/RegExp/Function/DOM/VNode 等非普通对象；
+ * - 使用 WeakSet 防止循环引用；
+ * - 子树无任何绑定时直接返回原引用，零额外克隆开销且不污染源 Schema。
+ */
+export function resolveDeepBoundValue(
+  value: unknown,
+  ctx: ResolveBoundValueContext = {},
+  visited = new WeakSet<object>(),
+): unknown {
+  if (isAnyExpressionBinding(value)) {
+    return resolveBoundValue(value, ctx);
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  if (visited.has(value)) {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    visited.add(value);
+    let cloned: null | unknown[] = null;
+    for (let i = 0; i < value.length; i++) {
+      const origItem = value[i];
+      const nextItem = resolveDeepBoundValue(origItem, ctx, visited);
+      if (nextItem !== origItem) {
+        if (!cloned) {
+          cloned = value.slice();
+        }
+        cloned[i] = nextItem;
+      }
+    }
+    visited.delete(value);
+    return cloned ?? value;
+  }
+
+  if (isPlainObject(value)) {
+    visited.add(value);
+    let cloned: null | Record<string, unknown> = null;
+    for (const key of Object.keys(value)) {
+      const origProp = value[key];
+      const nextProp = resolveDeepBoundValue(origProp, ctx, visited);
+      if (nextProp !== origProp) {
+        if (!cloned) {
+          cloned = { ...value };
+        }
+        cloned[key] = nextProp;
+      }
+    }
+    visited.delete(value);
+    return cloned ?? value;
+  }
+
+  return value;
+}
+
+/**
  * 统一构造 props JSExpression 绑定求值上下文（形参顺序：formData, vars, funcs, state）
  */
 export function createPropBindingScope(
@@ -76,6 +186,17 @@ export function createPropBindingScope(
     text: parts.text,
     vars: parts.vars ?? {},
   };
+}
+
+const warnedExprErrors = new Set<string>();
+
+function warnExpressionError(kind: string, expr: string, error: unknown): void {
+  const msg = error instanceof Error ? error.message : String(error);
+  const sig = `${kind}:${expr}:${msg}`;
+  if (warnedExprErrors.has(sig)) return;
+  if (warnedExprErrors.size >= 100) warnedExprErrors.clear();
+  warnedExprErrors.add(sig);
+  console.warn(`[Aigen Expression Error] ${kind} "${expr}" 求值失败：${msg}`);
 }
 
 function compileJSExpression(expr: string): Function {
@@ -131,7 +252,8 @@ export function resolveBoundValue(
         scope.rowIndex,
         scope.text,
       );
-    } catch {
+    } catch (error) {
+      warnExpressionError('JSExpression', expr, error);
       return undefined;
     }
   }
@@ -147,7 +269,8 @@ export function resolveBoundValue(
     };
     try {
       return engine.calculate(value.content, formulaCtx);
-    } catch {
+    } catch (error) {
+      warnExpressionError('Formula', value.content, error);
       return undefined;
     }
   }

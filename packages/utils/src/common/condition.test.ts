@@ -201,4 +201,51 @@ describe('evaluateCondition 条件求值', () => {
     expect(evaluateCondition(group('AND', []), { formData })).toBe(true);
     expect(evaluateCondition(group('OR', []), { formData })).toBe(false);
   });
+
+  it('支持从 vars 上下文读取条件值（含 vars./$vars. 前缀与无前缀回退，且 formData 同名字段优先）', () => {
+    const vars = {
+      name: '变量里的名字',
+      nested: { ok: true },
+      submitSuccess: true,
+    };
+    // 无前缀回退读取 vars（REG-003 根因场景）
+    expect(
+      evaluateCondition(
+        group('AND', [{ field: 'submitSuccess', operator: '==', value: true }]),
+        { formData, vars },
+      ),
+    ).toBe(true);
+    // 显式 vars. / $vars. 前缀
+    expect(
+      evaluateCondition(
+        group('AND', [
+          { field: 'vars.submitSuccess', operator: '==', value: true },
+          { field: '$vars.nested.ok', operator: '==', value: true },
+        ]),
+        { formData, vars },
+      ),
+    ).toBe(true);
+    // formData 显式存在的同名字段（即使是空字符串）优先于 vars，不被遮蔽
+    expect(
+      evaluateCondition(
+        group('AND', [{ field: 'name', operator: '==', value: '张三' }]),
+        { formData, vars },
+      ),
+    ).toBe(true);
+    expect(
+      evaluateCondition(
+        group('AND', [{ field: 'empty', operator: '==', value: 'vars-val' }]),
+        { formData, vars: { empty: 'vars-val' } },
+      ),
+    ).toBe(false);
+    // 显式 vars. 前缀可穿透同名 formData
+    expect(
+      evaluateCondition(
+        group('AND', [
+          { field: 'vars.name', operator: '==', value: '变量里的名字' },
+        ]),
+        { formData, vars },
+      ),
+    ).toBe(true);
+  });
 });

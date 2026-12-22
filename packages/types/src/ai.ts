@@ -337,6 +337,8 @@ export interface AiSchemaPatchProposal {
  */
 export interface AiAuditEntry {
   approval: 'allowed-policy' | 'allowed-session' | 'allowed-user' | 'denied';
+  /** 人工确认等待耗时（毫秒，不计入工具真实执行耗时 durationMs） */
+  approvalWaitMs?: number;
   argsSummary: string;
   durationMs: number;
   error?: string;

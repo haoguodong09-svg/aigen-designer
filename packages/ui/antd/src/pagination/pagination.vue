@@ -83,11 +83,15 @@ const resolvedShowTotal = computed(() => {
   if (typeof tpl !== 'string' || !tpl.trim()) {
     return undefined;
   }
-  return (total: number, range: [number, number]) =>
-    tpl
+  return (total: number, range: [number, number]) => {
+    if (total <= 0 && (tpl.includes('{start}') || tpl.includes('{end}'))) {
+      return `共 ${Math.max(0, total)} 条`;
+    }
+    return tpl
       .replaceAll('{total}', String(total))
       .replaceAll('{start}', String(range[0]))
       .replaceAll('{end}', String(range[1]));
+  };
 });
 
 const alignStyle = computed(() => {
@@ -101,6 +105,32 @@ const alignStyle = computed(() => {
   return { justifyContent };
 });
 
+const warnedInvalidTotals = new Set<string>();
+function warnInvalidTotal(val: unknown): void {
+  const sig = `${typeof val}:${String(val)}`;
+  if (warnedInvalidTotals.has(sig)) return;
+  if (warnedInvalidTotals.size >= 20) warnedInvalidTotals.clear();
+  warnedInvalidTotals.add(sig);
+  console.warn(
+    `[Aigen Pagination] props.total 不是有效非负数字（收到 ${typeof val}: ${String(val)}），已按 0 展示；请检查 vars.total 或绑定表达式。`,
+  );
+}
+
+const resolvedTotal = computed(() => {
+  const rawTotal = rawProps.value.total;
+  if (
+    typeof rawTotal === 'number' &&
+    Number.isFinite(rawTotal) &&
+    rawTotal >= 0
+  ) {
+    return rawTotal;
+  }
+  if (rawTotal !== undefined && rawTotal !== null) {
+    warnInvalidTotal(rawTotal);
+  }
+  return 0;
+});
+
 const paginationBindProps = computed(() => {
   const {
     align: _align,
@@ -108,7 +138,7 @@ const paginationBindProps = computed(() => {
     pageSize: _pageSize,
     pageSizeOptions: _pageSizeOptions,
     showTotalTemplate: _showTotalTemplate,
-    total,
+    total: _total,
     ...rest
   } = rawProps.value;
 
@@ -120,7 +150,7 @@ const paginationBindProps = computed(() => {
     ...(resolvedShowTotal.value ? { showTotal: resolvedShowTotal.value } : {}),
     current: localCurrent.value,
     pageSize: localPageSize.value,
-    total: typeof total === 'number' && Number.isFinite(total) ? total : 50,
+    total: resolvedTotal.value,
   };
 });
 

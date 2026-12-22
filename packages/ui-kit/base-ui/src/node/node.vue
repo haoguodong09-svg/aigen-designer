@@ -20,6 +20,7 @@ import {
   renderSlot,
   shallowRef,
   useAttrs,
+  useSlots,
   VNode,
   watch,
   watchEffect,
@@ -43,8 +44,8 @@ import {
   deepCompareAndModify,
   deepEqual,
   getValueByPath,
-  isJSExpressionBinding,
-  resolveBoundValue,
+  isAnyExpressionBinding,
+  resolveDeepBoundValue,
   setValueByPath,
 } from '@aigen-designer/utils';
 
@@ -80,6 +81,9 @@ const isPropMode = props.isProperty;
 
 // 表单formData数据
 const { formData } = useFormItem();
+
+const nodeSlots = useSlots();
+const hasEditNodeSlot = computed(() => Boolean(nodeSlots['edit-node']));
 
 const { fieldStateMap, slots } = useBuilderContext();
 const disabled = injectBuilderDisabled();
@@ -333,9 +337,9 @@ const show = isPropMode
         return !derivedState.value.hidden;
       }
 
-      // 解析 props.hidden（支持布尔值与 JSExpressionBinding）
+      // 解析 props.hidden（支持布尔值、JSExpression 与公式表达式）
       const rawHidden = schema.props?.hidden;
-      const staticHidden = isJSExpressionBinding(rawHidden)
+      const staticHidden = isAnyExpressionBinding(rawHidden)
         ? Boolean(resolvePropBinding(rawHidden))
         : Boolean(rawHidden);
       // 派生显隐状态优先，防止 reactiveRules 设为显示时仍残留静态 .aigen-hidden class
@@ -348,8 +352,8 @@ const show = isPropMode
         return false;
       }
 
-      // show 属性支持 JSExpressionBinding、boolean 或回调函数
-      if (isJSExpressionBinding(schema.show)) {
+      // show 属性支持表达式绑定、boolean 或回调函数
+      if (isAnyExpressionBinding(schema.show)) {
         return Boolean(resolvePropBinding(schema.show));
       }
       if (typeof schema.show === 'boolean') {
@@ -422,7 +426,7 @@ const getFormItemProps = isPropMode
       }
 
       const rawClassName = schema.props?.className;
-      const resolvedClassName = isJSExpressionBinding(rawClassName)
+      const resolvedClassName = isAnyExpressionBinding(rawClassName)
         ? resolvePropBinding(rawClassName)
         : rawClassName;
       const formItemClasses: unknown[] = [];
@@ -432,14 +436,14 @@ const getFormItemProps = isPropMode
       }
 
       const rawHidden = schema.props?.hidden;
-      const staticHidden = isJSExpressionBinding(rawHidden)
+      const staticHidden = isAnyExpressionBinding(rawHidden)
         ? Boolean(resolvePropBinding(rawHidden))
         : Boolean(rawHidden);
       // 派生显隐状态优先，防止 reactiveRules 设为显示时仍残留静态 .aigen-hidden class
       const resolvedHidden = derivedState.value?.hidden ?? staticHidden;
 
       const style = schema.props?.style ?? {};
-      const resolvedLabel = isJSExpressionBinding(schema.label)
+      const resolvedLabel = isAnyExpressionBinding(schema.label)
         ? resolvePropBinding(schema.label)
         : schema.label;
       const formItemProps = {
@@ -484,7 +488,7 @@ const hasFormItem = computed(() => {
 
 function resolvePropBinding(val: unknown): unknown {
   const rowCtx = tableRowScope?.value;
-  return resolveBoundValue(
+  return resolveDeepBoundValue(
     val,
     createPropBindingScope({
       formData,
@@ -551,18 +555,17 @@ const getProps = isPropMode
           });
       }
 
-      // 解析属性中的 JSExpression 变量/表达式绑定（className 合并到 class，避免作为 DOM 属性覆盖 el.className）
+      // 递归解析属性中的 JSExpression / 公式绑定（写时复制，无绑定子树保持原引用；className 合并到 class，避免覆盖 el.className）
       const rawProps = schema.props ?? {};
       const resolvedProps: Record<string, any> = {};
       let customClassName: string | undefined;
       let hasBoundProp = false;
       for (const key of Object.keys(rawProps)) {
         const val = rawProps[key];
-        const isBound = isJSExpressionBinding(val);
-        if (isBound) {
+        const resolved = resolvePropBinding(val);
+        if (resolved !== val) {
           hasBoundProp = true;
         }
-        const resolved = isBound ? resolvePropBinding(val) : val;
         if (key === 'className') {
           if (typeof resolved === 'string' && resolved.trim()) {
             customClassName = resolved.trim();
@@ -572,7 +575,7 @@ const getProps = isPropMode
         }
       }
 
-      const hasBoundLabel = isJSExpressionBinding(schema.label);
+      const hasBoundLabel = isAnyExpressionBinding(schema.label);
       const resolvedSchemaLabel = hasBoundLabel
         ? resolvePropBinding(schema.label)
         : schema.label;
@@ -952,7 +955,7 @@ if (!isPropMode) {
       </template>
       <!-- 渲染子组件 end -->
       <!-- 渲染布局设计子组件列表 start -->
-      <template #edit-node>
+      <template v-if="hasEditNodeSlot" #edit-node>
         <slot name="edit-node"></slot>
       </template>
       <!-- 渲染布局设计子组件列表 end -->

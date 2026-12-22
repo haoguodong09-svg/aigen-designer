@@ -338,6 +338,15 @@ async function copyMessageText(text: string, id: string) {
             本会话允许
           </button>
           <button
+            v-if="pendingApproval.impact.riskLevel === 'destructive'"
+            type="button"
+            class="btn-ghost"
+            title="本会话内自动允许所有删除/清空类操作，避免重复弹窗"
+            @click="emit('resolveApproval', 'allow-risk-session')"
+          >
+            本会话允许删除类
+          </button>
+          <button
             type="button"
             class="btn-ghost"
             title="拒绝并补充替代说明"

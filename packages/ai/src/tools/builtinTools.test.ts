@@ -72,6 +72,12 @@ function createTestBridge(initial?: PageSchema): DesignerHostBridge {
   };
 }
 
+function getTool(registry: ToolRegistry, name: string) {
+  const tool = registry.get(name);
+  if (!tool) throw new Error(`missing tool: ${name}`);
+  return tool;
+}
+
 function createCtx(bridge: DesignerHostBridge) {
   return {
     getOverview: () => ({
@@ -92,19 +98,26 @@ function createCtx(bridge: DesignerHostBridge) {
   };
 }
 
-describe('builtinTools (23 tools)', () => {
-  it('注册恰好 23 个工具，且 ask 模式仅暴露 read 工具', () => {
+describe('builtinTools (29 tools)', () => {
+  it('注册恰好 29 个工具，且 ask 模式仅暴露 read 工具', () => {
     const bridge = createTestBridge();
     const registry = new ToolRegistry();
     registry.registerAll(createBuiltinTools(bridge));
-    expect(registry.list()).toHaveLength(23);
+    expect(registry.list()).toHaveLength(29);
     const askTools = registry.toProviderTools('ask');
     expect(
       askTools.every((t) => registry.get(t.name)?.riskLevel === 'read'),
     ).toBe(true);
     expect(askTools.some((t) => t.name === 'add_node')).toBe(false);
     expect(askTools.some((t) => t.name === 'batch_add_nodes')).toBe(false);
+    expect(askTools.some((t) => t.name === 'batch_upsert_vars')).toBe(false);
+    expect(askTools.some((t) => t.name === 'batch_upsert_methods')).toBe(false);
+    expect(askTools.some((t) => t.name === 'batch_upsert_reactive_rules')).toBe(
+      false,
+    );
     expect(askTools.some((t) => t.name === 'delete_node')).toBe(false);
+    expect(askTools.some((t) => t.name === 'reset_canvas_content')).toBe(false);
+    expect(askTools.some((t) => t.name === 'get_reactive_rules')).toBe(true);
   });
 
   it('batch_add_nodes 一次性插入多节点、仅写入一次历史并返回逐项结果', async () => {
@@ -460,6 +473,7 @@ describe('builtinTools (23 tools)', () => {
       createCtx(bridge),
     );
     expect(missing.ok).toBe(false);
+    expect(missing.error).toContain('rule_to_delete');
 
     const ok = await delRule.execute(
       { id: 'rule_to_delete' },
@@ -467,6 +481,65 @@ describe('builtinTools (23 tools)', () => {
     );
     expect(ok.ok).toBe(true);
     expect(bridge.pageSchema.reactiveRules).toHaveLength(0);
+    expect(bridge.evaluateAllRules).toHaveBeenCalled();
+  });
+
+  it('get_reactive_rules / batch_delete_nodes / reset_canvas_content 完整覆盖整页重构场景', async () => {
+    const bridge = createTestBridge({
+      methods: {
+        onSubmit: { type: 'JSFunction', value: 'function onSubmit() {}' },
+      },
+      reactiveRules: [
+        {
+          condition: {
+            logic: 'AND',
+            items: [{ field: 'dept', operator: '==', value: '研发部' }],
+          },
+          effects: { computedValue: '北京' },
+          enabled: true,
+          id: 'rule_city',
+          targetField: 'city',
+        },
+      ],
+      schemas: [
+        {
+          id: 'root',
+          label: '页面',
+          type: 'page',
+          children: [
+            { id: 'n1', label: '节点1', type: 'input' },
+            { id: 'n2', label: '节点2', type: 'button' },
+            { id: 'n3', label: '节点3', type: 'button' },
+          ],
+        },
+      ],
+      vars: { draft: null },
+    });
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const ctx = createCtx(bridge);
+
+    const getRules = getTool(registry, 'get_reactive_rules');
+    const rulesRes = await getRules.execute({}, ctx);
+    expect(rulesRes.ok).toBe(true);
+    expect(
+      (rulesRes.data as { rules: Array<{ id: string }> }).rules[0].id,
+    ).toBe('rule_city');
+
+    const batchDel = getTool(registry, 'batch_delete_nodes');
+    const delRes = await batchDel.execute({ ids: ['root', 'n1', 'n2'] }, ctx);
+    expect(delRes.ok).toBe(true);
+    expect(bridge.pageSchema.schemas[0].children?.map((c) => c.id)).toEqual([
+      'n3',
+    ]);
+
+    const resetTool = getTool(registry, 'reset_canvas_content');
+    const resetRes = await resetTool.execute({}, ctx);
+    expect(resetRes.ok).toBe(true);
+    expect(bridge.pageSchema.schemas[0].children).toEqual([]);
+    expect(bridge.pageSchema.vars).toEqual({});
+    expect(bridge.pageSchema.methods).toEqual({});
+    expect(bridge.pageSchema.reactiveRules).toEqual([]);
     expect(bridge.evaluateAllRules).toHaveBeenCalled();
   });
 
@@ -509,5 +582,215 @@ describe('builtinTools (23 tools)', () => {
     expect(capturedMode).toBe('text');
     expect(res.ok).toBe(true);
     expect((res.data as { action?: string }).action).toBe('submit');
+  });
+
+  it('batch_add_nodes 拒绝同一项混用 node 与顶层 children/props 并给出扁平示例', async () => {
+    const bridge = createTestBridge();
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const batchAdd = getTool(registry, 'batch_add_nodes');
+
+    const res = await batchAdd.execute(
+      {
+        targetId: 'root',
+        items: [
+          {
+            node: { id: 'f_conflict', type: 'form' },
+            props: { layout: 'inline' },
+            children: [{ field: 'name', label: '姓名', type: 'input' }],
+          },
+        ],
+      },
+      createCtx(bridge),
+    );
+
+    expect(res.ok).toBe(false);
+    expect(res.mutated).toBe(false);
+    const firstErr = (
+      res.data as { results: Array<{ error?: string; ok: boolean }> }
+    ).results[0];
+    expect(firstErr.ok).toBe(false);
+    expect(firstErr.error).toContain('children');
+    expect(firstErr.error).toContain('props');
+    expect(firstErr.error).toContain('"type": "form"');
+    expect(bridge.pageSchema.schemas[0].children).toHaveLength(0);
+    expect(bridge.pushHistory).not.toHaveBeenCalled();
+  });
+
+  it('batch_upsert_vars / batch_upsert_methods / batch_upsert_reactive_rules 批量写入、单次同步且逐项报出错误', async () => {
+    const bridge = createTestBridge();
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const ctx = createCtx(bridge);
+
+    const batchVars = getTool(registry, 'batch_upsert_vars');
+    const varsRes = await batchVars.execute(
+      {
+        items: [
+          { name: 'page', value: '1' },
+          { name: 'class', value: 'reserved' },
+          { name: 'customers', value: '[]' },
+        ],
+      },
+      ctx,
+    );
+    expect(varsRes.ok).toBe(true);
+    expect(varsRes.mutated).toBe(true);
+    expect(varsRes.data).toMatchObject({
+      failedCount: 1,
+      totalVars: 3,
+      updatedCount: 2,
+    });
+    expect(bridge.pageSchema.vars?.page).toBe(1);
+    expect(bridge.pageSchema.vars?.customers).toEqual([]);
+    expect(bridge.pageSchema.vars?.class).toBeUndefined();
+    expect(bridge.applyVarsSchema).toHaveBeenCalledTimes(1);
+    expect(bridge.pushHistory).toHaveBeenCalledTimes(1);
+
+    const upsertVar = getTool(registry, 'upsert_var');
+    const singleVarRes = await upsertVar.execute(
+      { name: 'pageSize', value: 10 },
+      ctx,
+    );
+    expect(singleVarRes.data).toMatchObject({ name: 'pageSize', totalVars: 4 });
+
+    const batchMethods = getTool(registry, 'batch_upsert_methods');
+    const methodsRes = await batchMethods.execute(
+      {
+        items: [
+          {
+            code: 'function refreshTable() { return this.vars.page; }',
+            name: 'refreshTable',
+          },
+          {
+            code: 'function broken( {',
+            name: 'broken',
+          },
+          {
+            code: 'function handleQuery() { return this.refreshTable(); }',
+            name: 'handleQuery',
+          },
+        ],
+      },
+      ctx,
+    );
+    expect(methodsRes.ok).toBe(true);
+    expect(methodsRes.mutated).toBe(true);
+    expect(methodsRes.data).toMatchObject({
+      failedCount: 1,
+      totalMethods: 2,
+      updatedCount: 2,
+    });
+    expect(bridge.pageSchema.methods?.refreshTable?.type).toBe('JSFunction');
+    expect(bridge.pageSchema.methods?.handleQuery?.type).toBe('JSFunction');
+    expect(bridge.pageSchema.methods?.broken).toBeUndefined();
+    expect(bridge.setPageMethods).toHaveBeenCalledTimes(1);
+    expect(bridge.pushHistory).toHaveBeenCalledTimes(3);
+
+    const upsertMethod = getTool(registry, 'upsert_method');
+    const singleMethodRes = await upsertMethod.execute(
+      {
+        code: 'function handleReset() { this.vars.page = 1; }',
+        name: 'handleReset',
+      },
+      ctx,
+    );
+    expect(singleMethodRes.data).toMatchObject({
+      name: 'handleReset',
+      totalMethods: 3,
+    });
+
+    const batchRules = getTool(registry, 'batch_upsert_reactive_rules');
+    const rulesRes = await batchRules.execute(
+      {
+        rules: [
+          {
+            condition: {
+              logic: 'AND',
+              items: [{ field: 'status', operator: '==', value: 'disabled' }],
+            },
+            effects: { disabled: true },
+            id: 'r_ok',
+            targetField: 'remark',
+          },
+          {
+            condition: { field: 'status', operator: '==', value: 'disabled' },
+            effects: { visible: false },
+            targetField: 'reason',
+          },
+        ],
+      },
+      ctx,
+    );
+    expect(rulesRes.ok).toBe(true);
+    expect(rulesRes.mutated).toBe(true);
+    expect(rulesRes.data).toMatchObject({ failedCount: 1, updatedCount: 1 });
+    expect(bridge.pageSchema.reactiveRules).toHaveLength(1);
+    expect(bridge.pageSchema.reactiveRules?.[0].id).toBe('r_ok');
+    expect(bridge.evaluateAllRules).toHaveBeenCalledTimes(1);
+    expect(bridge.pushHistory).toHaveBeenCalledTimes(5);
+
+    // 全部失败时 ok 为 false 且不写入历史
+    const allFailVars = await batchVars.execute(
+      { items: [{ name: 'for', value: 1 }] },
+      ctx,
+    );
+    expect(allFailVars.ok).toBe(false);
+    expect(allFailVars.mutated).toBe(false);
+    expect(bridge.pushHistory).toHaveBeenCalledTimes(5);
+  });
+
+  it('round 8：upsert_var 与 batch_upsert_vars 硬拒绝非标准 spell 字段与缺少 vars. 前缀的裸变量引用', async () => {
+    const bridge = createTestBridge();
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const ctx = createCtx(bridge);
+
+    const upsertVar = getTool(registry, 'upsert_var');
+    const spellRes = await upsertVar.execute(
+      {
+        name: 'filteredData',
+        value: {
+          spell: 'return allData.filter(...)',
+          type: 'JSExpression',
+          value: 'allData',
+        },
+      },
+      ctx,
+    );
+    expect(spellRes.ok).toBe(false);
+    expect(spellRes.error).toContain('spell');
+
+    const batchVars = getTool(registry, 'batch_upsert_vars');
+    const batchRes = await batchVars.execute(
+      {
+        items: [
+          { name: 'allData', value: [{ id: 'RK1' }] },
+          {
+            name: 'filteredData',
+            value: { type: 'JSExpression', value: 'allData' },
+          },
+          {
+            name: 'total',
+            value: { type: 'JSExpression', value: 'vars.filteredData.length' },
+          },
+        ],
+      },
+      ctx,
+    );
+    expect(batchRes.ok).toBe(true);
+    expect(batchRes.data).toMatchObject({ failedCount: 1, updatedCount: 2 });
+    const badResult = (
+      batchRes.data as {
+        results: Array<{ error?: string; name: string; ok: boolean }>;
+      }
+    ).results.find((r) => r.name === 'filteredData');
+    expect(badResult?.ok).toBe(false);
+    expect(badResult?.error).toContain('vars.');
+    expect(bridge.pageSchema.vars?.filteredData).toBeUndefined();
+    expect(bridge.pageSchema.vars?.total).toEqual({
+      type: 'JSExpression',
+      value: 'vars.filteredData.length',
+    });
   });
 });

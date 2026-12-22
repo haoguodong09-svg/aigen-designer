@@ -163,13 +163,18 @@ export function useInEditCanvas(): boolean {
 
 export interface UseModalAdapterOptions {
   attrs: Record<string, any>;
-  emit: (event: 'close' | 'ok' | 'update:modelValue', ...args: any[]) => void;
+  emit: (
+    event: 'close' | 'ok' | 'update:modelValue' | 'update:open',
+    ...args: any[]
+  ) => void;
   props: {
     cancelText?: string;
     componentSchema?: ComponentSchema;
     defaultOpen?: boolean;
     footer?: boolean;
     okText?: string;
+    open?: boolean;
+    visible?: boolean;
     width?: string;
   };
 }
@@ -229,26 +234,33 @@ export function useModalAdapter({
     Boolean(props.defaultOpen ?? props.componentSchema?.props?.defaultOpen),
   );
 
+  // 兼容三种受控协议：modelValue > open > visible（支持声明式 JSExpression 绑定）
+  const controlledVisible = computed<boolean | undefined>(() => {
+    if (attrs.modelValue !== undefined) return Boolean(attrs.modelValue);
+    if (props.open !== undefined) return Boolean(props.open);
+    if (attrs.open !== undefined) return Boolean(attrs.open);
+    if (props.visible !== undefined) return Boolean(props.visible);
+    if (attrs.visible !== undefined) return Boolean(attrs.visible);
+    return undefined;
+  });
+
   const innerVisible = ref(
-    attrs.modelValue === undefined
+    controlledVisible.value === undefined
       ? !isDesignerShell.value && !isCanvasDesignMode.value
         ? resolvedDefaultOpen.value
         : false
-      : Boolean(attrs.modelValue),
+      : controlledVisible.value,
   );
 
-  watch(
-    () => attrs.modelValue,
-    (val) => {
-      if (val !== undefined) {
-        innerVisible.value = Boolean(val);
-      }
-    },
-  );
+  watch(controlledVisible, (val) => {
+    if (val !== undefined) {
+      innerVisible.value = val;
+    }
+  });
 
   watch(resolvedDefaultOpen, (val) => {
     if (
-      attrs.modelValue === undefined &&
+      controlledVisible.value === undefined &&
       !isDesignerShell.value &&
       !isCanvasDesignMode.value
     ) {
@@ -257,9 +269,9 @@ export function useModalAdapter({
   });
 
   const visible = computed(() =>
-    attrs.modelValue === undefined
+    controlledVisible.value === undefined
       ? innerVisible.value
-      : Boolean(attrs.modelValue),
+      : controlledVisible.value,
   );
 
   const resolvedTitle = computed(
@@ -308,6 +320,7 @@ export function useModalAdapter({
     const wasOpen = innerVisible.value;
     innerVisible.value = next;
     emit('update:modelValue', next);
+    emit('update:open', next);
     if (!next && wasOpen) {
       emit('close');
     }

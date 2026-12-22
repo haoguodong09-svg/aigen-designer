@@ -95,4 +95,63 @@ describe('antd modal 适配器设计态与运行态行为', () => {
     await nextTick();
     expect(wrapper.emitted()).toBeDefined();
   });
+
+  it('V7-P1-02：运行态连续打开/关闭/再打开不使用易卡死的 ant-zoom / ant-fade 过渡类', async () => {
+    const modalRef = ref<any>(null);
+    const RuntimeHost = defineComponent({
+      setup() {
+        return () =>
+          h(Modal, {
+            ref: modalRef,
+            componentSchema: {
+              id: 'modal_del',
+              label: '删除确认',
+              props: { defaultOpen: false },
+              type: 'modal',
+            },
+          });
+      },
+    });
+
+    const wrapper = mount(RuntimeHost, {
+      attachTo: document.body,
+      global: {
+        stubs: {
+          transition: false,
+        },
+      },
+    });
+
+    try {
+      modalRef.value.open();
+      await nextTick();
+      await new Promise((r) => setTimeout(r, 20));
+      const modalEl = document.body.querySelector('.ant-modal');
+      expect(modalEl).toBeTruthy();
+      expect((modalEl as HTMLElement).style.display).not.toBe('none');
+      expect(document.body.querySelector('.ant-zoom-enter-start')).toBeNull();
+      expect(document.body.querySelector('.ant-fade-enter-start')).toBeNull();
+
+      modalRef.value.close();
+      await nextTick();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(document.body.querySelector('.ant-zoom-leave-active')).toBeNull();
+      expect(
+        (document.body.querySelector('.ant-modal-wrap') as HTMLElement | null)
+          ?.style.display,
+      ).toBe('none');
+
+      modalRef.value.open();
+      await nextTick();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(document.body.querySelector('.ant-modal')).toBeTruthy();
+      expect(
+        (document.body.querySelector('.ant-modal') as HTMLElement).style
+          .display,
+      ).not.toBe('none');
+      expect(document.body.querySelector('.ant-zoom-enter-start')).toBeNull();
+    } finally {
+      wrapper.unmount();
+    }
+  });
 });

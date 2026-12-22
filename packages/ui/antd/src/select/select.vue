@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 
-import { Select } from 'ant-design-vue';
+import { Form, Select } from 'ant-design-vue';
 
 const props = withDefaults(
   defineProps<{
@@ -16,12 +16,17 @@ const props = withDefaults(
   },
 );
 
+const formItemContext = Form.useInjectFormItemContext();
 const selectRef = ref();
 const dynamicOptions = ref<any[] | null>(null);
 
 const currentOptions = computed(() => {
   return dynamicOptions.value ?? props.options ?? [];
 });
+
+function handleChange() {
+  formItemContext?.onFieldChange?.();
+}
 
 defineExpose({
   blur: () => selectRef.value?.blur?.(),
@@ -45,5 +50,6 @@ defineExpose({
     ref="selectRef"
     :options="currentOptions"
     :placeholder="props.placeholder"
+    @change="handleChange"
   />
 </template>

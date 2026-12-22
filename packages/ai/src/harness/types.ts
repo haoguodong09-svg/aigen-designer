@@ -44,7 +44,11 @@ export interface ApprovalRequest {
   toolName: string;
 }
 
-export type ApprovalResponse = 'allow-once' | 'allow-session' | 'deny';
+export type ApprovalResponse =
+  | 'allow-once'
+  | 'allow-risk-session'
+  | 'allow-session'
+  | 'deny';
 
 export interface ApprovalOutcome {
   decision: ApprovalResponse;

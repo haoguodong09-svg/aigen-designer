@@ -2,7 +2,11 @@ import type { HarnessPlanStep } from '@aigen-designer/types';
 
 import { describe, expect, it } from 'vitest';
 
-import { LoopGuard, reconcilePlanSteps } from './loopGuard';
+import {
+  DEFAULT_AGENT_LOOP_BUDGET,
+  LoopGuard,
+  reconcilePlanSteps,
+} from './loopGuard';
 
 describe('loopGuard', () => {
   it('enforces multi-dimensional budget and soft approaching nudge', () => {
@@ -44,6 +48,21 @@ describe('loopGuard', () => {
     expect(hitTurns.action).toBe('pause');
     if (hitTurns.action === 'pause') {
       expect(hitTurns.stopReason).toBe('budget_exhausted');
+      expect(hitTurns.message).toContain('已执行 5/5 轮');
+      expect(hitTurns.message).toContain('工具调用 2/10 次');
+    }
+
+    const hitToolCalls = guard.checkPreTurnBudget({
+      now: 2000,
+      toolCallCount: 10,
+      totalTokens: 200,
+      turnCount: 2,
+    });
+    expect(hitToolCalls.action).toBe('pause');
+    if (hitToolCalls.action === 'pause') {
+      expect(hitToolCalls.stopReason).toBe('budget_exhausted');
+      expect(hitToolCalls.message).toContain('已执行 2/5 轮');
+      expect(hitToolCalls.message).toContain('工具调用 10/10 次');
     }
 
     const hitTokens = guard.checkPreTurnBudget({
@@ -53,6 +72,11 @@ describe('loopGuard', () => {
       turnCount: 2,
     });
     expect(hitTokens.action).toBe('pause');
+    if (hitTokens.action === 'pause') {
+      expect(hitTokens.message).toContain('1000/1000');
+      expect(hitTokens.message).toContain('已执行 2/5 轮');
+      expect(hitTokens.message).toContain('工具调用 2/10 次');
+    }
 
     const hitClock = guard.checkPreTurnBudget({
       now: 62_000,
@@ -61,6 +85,38 @@ describe('loopGuard', () => {
       turnCount: 2,
     });
     expect(hitClock.action).toBe('pause');
+    if (hitClock.action === 'pause') {
+      expect(hitClock.message).toContain('已执行 2/5 轮');
+      expect(hitClock.message).toContain('工具调用 2/10 次');
+      expect(hitClock.message).toContain('61/60 秒');
+    }
+  });
+
+  it('defaults maxWallClockMs to 420s / maxTurns 48 / maxToolCalls 96 and nudges before wall-clock exhaustion', () => {
+    expect(DEFAULT_AGENT_LOOP_BUDGET.maxWallClockMs).toBe(420_000);
+    expect(DEFAULT_AGENT_LOOP_BUDGET.maxTurns).toBe(48);
+    expect(DEFAULT_AGENT_LOOP_BUDGET.maxToolCalls).toBe(96);
+    expect(DEFAULT_AGENT_LOOP_BUDGET.maxTotalTokens).toBe(1_024_000);
+    const guard = new LoopGuard({
+      budget: {
+        maxTurns: 48,
+        maxWallClockMs: 420_000,
+        softWrapUpTurnsLeft: 2,
+      },
+      now: 0,
+    });
+
+    const softTime = guard.checkPreTurnBudget({
+      now: 380_000,
+      toolCallCount: 5,
+      totalTokens: 1000,
+      turnCount: 4,
+    });
+    expect(softTime.action).toBe('nudge');
+    if (softTime.action === 'nudge') {
+      expect(softTime.reason).toBe('approaching_budget');
+      expect(softTime.message).toContain('totalVars/totalMethods');
+    }
   });
 
   it('nudges once on duplicate call before pausing with loop_detected', () => {

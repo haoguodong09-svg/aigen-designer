@@ -15,7 +15,7 @@ const props = withDefaults(
 const cascaderRef = ref<InstanceType<typeof ElCascader> | null>(null);
 
 defineExpose({
-  getCheckedNodes: (leafOnly?: boolean) =>
+  getCheckedNodes: (leafOnly = false) =>
     cascaderRef.value?.getCheckedNodes?.(leafOnly),
   getNativeRef: () => cascaderRef.value,
   togglePopperVisible: (visible?: boolean) =>

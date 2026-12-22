@@ -115,6 +115,8 @@ export function createPluginManager(): PluginManager {
     axiosConfig: {
       headers: {},
     },
+    // 可选自定义上传请求适配器（优先级高于 action，便于接入 OSS / 本地 Mock）
+    customUploadRequest: null as ((options: any) => void) | null,
     // 上传文件地址
     uploadFile: null,
     // 上传图片地址

@@ -174,4 +174,128 @@ describe('compactor & promptBuilder & knowledgeBase', () => {
     expect(res.truncated).toBe(true);
     expect(res.text).toContain('输出已截断');
   });
+
+  it('单回合超长工具链按完整工具组安全压缩且不破坏 tool_call_id 配对', () => {
+    const msgs: CanonicalMessage[] = [
+      { content: '生成完整订单管理页面', createdAt: 1, id: 'u1', role: 'user' },
+    ];
+    for (let i = 1; i <= 10; i++) {
+      msgs.push(
+        {
+          content: '',
+          createdAt: i * 10,
+          id: `a_${i}`,
+          role: 'assistant',
+          toolCalls: [{ arguments: '{}', id: `tc_${i}`, name: 'add_node' }],
+        },
+        {
+          content: `{"ok":true,"step":${i}}`,
+          createdAt: i * 10 + 1,
+          id: `t_${i}`,
+          role: 'tool',
+          toolCallId: `tc_${i}`,
+          toolName: 'add_node',
+        },
+      );
+    }
+    const result = compactConversationMessages(msgs, {
+      keepRecentToolGroups: 3,
+      keepRecentTurns: 3,
+    });
+    expect(result.compacted).toBe(true);
+    expect(result.messages[0].id).toBe('u1');
+    expect(result.messages[0].content).toContain('生成完整订单管理页面');
+    expect(result.messages[0].content).toContain('自动压缩摘要');
+    // 禁止产生连续 user -> user
+    expect(result.messages[1].role).toBe('assistant');
+    // 校验最近 3 组工具调用与结果完整成对保留
+    expect(result.messages.some((m) => m.toolCallId === 'tc_8')).toBe(true);
+    expect(result.messages.some((m) => m.toolCallId === 'tc_9')).toBe(true);
+    expect(result.messages.some((m) => m.toolCallId === 'tc_10')).toBe(true);
+    expect(result.messages.some((m) => m.toolCallId === 'tc_1')).toBe(false);
+  });
+
+  it('messageSanitizer 对跨轮重复 toolCallId 全局唯一化、修复截断 JSON 参数并合并相邻 user（REG-001）', () => {
+    const sanitized = sanitizeMessagesForRequest(
+      [
+        { content: '第一句', createdAt: 1, id: 'u1', role: 'user' },
+        { content: '第二句', createdAt: 2, id: 'u2', role: 'user' },
+        {
+          content: '',
+          createdAt: 3,
+          id: 'a1',
+          role: 'assistant',
+          toolCalls: [
+            {
+              arguments: '{"id":"trunc',
+              id: 'same_id',
+              name: 'get_node_schema',
+            },
+          ],
+        },
+        {
+          content: '{"error":"parse"}',
+          createdAt: 4,
+          id: 't1',
+          role: 'tool',
+          toolCallId: 'same_id',
+        },
+        {
+          content: '',
+          createdAt: 5,
+          id: 'a2',
+          role: 'assistant',
+          toolCalls: [{ arguments: '{}', id: 'same_id', name: 'get_vars' }],
+        },
+        {
+          content: '{"ok":true}',
+          createdAt: 6,
+          id: 't2',
+          role: 'tool',
+          toolCallId: 'same_id',
+        },
+      ],
+      'sys',
+    );
+    // 相邻 user 已合并
+    expect(sanitized[1].role).toBe('user');
+    expect(sanitized[1].content).toContain('第一句');
+    expect(sanitized[1].content).toContain('第二句');
+    // 截断参数已修复为合法 JSON 对象
+    const firstArgs = sanitized[2].toolCalls?.[0].arguments ?? '';
+    expect(() => JSON.parse(firstArgs)).not.toThrow();
+    // 跨轮重复 toolCallId 已全局唯一化且仍与各自 tool 消息成对
+    const id1 = sanitized[2].toolCalls?.[0].id;
+    const id2 = sanitized[4].toolCalls?.[0].id;
+    expect(id1).not.toBe(id2);
+    expect(sanitized[3].toolCallId).toBe(id1);
+    expect(sanitized[5].toolCallId).toBe(id2);
+  });
+
+  it('messageSanitizer 对同一 assistant 重复 toolCallId 去重', () => {
+    const sanitized = sanitizeMessagesForRequest(
+      [
+        {
+          content: '',
+          createdAt: 1,
+          id: 'a_dup',
+          role: 'assistant',
+          toolCalls: [
+            { arguments: '{}', id: 'dup_1', name: 'get_vars' },
+            { arguments: '{}', id: 'dup_1', name: 'get_vars' },
+          ],
+        },
+        {
+          content: '{"ok":true}',
+          createdAt: 2,
+          id: 't_dup',
+          role: 'tool',
+          toolCallId: 'dup_1',
+        },
+      ],
+      'sys',
+    );
+    expect(sanitized[1].toolCalls).toHaveLength(1);
+    expect(sanitized.filter((m) => m.role === 'tool')).toHaveLength(1);
+  });
 });

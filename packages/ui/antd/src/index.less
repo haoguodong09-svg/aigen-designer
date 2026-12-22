@@ -13,6 +13,10 @@
   }
 
   &.aigen-modal-runtime {
+    .ant-modal-content {
+      animation: aigen-modal-fade-in 0.14s ease-out both;
+    }
+
     .aigen-modal-main {
       height: auto;
       min-height: 72px;
@@ -22,6 +26,17 @@
     .ant-modal-title {
       padding: 16px 20px 0px;
     }
+  }
+}
+
+@keyframes aigen-modal-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 

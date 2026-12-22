@@ -8,10 +8,10 @@ export const DEFAULT_AGENT_LOOP_BUDGET: Required<AgentLoopBudget> = {
   maxConsecutiveErrors: 3,
   maxRepeatInterventions: 1,
   maxStallTurns: 4,
-  maxToolCalls: 64,
-  maxTotalTokens: 500_000,
-  maxTurns: 30,
-  maxWallClockMs: 240_000,
+  maxToolCalls: 96,
+  maxTotalTokens: 1_024_000,
+  maxTurns: 48,
+  maxWallClockMs: 420_000,
   softWrapUpTurnsLeft: 2,
 };
 
@@ -94,33 +94,35 @@ export class LoopGuard {
     if (state.turnCount >= this.budget.maxTurns) {
       return {
         action: 'pause',
-        message: `已达到本段最大执行轮数上限（${this.budget.maxTurns} 轮）`,
+        message: `已达到本段最大执行轮数上限（已执行 ${state.turnCount}/${this.budget.maxTurns} 轮 · 工具调用 ${state.toolCallCount}/${this.budget.maxToolCalls} 次）`,
         stopReason: 'budget_exhausted',
       };
     }
     if (state.toolCallCount >= this.budget.maxToolCalls) {
       return {
         action: 'pause',
-        message: `已达到本段最大工具调用次数上限（${this.budget.maxToolCalls} 次）`,
+        message: `已达到本段最大工具调用次数上限（已执行 ${state.turnCount}/${this.budget.maxTurns} 轮 · 工具调用 ${state.toolCallCount}/${this.budget.maxToolCalls} 次）`,
         stopReason: 'budget_exhausted',
       };
     }
     if (state.totalTokens >= this.budget.maxTotalTokens) {
       return {
         action: 'pause',
-        message: `已达到本段 Token 预算上限（${this.budget.maxTotalTokens}）`,
+        message: `已达到本段 Token 预算上限（已消耗 ${state.totalTokens}/${this.budget.maxTotalTokens} · 已执行 ${state.turnCount}/${this.budget.maxTurns} 轮 · 工具调用 ${state.toolCallCount}/${this.budget.maxToolCalls} 次 · 已耗时 ${Math.round(elapsedMs / 1000)}/${Math.round(this.budget.maxWallClockMs / 1000)} 秒）`,
         stopReason: 'budget_exhausted',
       };
     }
     if (elapsedMs >= this.budget.maxWallClockMs) {
       return {
         action: 'pause',
-        message: `已达到本段最大执行时长上限（${Math.round(this.budget.maxWallClockMs / 1000)} 秒）`,
+        message: `已达到本段最大执行时长上限（已执行 ${state.turnCount}/${this.budget.maxTurns} 轮 · 工具调用 ${state.toolCallCount}/${this.budget.maxToolCalls} 次 · 已耗时 ${Math.round(elapsedMs / 1000)}/${Math.round(this.budget.maxWallClockMs / 1000)} 秒）`,
         stopReason: 'budget_exhausted',
       };
     }
 
     const turnsLeft = this.budget.maxTurns - state.turnCount;
+    const msLeft = this.budget.maxWallClockMs - elapsedMs;
+    const softTimeWindowMs = Math.min(45_000, this.budget.maxWallClockMs * 0.2);
     if (
       !this.softBudgetNotified &&
       this.budget.softWrapUpTurnsLeft > 0 &&
@@ -131,6 +133,19 @@ export class LoopGuard {
       return {
         action: 'nudge',
         message: `本段仅剩 ${turnsLeft} 轮预算。请优先收束当前正在执行的步骤，调用 update_plan 如实更新进度，并在需要时汇总已完成内容与后续待办。`,
+        reason: 'approaching_budget',
+      };
+    }
+    if (
+      !this.softBudgetNotified &&
+      this.budget.maxWallClockMs > 0 &&
+      msLeft <= softTimeWindowMs
+    ) {
+      this.softBudgetNotified = true;
+      this.recoveryNudges += 1;
+      return {
+        action: 'nudge',
+        message: `本段剩余执行时间不足 ${Math.max(1, Math.round(msLeft / 1000))} 秒。请优先收束当前正在执行的步骤，调用 update_plan 如实更新进度，并基于工具返回的 totalVars/totalMethods 汇总已完成内容与后续待办。`,
         reason: 'approaching_budget',
       };
     }

@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 import type { ComponentConfigModel } from '@aigen-designer/types';
 
 import { mount } from '@vue/test-utils';

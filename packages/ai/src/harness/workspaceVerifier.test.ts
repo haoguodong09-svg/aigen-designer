@@ -305,4 +305,404 @@ describe('verifyWorkspaceSchema', () => {
       ),
     ).toBe(true);
   });
+
+  it('检测嵌套 {{ }}、未声明 vars、占位文本、descriptions span、不可达 modal、table 分页无 on.change 与 number 钳制冲突', () => {
+    const schema = {
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'h_default',
+              label: '标题',
+              props: { text: '标题文本' },
+              type: 'heading',
+            },
+            {
+              id: 'desc_bad',
+              props: {
+                column: 2,
+                items: [
+                  { label: '订单号', value: '{{ vars.orderNo }}' },
+                  {
+                    label: '客户',
+                    value: {
+                      type: 'JSExpression',
+                      value: 'vars.missingDetail.customer',
+                    },
+                  },
+                  { label: '地址', span: 3, value: '北京市' },
+                ],
+              },
+              type: 'descriptions',
+            },
+            {
+              id: 'order_table',
+              props: {
+                columns: [
+                  { dataIndex: 'status', key: 'status', title: '状态' },
+                ],
+                dataSource: [],
+                pagination: true,
+                paginationConfig: { total: 14 },
+              },
+              slots: {
+                cell_status: [
+                  { id: 'tag_static', label: '状态标签', type: 'tag' },
+                ],
+              },
+              type: 'table',
+            },
+            {
+              id: 'work_years',
+              input: true,
+              props: { max: 60, min: 0 },
+              rules: [{ max: 60, message: '0~60', min: 0, type: 'number' }],
+              type: 'number',
+            },
+            {
+              id: 'orphan_modal',
+              props: {},
+              type: 'modal',
+            },
+          ],
+        },
+      ],
+      vars: {
+        orderList: [],
+      },
+    } as unknown as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(warnings.some((w) => w.includes('h_default'))).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w.includes('desc_bad') && w.includes('items[0].value'),
+      ),
+    ).toBe(true);
+    expect(warnings.some((w) => w.includes('vars.missingDetail'))).toBe(true);
+    expect(
+      warnings.some((w) => w.includes('desc_bad') && w.includes('span')),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes('tag_static') && w.includes('状态标签')),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w.includes('order_table') && w.includes('on.change'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes('work_years') && w.includes('钳制')),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w.includes('orphan_modal') && w.includes('无法打开'),
+      ),
+    ).toBe(true);
+  });
+
+  it('检测 alert 缺失 props.message/description 以及误将文案放入 children', () => {
+    const schema = {
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'alert_children',
+              props: { message: '', type: 'success' },
+              type: 'alert',
+              children: [
+                { id: 'p_msg', props: { text: '提交成功' }, type: 'p' },
+              ],
+            },
+            {
+              id: 'alert_empty',
+              props: { type: 'info' },
+              type: 'alert',
+            },
+            {
+              id: 'alert_ok',
+              props: { message: '已保存', type: 'success' },
+              type: 'alert',
+            },
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(
+      warnings.some(
+        (w) => w.includes('alert_children') && w.includes('children'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('alert_empty') &&
+          w.includes('props.message') &&
+          w.includes('props.description'),
+      ),
+    ).toBe(true);
+    expect(warnings.some((w) => w.includes('alert_ok'))).toBe(false);
+  });
+
+  it('检测独立 pagination 参数签名错配与 modal 标题重复', () => {
+    const schema = {
+      methods: {
+        badPageChange: {
+          type: 'JSFunction',
+          value:
+            'function badPageChange(pagination) { this.vars.page = pagination.current || 1; }',
+        },
+        dualPageChange: {
+          type: 'JSFunction',
+          value:
+            'function dualPageChange(arg, size) { const p = typeof arg === "number" ? arg : arg.current; this.vars.page = p; }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'pag_bad',
+              on: {
+                change: [{ methodName: 'badPageChange', type: 'custom' }],
+              },
+              type: 'pagination',
+            },
+            {
+              id: 'pag_ok',
+              on: {
+                change: [{ methodName: 'dualPageChange', type: 'custom' }],
+              },
+              type: 'pagination',
+            },
+            {
+              id: 'detail_modal',
+              label: '供应商详情',
+              props: {
+                open: { type: 'JSExpression', value: 'vars.showDetail' },
+              },
+              type: 'modal',
+              children: [
+                {
+                  id: 'dup_heading',
+                  props: { text: '供应商详情' },
+                  type: 'heading',
+                },
+              ],
+            },
+            {
+              id: 'desc_modal',
+              label: '客户详情',
+              props: { open: { type: 'JSExpression', value: 'vars.showCust' } },
+              type: 'modal',
+              children: [
+                {
+                  id: 'dup_desc',
+                  props: { column: 1, title: '客户详情', items: [] },
+                  type: 'descriptions',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      vars: { page: 1, showCust: false, showDetail: false },
+    } as unknown as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(
+      warnings.some(
+        (w) => w.includes('badPageChange') && w.includes('(page, pageSize)'),
+      ),
+    ).toBe(true);
+    expect(warnings.some((w) => w.includes('dualPageChange'))).toBe(false);
+    expect(
+      warnings.some(
+        (w) => w.includes('detail_modal') && w.includes('标题重复'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes('desc_modal') && w.includes('标题重复')),
+    ).toBe(true);
+  });
+
+  it('检测 V7-P0-01 表格插槽裸字符串参数、V7-P1-01 查询表单状态断裂与 V7-P2-01 弹窗占位标题', () => {
+    const schema = {
+      methods: {
+        onReset: {
+          type: 'JSFunction',
+          value:
+            'function onReset() { this.vars.keyword = ""; this.vars.statusFilter = ""; }',
+        },
+        onSearch: {
+          type: 'JSFunction',
+          value:
+            'function onSearch() { return this.vars.keyword && this.vars.statusFilter; }',
+        },
+        openDetailModal: {
+          type: 'JSFunction',
+          value: 'function openDetailModal(row) { return row && row.id; }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'query_form',
+              props: { layout: 'inline', name: 'queryForm' },
+              type: 'form',
+              children: [
+                { field: 'keyword', id: 'q_kw', input: true, type: 'input' },
+                { field: 'status', id: 'q_st', input: true, type: 'select' },
+              ],
+            },
+            {
+              id: 'wo_table',
+              props: { columns: [], dataSource: [] },
+              slots: {
+                cell_action: [
+                  {
+                    id: 'btn_detail',
+                    label: '详情',
+                    on: {
+                      click: [
+                        {
+                          args: ['row'],
+                          methodName: 'openDetailModal',
+                          type: 'custom',
+                        },
+                      ],
+                    },
+                    type: 'button',
+                  },
+                  {
+                    id: 'btn_ok',
+                    label: '编辑',
+                    on: {
+                      click: [
+                        {
+                          args: [{ type: 'JSExpression', value: 'row' }],
+                          methodName: 'openDetailModal',
+                          type: 'custom',
+                        },
+                      ],
+                    },
+                    type: 'button',
+                  },
+                ],
+              },
+              type: 'table',
+            },
+            {
+              id: 'form_modal',
+              label: '模态框',
+              props: { open: { type: 'JSExpression', value: 'vars.open' } },
+              type: 'modal',
+            },
+            {
+              id: 'dyn_modal',
+              label: {
+                type: 'JSExpression',
+                value: 'vars.mode === "edit" ? "编辑" : "新增"',
+              },
+              props: { open: { type: 'JSExpression', value: 'vars.open' } },
+              type: 'modal',
+            },
+          ],
+        },
+      ],
+      vars: { keyword: '', mode: 'add', open: false, statusFilter: '' },
+    } as unknown as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('btn_detail') &&
+          w.includes('裸字符串 "row"') &&
+          w.includes('JSExpression'),
+      ),
+    ).toBe(true);
+    expect(warnings.some((w) => w.includes('btn_ok'))).toBe(false);
+    expect(
+      warnings.some((w) => w.includes('onSearch') && w.includes('getData()')),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes('onReset') && w.includes('resetData()')),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w.includes('form_modal') && w.includes('默认占位 "模态框"'),
+      ),
+    ).toBe(true);
+    expect(warnings.some((w) => w.includes('dyn_modal'))).toBe(false);
+  });
+
+  it('检测 Round 8 spell 幻觉字段、变量裸标识符引用、循环依赖及未调用刷新方法', () => {
+    const schema = {
+      methods: {
+        onPageChange: {
+          type: 'JSFunction',
+          value:
+            'function onPageChange(p, ps) { this.vars.page = p; this.vars.pageSize = ps; this.refreshTable(); }',
+        },
+        onSearch: {
+          type: 'JSFunction',
+          value: 'function onSearch() { this.vars.page = 1; }',
+        },
+        refreshTable: {
+          type: 'JSFunction',
+          value: 'function refreshTable() { this.vars.tableData = []; }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [{ id: 'root', type: 'page', children: [] }],
+      vars: {
+        allData: [{ id: '1' }],
+        cycA: { type: 'JSExpression', value: 'vars.cycB + 1' },
+        cycB: { type: 'JSExpression', value: 'vars.cycA + 1' },
+        filteredData: {
+          spell: 'return allData',
+          type: 'JSExpression',
+          value: 'allData',
+        },
+        page: 1,
+        pageSize: 10,
+        tableData: [],
+      },
+    } as unknown as PageSchema;
+
+    const warnings = verifyWorkspaceSchema(schema, noopConfig);
+    expect(
+      warnings.some((w) => w.includes('filteredData') && w.includes('spell')),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w.includes('filteredData') && w.includes('裸标识符'),
+      ),
+    ).toBe(true);
+    expect(warnings.some((w) => w.includes('循环依赖'))).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w.includes('onSearch') && w.includes('refreshTable()'),
+      ),
+    ).toBe(true);
+    expect(warnings.some((w) => w.includes('onPageChange'))).toBe(false);
+  });
 });

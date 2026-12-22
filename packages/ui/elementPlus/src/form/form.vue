@@ -1,13 +1,15 @@
 <script lang="ts" setup>
 import type { ComponentSchema, FormDataModel } from '@aigen-designer/types';
 
-import { computed, onMounted, ref, useAttrs } from 'vue';
+import { computed, nextTick, onMounted, ref, useAttrs } from 'vue';
 
 import { provideBuilderDisabled, useForm } from '@aigen-designer/hooks';
 import { ElForm } from 'element-plus';
 
 interface FormInstance extends InstanceType<typeof ElForm> {
   getData?: () => FormDataModel;
+  notifyFieldChange?: (field: string) => void;
+  notifyFieldsChange?: (fields: string[]) => void;
   resetData: () => void;
   setData?: (data: FormDataModel) => void;
 }
@@ -31,6 +33,7 @@ const attrs = useAttrs();
 provideBuilderDisabled(computed(() => props.disabled));
 
 const form = ref<FormInstance | null>(null);
+let validationSeq = 0;
 const formName =
   props.componentSchema?.props?.name ??
   props.componentSchema?.name ??
@@ -45,11 +48,55 @@ function getData(): FormDataModel {
 }
 
 /**
- * 设置表单数据
+ * 程序化赋值后按变更字段同步校验：仅对当前处于错误态（is-error）的字段执行重新校验
+ */
+function notifyFieldsChange(fields: string[]) {
+  const unique = Array.from(new Set(fields.filter(Boolean)));
+  if (unique.length === 0) return;
+  const formEl = (form.value as any)?.$el as HTMLElement | undefined;
+  if (!formEl) return;
+  const errorFields = unique.filter((field) => {
+    const el = formEl.querySelector(
+      `.el-form-item.is-error label[for="${field}"], .el-form-item.is-error[data-field="${field}"]`,
+    );
+    return Boolean(el);
+  });
+  if (errorFields.length === 0) return;
+  if (typeof form.value?.clearValidate === 'function') {
+    form.value.clearValidate(errorFields);
+  }
+  const seq = ++validationSeq;
+  nextTick(() => {
+    if (seq !== validationSeq) return;
+    if (typeof form.value?.validateField === 'function') {
+      void Promise.resolve(form.value.validateField(errorFields)).catch(() => {
+        // 校验失败保留最新字段级错误提示
+      });
+    }
+  });
+}
+
+function notifyFieldChange(field: string) {
+  if (!field) return;
+  notifyFieldsChange([field]);
+}
+
+/**
+ * 设置表单数据（对比实际变更键并同步校验状态）
  * @param data
  */
 function setData(data: FormDataModel) {
-  Object.assign(formData, data);
+  if (!data || typeof data !== 'object') return;
+  const changedKeys: string[] = [];
+  for (const key of Object.keys(data)) {
+    if (!Object.is(formData[key], data[key])) {
+      changedKeys.push(key);
+    }
+    formData[key] = data[key];
+  }
+  if (changedKeys.length > 0) {
+    notifyFieldsChange(changedKeys);
+  }
 }
 
 /**
@@ -63,6 +110,7 @@ function resetData() {
  * 校验表单数据
  */
 function validate() {
+  validationSeq += 1;
   return form.value?.validate();
 }
 
@@ -82,6 +130,8 @@ onMounted(async () => {
     form.value.getData = getData;
     form.value.setData = setData;
     form.value.resetData = resetData;
+    form.value.notifyFieldChange = notifyFieldChange;
+    form.value.notifyFieldsChange = notifyFieldsChange;
     return false;
   }
 });
@@ -116,6 +166,8 @@ const children = computed(() => {
 defineExpose({
   form,
   getData,
+  notifyFieldChange,
+  notifyFieldsChange,
   reset: resetData,
   resetData,
   setData,

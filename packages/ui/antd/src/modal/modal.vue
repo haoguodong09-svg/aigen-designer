@@ -19,6 +19,8 @@ const props = withDefaults(
     footer?: boolean;
     hideConfirm?: boolean;
     okText?: string;
+    open?: boolean;
+    visible?: boolean;
     width?: string;
   }>(),
   {
@@ -30,10 +32,12 @@ const props = withDefaults(
     fixedHeight: true,
     footer: true,
     okText: '确定',
+    open: undefined,
+    visible: undefined,
     width: undefined,
   },
 );
-const emits = defineEmits(['ok', 'close', 'update:modelValue']);
+const emits = defineEmits(['ok', 'close', 'update:modelValue', 'update:open']);
 const versionArray = version.split('.');
 const firstNumber = Number.parseInt(versionArray[0]);
 
@@ -86,6 +90,8 @@ const getProps = computed<Record<string, any>>(() => {
   const {
     'data-aigen-id': _dataId,
     modelValue: _mv,
+    open: _open,
+    visible: _visible,
     ...restAttrs
   } = attrs as Record<string, any>;
 
@@ -121,6 +127,10 @@ const getProps = computed<Record<string, any>>(() => {
     getContainer: isInteractiveCanvasMode.value
       ? () => teleportContainer.value || false
       : undefined,
+    // 禁用依赖 vc-motion JS/rAF 状态机的缩放与淡入过渡，改由 index.less 纯 CSS keyframes 淡入，
+    // 根除快速开关或后台节流时 ant-zoom-enter-start 停留在 opacity: 0 及进出场 class 叠加
+    maskTransitionName: '',
+    transitionName: '',
     width: resolvedWidth.value,
     wrapClassName: isInteractiveCanvasMode.value
       ? 'aigen-modal-ant aigen-modal-runtime aigen-modal-in-canvas-wrap'

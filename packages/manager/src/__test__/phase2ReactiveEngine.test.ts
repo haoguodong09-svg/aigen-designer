@@ -293,6 +293,45 @@ describe('Phase 2: 响应式规则引擎与双轨兼容解析测试', () => {
       expect(pageManager.reactiveStateMap['default:input_1']).toBeUndefined();
     });
 
+    it('pageManager 集成：页面变量 submitSuccess 变化可驱动 success_alert 显隐（REG-003）', async () => {
+      const pageManager = createPageManager();
+      pageManager.setPageSchema({
+        reactiveRules: [
+          {
+            condition: {
+              items: [{ field: 'submitSuccess', operator: '==', value: true }],
+              logic: 'AND',
+            },
+            effects: { hidden: false },
+            elseEffects: { hidden: true },
+            enabled: true,
+            id: 'rule_success_alert',
+            targetField: 'success_alert',
+          },
+        ],
+        schemas: [
+          {
+            id: 'success_alert',
+            label: '提交成功',
+            props: { message: '提交成功', type: 'success' },
+            type: 'alert',
+          },
+        ],
+        vars: { submitSuccess: false },
+      });
+
+      await nextTick();
+      expect(pageManager.reactiveStateMap['default:success_alert']).toEqual({
+        hidden: true,
+      });
+
+      pageManager.setVar('submitSuccess', true);
+      await nextTick();
+      expect(pageManager.reactiveStateMap['default:success_alert']).toEqual({
+        hidden: false,
+      });
+    });
+
     it('pageManager 集成：computedValue 支持按组件 id 解析字段并写入页面级数据', async () => {
       const pageManager = createPageManager();
       pageManager.setPageSchema({

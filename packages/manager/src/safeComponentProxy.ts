@@ -61,6 +61,9 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
       // 策略 B: 状态操作支持待决排队 (Queue-and-Replay)
       const QUEUEABLE_COMMANDS = [
         'setValue',
+        'setData',
+        'resetData',
+        'clearValidate',
         'setFormData',
         'setSelection',
         'setOptions',

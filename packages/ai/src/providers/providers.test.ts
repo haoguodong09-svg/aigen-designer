@@ -481,4 +481,113 @@ describe('provider adapters', () => {
     expect(headers.Authorization).toBe('Bearer sk-test-key-0001');
     expect(headers['X-AI-Protocol']).toBe('openai-chat');
   });
+
+  it('deepSeek 思考模式下多轮 tool_calls 历史保留 reasoning_content 避免 HTTP 400', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(makeStreamResponse(['data: [DONE]\n\n']));
+
+    for await (const _e of createDefaultProviderRegistry()
+      .get('openai-chat')
+      .streamChat({
+        messages: [
+          { content: '生成订单列表', createdAt: 1, id: 'u1', role: 'user' },
+          {
+            content: '',
+            createdAt: 2,
+            id: 'a1',
+            reasoningContent: '先查组件详情',
+            role: 'assistant',
+            toolCalls: [{ arguments: '{}', id: 'tc1', name: 'get_vars' }],
+          },
+          {
+            content: '{"ok":true}',
+            createdAt: 3,
+            id: 't1',
+            role: 'tool',
+            toolCallId: 'tc1',
+          },
+        ],
+        model: 'DeepSeek-V4.1-Flash-1214-Event',
+        provider: makeProvider({
+          id: 'deepseek',
+          presetId: 'deepseek',
+          protocol: 'openai-chat',
+        }),
+        thinkingEnabled: true,
+      })) {
+      // consume
+    }
+
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
+    const assistantMsg = body.messages.find(
+      (m: Record<string, unknown>) => m.role === 'assistant',
+    );
+    expect(assistantMsg.reasoning_content).toBe('先查组件详情');
+  });
+
+  it('thinkingEnabled=false 不注入 reasoning_content，且通用 HTTP 400 Invalid request parameters 自动剥离恢复重试（REG-001）', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              message:
+                'Invalid request parameters. Please check the request parameters.',
+            },
+          }),
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(makeStreamResponse(['data: [DONE]\n\n']));
+
+    for await (const _e of createDefaultProviderRegistry()
+      .get('openai-chat')
+      .streamChat({
+        messages: [
+          { content: '生成客户列表', createdAt: 1, id: 'u1', role: 'user' },
+          {
+            content: '',
+            createdAt: 2,
+            id: 'a1',
+            reasoningContent: '隐式思考片段',
+            role: 'assistant',
+            toolCalls: [{ arguments: '{"a":1', id: 'tc1', name: 'add_node' }],
+          },
+          {
+            content: '{"ok":false}',
+            createdAt: 3,
+            id: 't1',
+            role: 'tool',
+            toolCallId: 'tc1',
+          },
+        ],
+        model: 'DeepSeek-V4.1-Flash-1214-Event',
+        provider: makeProvider({
+          id: 'deepseek',
+          presetId: 'deepseek',
+          protocol: 'openai-chat',
+        }),
+        thinkingEnabled: false,
+      })) {
+      // consume
+    }
+
+    const firstBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
+    const firstAsst = firstBody.messages.find(
+      (m: Record<string, unknown>) => m.role === 'assistant',
+    );
+    // thinking=false 时不应携带 reasoning_content，且非法截断 JSON 参数已被修复
+    expect('reasoning_content' in firstAsst).toBe(false);
+    expect(() =>
+      JSON.parse(firstAsst.tool_calls[0].function.arguments),
+    ).not.toThrow();
+
+    // 第二次恢复请求已剥离 thinking 与 stream_options 并成功
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const secondBody = JSON.parse(String(fetchSpy.mock.calls[1][1]?.body));
+    expect(secondBody.thinking).toBeUndefined();
+    expect(secondBody.stream_options).toBeUndefined();
+  });
 });

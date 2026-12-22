@@ -96,4 +96,72 @@ describe('aigenForm model binding isolation', () => {
 
     wrapper.unmount();
   });
+
+  it('syncs data-field onto outer .ant-form-item and clears stale error on setData() (REG-002)', async () => {
+    const forms: Record<string, Record<string, unknown>> = {};
+    const pageFormData = reactive<Record<string, unknown>>({});
+    const mockPageManager = {
+      pageFormData,
+      setFormData(data: Record<string, unknown>, name = 'default') {
+        if (forms[name]) {
+          Object.assign(forms[name], data);
+        } else {
+          forms[name] = reactive({ ...data });
+        }
+        return forms[name];
+      },
+    };
+
+    const wrapper = mount(AigenForm, {
+      global: {
+        provide: {
+          [PAGE_MANAGER_KEY as symbol]: mockPageManager,
+        },
+      },
+      props: {
+        componentSchema: {
+          id: 'link_form',
+          props: { name: 'linkForm' },
+          type: 'form',
+        },
+      },
+      slots: {
+        'edit-node': () =>
+          h(
+            AigenFormItem,
+            {
+              field: 'city',
+              label: '工作城市',
+              rules: [{ message: '请选择工作城市', required: true }],
+            },
+            {
+              default: () => h(Input),
+            },
+          ),
+      },
+    });
+    await nextTick();
+
+    const exposed = wrapper.vm as unknown as {
+      setData: (d: Record<string, unknown>) => void;
+      validate: () => Promise<Record<string, unknown>>;
+    };
+
+    // data-field 必须同步到承载 .ant-form-item-has-error 的外层 .ant-form-item
+    const outerItem = wrapper.find('.ant-form-item');
+    expect(outerItem.attributes('data-field')).toBe('city');
+
+    await expect(exposed.validate()).rejects.toBeDefined();
+    await nextTick();
+    expect(outerItem.classes()).toContain('ant-form-item-has-error');
+
+    // 批量 setData 赋值后应自动触发该错误字段的重校验并立即清除红框错误
+    exposed.setData({ city: '北京' });
+    await nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await nextTick();
+    expect(outerItem.classes()).not.toContain('ant-form-item-has-error');
+
+    wrapper.unmount();
+  });
 });

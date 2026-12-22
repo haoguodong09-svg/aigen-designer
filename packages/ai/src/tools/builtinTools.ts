@@ -164,7 +164,7 @@ function validateSubtreeTypes(
   if (!node.type || typeof node.type !== 'string' || !node.type.trim()) {
     const extraHint =
       'node' in (node as unknown as Record<string, unknown>)
-        ? '（请勿在 children 内再包裹一层 node 对象）'
+        ? '（请勿在 children 内再包裹一层 node 对象；正确示例：{ "type": "form", "id": "f1", "children": [{ "type": "input", "field": "name", "label": "姓名", "input": true }] }）'
         : '';
     return `${path} 缺少合法的 type 字段${extraHint}`;
   }
@@ -234,10 +234,119 @@ function hasDangerousSegment(path: string): boolean {
     .some((seg) => DANGEROUS_KEYS.has(seg));
 }
 
+function validateVarDefinition(
+  name: string,
+  value: unknown,
+  knownVarNames: Set<string>,
+): null | string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const obj = value as Record<string, unknown>;
+  if ('spell' in obj) {
+    return `变量 "${name}" 包含非标准 spell 字段（运行时不会执行 spell）。请改为：① 普通初值（如 [] / 0）并在 refreshTable() 方法中统一计算；或 ② 使用 { defaultValue, accessor: { getter: { type: "JSFunction", value: "function getter() { return ...; }" } } }`;
+  }
+  const exprObj =
+    obj.type === 'JSExpression' && typeof obj.value === 'string'
+      ? (obj as { type: 'JSExpression'; value: string })
+      : obj.defaultValue &&
+          typeof obj.defaultValue === 'object' &&
+          !Array.isArray(obj.defaultValue) &&
+          (obj.defaultValue as Record<string, unknown>).type ===
+            'JSExpression' &&
+          typeof (obj.defaultValue as Record<string, unknown>).value ===
+            'string'
+        ? (obj.defaultValue as { type: 'JSExpression'; value: string })
+        : null;
+  if (exprObj) {
+    const stripped = exprObj.value.replaceAll(
+      /(['"`])(?:\\.|(?!\1)[^\\])*\1/g,
+      '""',
+    );
+    const bareHits: string[] = [];
+    for (const candidate of knownVarNames) {
+      if (candidate === name) continue;
+      const bareRe = new RegExp(`(?<![.\\w$])${candidate}(?!\\s*[:\\w$])`);
+      const prefixedRe = new RegExp(`(?<![.\\w$])vars\\.${candidate}\\b`);
+      if (bareRe.test(stripped) && !prefixedRe.test(stripped)) {
+        bareHits.push(candidate);
+      }
+    }
+    if (bareHits.length > 0) {
+      return `变量 "${name}" 的 JSExpression "${exprObj.value.slice(0, 60)}" 直接引用了裸标识符（${bareHits.join(', ')}）。表达式作用域必须加 vars. 前缀（如 vars.${bareHits[0]}），或改用普通初值 + refreshTable() 方法`;
+    }
+  }
+  return null;
+}
+
 function validateJsFunctionCode(code: string): null | string {
   const trimmed = code.trim();
   if (!trimmed) return '方法代码不能为空';
   return validateAccessorCode(trimmed);
+}
+
+const ALLOWED_REACTIVE_EFFECT_KEYS = new Set([
+  'computedValue',
+  'disabled',
+  'hidden',
+  'options',
+  'readonly',
+  'required',
+]);
+
+function validateReactiveRuleInput(
+  rule: unknown,
+): { error: string; ok: false } | { ok: true; rule: ReactiveRule } {
+  const r = rule as null | Record<string, unknown>;
+  if (!r || typeof r !== 'object' || !r.targetField || !r.effects) {
+    return {
+      error:
+        '联动规则缺少 targetField 或 effects；正确示例：{ "id": "r1", "targetField": "city", "condition": { "logic": "AND", "items": [{ "field": "dept", "operator": "==", "value": "研发部" }] }, "effects": { "hidden": false } }',
+      ok: false,
+    };
+  }
+  const validateEffectsObj = (obj: unknown, label: string): null | string => {
+    if (Array.isArray(obj) || typeof obj !== 'object' || obj === null) {
+      return `${label} 必须是普通对象（如 { hidden: false, required: true }），不能是数组`;
+    }
+    for (const key of Object.keys(obj as Record<string, unknown>)) {
+      if (!ALLOWED_REACTIVE_EFFECT_KEYS.has(key)) {
+        const hint = key === 'visible' ? '（请改用 hidden: !visible）' : '';
+        return `${label} 包含不支持的键 "${key}"${hint}，合法键仅限: hidden/disabled/readonly/required/computedValue/options`;
+      }
+    }
+    return null;
+  };
+  const effectsErr = validateEffectsObj(r.effects, 'effects');
+  if (effectsErr) return { error: effectsErr, ok: false };
+  if (r.elseEffects !== undefined) {
+    const elseErr = validateEffectsObj(r.elseEffects, 'elseEffects');
+    if (elseErr) return { error: elseErr, ok: false };
+  }
+  if (r.condition !== undefined) {
+    const cond = r.condition as Record<string, unknown>;
+    if (
+      !cond ||
+      typeof cond !== 'object' ||
+      Array.isArray(cond) ||
+      !Array.isArray(cond.items)
+    ) {
+      return {
+        error:
+          'condition 格式非法：必须是 { logic: "AND" | "OR", items: [{ field, operator, value? }] }，不能是扁平对象；示例：{ "logic": "AND", "items": [{ "field": "dept", "operator": "==", "value": "研发部" }] }（支持读取 formData 或 vars）',
+        ok: false,
+      };
+    }
+  }
+  const typedRule = r as unknown as ReactiveRule;
+  return {
+    ok: true,
+    rule: {
+      ...deepClone(typedRule),
+      enabled: typedRule.enabled ?? true,
+      id: typedRule.id || `rule_${getUUID(6)}`,
+    },
+  };
 }
 
 /**
@@ -538,6 +647,23 @@ export function createBuiltinTools(
           let newNode: ComponentSchema;
 
           if (item.node && typeof item.node === 'object') {
+            const conflictingKeys = [
+              'children',
+              'field',
+              'label',
+              'on',
+              'props',
+              'rules',
+              'type',
+            ].filter((k) => item[k] !== undefined);
+            if (conflictingKeys.length > 0) {
+              results.push({
+                error: `参数冲突：传入了 node 的同时又传了顶层 [${conflictingKeys.join(', ')}]，请勿混用。请统一使用扁平结构：{ "type": "form", "id": "f1", "children": [{ "type": "input", "field": "name", "label": "姓名", "input": true }] }`,
+                index,
+                ok: false,
+              });
+              continue;
+            }
             const normalizedList = normalizeAiNodeList([
               deepClone(item.node as ComponentSchema),
             ]);
@@ -858,6 +984,201 @@ export function createBuiltinTools(
       },
     },
 
+    {
+      description:
+        '批量删除多个节点及其子树（危险操作，自动跳过根节点，单次确认并仅产生一条撤销记录）',
+      domain: 'canvas',
+      execute(args) {
+        const rawIds = Array.isArray(args.ids) ? args.ids : [];
+        const uniqueIds = Array.from(
+          new Set(rawIds.map((v) => String(v ?? '').trim()).filter(Boolean)),
+        );
+        if (uniqueIds.length === 0) {
+          return { error: 'ids 不能为空数组', ok: false };
+        }
+        const rootId = bridge.pageSchema.schemas?.[0]?.id;
+        const deletedIds: string[] = [];
+        const skipped: Array<{ id: string; reason: string }> = [];
+        let totalRemoved = 0;
+
+        for (const id of uniqueIds) {
+          if (id === 'root' || (rootId && id === rootId)) {
+            skipped.push({ id, reason: '禁止删除页面根节点' });
+            continue;
+          }
+          const removed = removeSchemaById(bridge.pageSchema.schemas, id);
+          if (!removed) {
+            skipped.push({ id, reason: '节点不存在或已随父节点删除' });
+            continue;
+          }
+          totalRemoved += countSubtreeNodes(removed);
+          deletedIds.push(id);
+        }
+
+        if (
+          deletedIds.length > 0 &&
+          bridge.state.selectedNode?.id &&
+          !findSchemaById(
+            bridge.pageSchema.schemas,
+            bridge.state.selectedNode.id,
+          )
+        ) {
+          bridge.setSelectedNode(bridge.pageSchema.schemas[0]);
+        }
+
+        if (deletedIds.length > 0) {
+          bridge.pushHistory(`AI 批量删除 ${deletedIds.length} 个组件`, true);
+        }
+
+        return {
+          data: {
+            deletedCount: deletedIds.length,
+            deletedIds,
+            skipped,
+            totalRemovedNodes: totalRemoved,
+          },
+          ...(deletedIds.length === 0 ? { error: '没有可删除的有效节点' } : {}),
+          mutated: deletedIds.length > 0,
+          ok: deletedIds.length > 0,
+        };
+      },
+      name: 'batch_delete_nodes',
+      parameters: {
+        properties: {
+          ids: {
+            description: '待删除的节点 ID 列表',
+            type: 'array',
+            items: { type: 'string' },
+          },
+        },
+        required: ['ids'],
+        type: 'object',
+      },
+      riskLevel: 'destructive',
+      summarizeImpact(args) {
+        const ids = Array.isArray(args.ids)
+          ? args.ids.map(String).filter(Boolean)
+          : [];
+        return {
+          details: [
+            `待删除节点数: ${ids.length}`,
+            `节点列表: ${ids.slice(0, 10).join(', ')}${ids.length > 10 ? '…' : ''}`,
+          ],
+          headline: `批量删除 ${ids.length} 个组件节点`,
+          riskLevel: 'destructive',
+        };
+      },
+    },
+    {
+      description:
+        '一键清空旧页面业务内容（用于整页重构/替换非空画布，单次确认、单个检查点、级联清理节点/变量/方法/联动规则，保留根节点）',
+      domain: 'canvas',
+      execute(args) {
+        const clearNodes = args.clearNodes !== false;
+        const clearVars = args.clearVars !== false;
+        const clearMethods = args.clearMethods !== false;
+        const clearReactiveRules = args.clearReactiveRules !== false;
+
+        const summary = {
+          clearedMethods: 0,
+          clearedNodes: 0,
+          clearedRules: 0,
+          clearedVars: 0,
+        };
+
+        const root = bridge.pageSchema.schemas?.[0];
+        if (clearNodes && root) {
+          summary.clearedNodes = Math.max(0, countSubtreeNodes(root) - 1);
+          root.children = [];
+          if (root.slots) {
+            for (const key of Object.keys(root.slots)) {
+              root.slots[key] = [];
+            }
+          }
+          bridge.setSelectedNode(root);
+        }
+        if (clearVars && bridge.pageSchema.vars) {
+          summary.clearedVars = Object.keys(bridge.pageSchema.vars).length;
+          bridge.pageSchema.vars = {};
+          bridge.applyVarsSchema?.(bridge.pageSchema.vars);
+        }
+        if (clearMethods && bridge.pageSchema.methods) {
+          summary.clearedMethods = Object.keys(
+            bridge.pageSchema.methods,
+          ).length;
+          bridge.pageSchema.methods = {};
+          bridge.setPageMethods?.(bridge.pageSchema.methods, false);
+        }
+        if (
+          clearReactiveRules &&
+          Array.isArray(bridge.pageSchema.reactiveRules)
+        ) {
+          summary.clearedRules = bridge.pageSchema.reactiveRules.length;
+          bridge.pageSchema.reactiveRules = [];
+          bridge.evaluateAllRules?.();
+        }
+
+        const totalCleared =
+          summary.clearedNodes +
+          summary.clearedVars +
+          summary.clearedMethods +
+          summary.clearedRules;
+        if (totalCleared > 0) {
+          bridge.pushHistory('AI 清空旧页面内容', true);
+        }
+
+        return {
+          data: summary,
+          mutated: totalCleared > 0,
+          ok: true,
+        };
+      },
+      name: 'reset_canvas_content',
+      parameters: {
+        properties: {
+          clearMethods: {
+            description: '是否清空 pageSchema.methods，默认 true',
+            type: 'boolean',
+          },
+          clearNodes: {
+            description: '是否清空根节点下的所有子节点，默认 true',
+            type: 'boolean',
+          },
+          clearReactiveRules: {
+            description: '是否清空 pageSchema.reactiveRules，默认 true',
+            type: 'boolean',
+          },
+          clearVars: {
+            description: '是否清空 pageSchema.vars，默认 true',
+            type: 'boolean',
+          },
+        },
+        type: 'object',
+      },
+      riskLevel: 'destructive',
+      summarizeImpact(args) {
+        const overview = computePageOverview(bridge);
+        const parts: string[] = [];
+        if (args.clearNodes !== false) {
+          parts.push(`清空子节点: ${Math.max(0, overview.nodeCount - 1)} 个`);
+        }
+        if (args.clearVars !== false) {
+          parts.push(`清空状态变量: ${overview.varNames.length} 个`);
+        }
+        if (args.clearMethods !== false) {
+          parts.push(`清空页面方法: ${overview.methodNames.length} 个`);
+        }
+        if (args.clearReactiveRules !== false) {
+          parts.push(`清空联动规则: ${overview.reactiveRuleCount} 条`);
+        }
+        return {
+          details: parts.length > 0 ? parts : ['无待清空内容'],
+          headline: '一键清空当前页面业务内容（保留根节点）',
+          riskLevel: 'destructive',
+        };
+      },
+    },
+
     // ── 4. 物料知识域 ──
     {
       description:
@@ -912,7 +1233,8 @@ export function createBuiltinTools(
       riskLevel: 'read',
     },
     {
-      description: '新增或更新页面状态变量（校验 JS 标识符与保留关键字）',
+      description:
+        '新增或更新页面状态变量（校验 JS 标识符与保留关键字；严禁非标准 spell 字段，JSExpression 初值访问其他变量须加 vars. 前缀）',
       domain: 'vars',
       execute(args) {
         const name = String(args.name ?? '').trim();
@@ -924,11 +1246,21 @@ export function createBuiltinTools(
         }
         bridge.pageSchema.vars ??= {};
         const coercedValue = coerceVarInitialValue(args.value);
+        const knownVarNames = new Set(Object.keys(bridge.pageSchema.vars));
+        knownVarNames.add(name);
+        const varErr = validateVarDefinition(name, coercedValue, knownVarNames);
+        if (varErr) {
+          return { error: varErr, ok: false };
+        }
         bridge.pageSchema.vars[name] = deepClone(coercedValue);
         bridge.applyVarsSchema?.(bridge.pageSchema.vars);
         bridge.pushHistory('AI 修改变量', true);
         return {
-          data: { name, value: coercedValue },
+          data: {
+            name,
+            totalVars: Object.keys(bridge.pageSchema.vars).length,
+            value: coercedValue,
+          },
           mutated: true,
           ok: true,
         };
@@ -947,12 +1279,106 @@ export function createBuiltinTools(
       riskLevel: 'write',
     },
     {
+      description:
+        '批量新增或更新多个页面状态变量（一次调用完成全部变量初始化，仅触发一次 applyVarsSchema 与一条撤销记录；严禁 spell 字段与缺少 vars. 前缀的裸变量引用）',
+      domain: 'vars',
+      execute(args) {
+        const rawItems = Array.isArray(args.items) ? args.items : [];
+        if (rawItems.length === 0) {
+          return { error: 'items 不能为空数组', ok: false };
+        }
+        bridge.pageSchema.vars ??= {};
+        const knownVarNames = new Set(Object.keys(bridge.pageSchema.vars));
+        for (const raw of rawItems) {
+          const n = String(
+            ((raw ?? {}) as Record<string, unknown>).name ?? '',
+          ).trim();
+          if (IDENTIFIER_REGEX.test(n) && !RESERVED_KEYWORDS.has(n)) {
+            knownVarNames.add(n);
+          }
+        }
+        const results: Array<{
+          error?: string;
+          name: string;
+          ok: boolean;
+        }> = [];
+        let updatedCount = 0;
+        for (const raw of rawItems) {
+          const item = (raw ?? {}) as Record<string, unknown>;
+          const name = String(item.name ?? '').trim();
+          if (!IDENTIFIER_REGEX.test(name) || RESERVED_KEYWORDS.has(name)) {
+            results.push({
+              error: `非法变量名 "${name}"：需为有效 JS 标识符且非保留字`,
+              name,
+              ok: false,
+            });
+            continue;
+          }
+          const coercedValue = coerceVarInitialValue(item.value);
+          const varErr = validateVarDefinition(
+            name,
+            coercedValue,
+            knownVarNames,
+          );
+          if (varErr) {
+            results.push({ error: varErr, name, ok: false });
+            continue;
+          }
+          bridge.pageSchema.vars[name] = deepClone(coercedValue);
+          updatedCount += 1;
+          results.push({ name, ok: true });
+        }
+        if (updatedCount > 0) {
+          bridge.applyVarsSchema?.(bridge.pageSchema.vars);
+          bridge.pushHistory(`AI 批量修改 ${updatedCount} 个变量`, true);
+        }
+        return {
+          data: {
+            failedCount: rawItems.length - updatedCount,
+            results,
+            totalVars: Object.keys(bridge.pageSchema.vars).length,
+            updatedCount,
+          },
+          ...(updatedCount === 0 ? { error: '批量修改变量全部失败' } : {}),
+          mutated: updatedCount > 0,
+          ok: updatedCount > 0,
+        };
+      },
+      name: 'batch_upsert_vars',
+      parameters: {
+        properties: {
+          items: {
+            description: '待写入的变量数组：[{ name, value }]',
+            type: 'array',
+            items: {
+              properties: {
+                name: { type: 'string' },
+                value: {
+                  description: 'JSON 初值或 JSExpression/StateAccessor 对象',
+                },
+              },
+              required: ['name'],
+              type: 'object',
+            },
+          },
+        },
+        required: ['items'],
+        type: 'object',
+      },
+      riskLevel: 'write',
+    },
+    {
       description: '删除页面状态变量（危险操作，确认卡片会展示引用处数）',
       domain: 'vars',
       execute(args) {
         const name = String(args.name ?? '').trim();
         if (!bridge.pageSchema.vars || !(name in bridge.pageSchema.vars)) {
-          return { error: `变量不存在: ${name}`, ok: false };
+          const existing = Object.keys(bridge.pageSchema.vars ?? {});
+          return {
+            data: { existingNames: existing },
+            error: `变量不存在: ${name}${existing.length > 0 ? `（当前变量: ${existing.join(', ')}）` : '（当前无变量）'}`,
+            ok: false,
+          };
         }
         const refs = countAllVariableRefs(bridge.pageSchema)[name] ?? 0;
         delete bridge.pageSchema.vars[name];
@@ -1001,7 +1427,7 @@ export function createBuiltinTools(
     },
     {
       description:
-        '新增或修改页面 JS 方法（强约束为 { type: "JSFunction", value: string }）。方法内 this 仅提供 find(id)/find(value, field)、state、pluginManager、publicMethods（严禁使用 this.$form / this.$message / this.$refs）；绑定事件请写入节点 node.on: { eventName: [{ type: "custom", methodName }] }',
+        '新增或修改页面 JS 方法（强约束为 { type: "JSFunction", value: string }）。方法内 this 提供兄弟方法（如 this.refreshTable()）、this.vars、this.find(id)/find(value, field)、state、pluginManager、publicMethods（严禁使用 this.$form / this.$message / this.$refs）；绑定事件请写入节点 node.on: { eventName: [{ type: "custom", methodName }] }',
       domain: 'methods',
       execute(args) {
         const name = String(args.name ?? '').trim();
@@ -1020,7 +1446,14 @@ export function createBuiltinTools(
         };
         bridge.setPageMethods?.(bridge.pageSchema.methods, false);
         bridge.pushHistory('AI 修改页面 JS', true);
-        return { data: { name }, mutated: true, ok: true };
+        return {
+          data: {
+            name,
+            totalMethods: Object.keys(bridge.pageSchema.methods).length,
+          },
+          mutated: true,
+          ok: true,
+        };
       },
       name: 'upsert_method',
       parameters: {
@@ -1037,6 +1470,83 @@ export function createBuiltinTools(
       riskLevel: 'write',
     },
     {
+      description:
+        '批量新增或更新多个页面 JS 方法（一次调用完成全部方法定义并仅编译一次，大幅减少 CRUD 轮数；支持 this.<methodName>() 兄弟方法互调与 this.vars）',
+      domain: 'methods',
+      execute(args) {
+        const rawItems = Array.isArray(args.items) ? args.items : [];
+        if (rawItems.length === 0) {
+          return { error: 'items 不能为空数组', ok: false };
+        }
+        bridge.pageSchema.methods ??= {};
+        const results: Array<{
+          error?: string;
+          name: string;
+          ok: boolean;
+        }> = [];
+        let updatedCount = 0;
+        for (const raw of rawItems) {
+          const item = (raw ?? {}) as Record<string, unknown>;
+          const name = String(item.name ?? '').trim();
+          const code = String(item.code ?? '');
+          if (!IDENTIFIER_REGEX.test(name) || RESERVED_KEYWORDS.has(name)) {
+            results.push({ error: `非法方法名 "${name}"`, name, ok: false });
+            continue;
+          }
+          const syntaxErr = validateJsFunctionCode(code);
+          if (syntaxErr) {
+            results.push({
+              error: `方法语法错误: ${syntaxErr}`,
+              name,
+              ok: false,
+            });
+            continue;
+          }
+          bridge.pageSchema.methods[name] = {
+            type: 'JSFunction',
+            value: code.trim(),
+          };
+          updatedCount += 1;
+          results.push({ name, ok: true });
+        }
+        if (updatedCount > 0) {
+          bridge.setPageMethods?.(bridge.pageSchema.methods, false);
+          bridge.pushHistory(`AI 批量修改 ${updatedCount} 个页面方法`, true);
+        }
+        return {
+          data: {
+            failedCount: rawItems.length - updatedCount,
+            results,
+            totalMethods: Object.keys(bridge.pageSchema.methods).length,
+            updatedCount,
+          },
+          ...(updatedCount === 0 ? { error: '批量修改方法全部失败' } : {}),
+          mutated: updatedCount > 0,
+          ok: updatedCount > 0,
+        };
+      },
+      name: 'batch_upsert_methods',
+      parameters: {
+        properties: {
+          items: {
+            description: '待写入的方法数组：[{ name, code }]',
+            type: 'array',
+            items: {
+              properties: {
+                code: { type: 'string' },
+                name: { type: 'string' },
+              },
+              required: ['name', 'code'],
+              type: 'object',
+            },
+          },
+        },
+        required: ['items'],
+        type: 'object',
+      },
+      riskLevel: 'write',
+    },
+    {
       description: '删除页面 JS 方法（危险操作，需用户确认）',
       domain: 'methods',
       execute(args) {
@@ -1045,7 +1555,12 @@ export function createBuiltinTools(
           !bridge.pageSchema.methods ||
           !(name in bridge.pageSchema.methods)
         ) {
-          return { error: `方法不存在: ${name}`, ok: false };
+          const existing = Object.keys(bridge.pageSchema.methods ?? {});
+          return {
+            data: { existingNames: existing },
+            error: `方法不存在: ${name}${existing.length > 0 ? `（当前方法: ${existing.join(', ')}）` : '（当前无方法）'}`,
+            ok: false,
+          };
         }
         delete bridge.pageSchema.methods[name];
         bridge.setPageMethods?.(bridge.pageSchema.methods, false);
@@ -1070,66 +1585,32 @@ export function createBuiltinTools(
 
     // ── 7. 联动与页面元数据域 ──
     {
+      description:
+        '读取页面全部声明式响应式联动规则（pageSchema.reactiveRules），返回每条规则的精确 ID、targetField、condition 与 effects',
+      domain: 'linkage',
+      execute() {
+        const rules = bridge.pageSchema.reactiveRules ?? [];
+        return {
+          data: {
+            count: rules.length,
+            rules: deepClone(rules),
+          },
+          ok: true,
+        };
+      },
+      name: 'get_reactive_rules',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'read',
+    },
+    {
       description: '新增或更新声明式响应式联动规则（pageSchema.reactiveRules）',
       domain: 'linkage',
       execute(args) {
-        const rule = args.rule as unknown as Record<string, unknown>;
-        if (!rule?.targetField || !rule?.effects) {
-          return { error: '联动规则缺少 targetField 或 effects', ok: false };
+        const checked = validateReactiveRuleInput(args.rule);
+        if (!checked.ok) {
+          return { error: checked.error, ok: false };
         }
-        const ALLOWED_EFFECT_KEYS = new Set([
-          'computedValue',
-          'disabled',
-          'hidden',
-          'options',
-          'readonly',
-          'required',
-        ]);
-        const validateEffectsObj = (
-          obj: unknown,
-          label: string,
-        ): null | string => {
-          if (Array.isArray(obj) || typeof obj !== 'object' || obj === null) {
-            return `${label} 必须是普通对象（如 { hidden: false, required: true }），不能是数组`;
-          }
-          for (const key of Object.keys(obj as Record<string, unknown>)) {
-            if (!ALLOWED_EFFECT_KEYS.has(key)) {
-              const hint =
-                key === 'visible' ? '（请改用 hidden: !visible）' : '';
-              return `${label} 包含不支持的键 "${key}"${hint}，合法键仅限: hidden/disabled/readonly/required/computedValue/options`;
-            }
-          }
-          return null;
-        };
-
-        const effectsErr = validateEffectsObj(rule.effects, 'effects');
-        if (effectsErr) return { error: effectsErr, ok: false };
-        if (rule.elseEffects !== undefined) {
-          const elseErr = validateEffectsObj(rule.elseEffects, 'elseEffects');
-          if (elseErr) return { error: elseErr, ok: false };
-        }
-        if (rule.condition !== undefined) {
-          const cond = rule.condition as Record<string, unknown>;
-          if (
-            !cond ||
-            typeof cond !== 'object' ||
-            Array.isArray(cond) ||
-            !Array.isArray(cond.items)
-          ) {
-            return {
-              error:
-                'condition 格式非法：必须是 { logic: "AND" | "OR", items: [{ field, operator, value? }] }，不能是扁平 { field, operator, value } 对象',
-              ok: false,
-            };
-          }
-        }
-
-        const typedRule = rule as unknown as ReactiveRule;
-        const normalized: ReactiveRule = {
-          ...deepClone(typedRule),
-          enabled: typedRule.enabled ?? true,
-          id: typedRule.id || `rule_${getUUID(6)}`,
-        };
+        const normalized = checked.rule;
         bridge.pageSchema.reactiveRules ??= [];
         const idx = bridge.pageSchema.reactiveRules.findIndex(
           (r) => r.id === normalized.id,
@@ -1163,6 +1644,70 @@ export function createBuiltinTools(
     },
     {
       description:
+        '批量新增或更新多条声明式响应式联动规则（一次调用完成全部规则写入并仅重算一次）',
+      domain: 'linkage',
+      execute(args) {
+        const rawRules = Array.isArray(args.rules) ? args.rules : [];
+        if (rawRules.length === 0) {
+          return { error: 'rules 不能为空数组', ok: false };
+        }
+        bridge.pageSchema.reactiveRules ??= [];
+        const results: Array<{
+          error?: string;
+          id?: string;
+          index: number;
+          ok: boolean;
+        }> = [];
+        let updatedCount = 0;
+        for (const [index, rawRule] of rawRules.entries()) {
+          const checked = validateReactiveRuleInput(rawRule);
+          if (!checked.ok) {
+            results.push({ error: checked.error, index, ok: false });
+            continue;
+          }
+          const normalized = checked.rule;
+          const idx = bridge.pageSchema.reactiveRules.findIndex(
+            (r) => r.id === normalized.id,
+          );
+          if (idx === -1) {
+            bridge.pageSchema.reactiveRules.push(normalized);
+          } else {
+            bridge.pageSchema.reactiveRules[idx] = normalized;
+          }
+          updatedCount += 1;
+          results.push({ id: normalized.id, index, ok: true });
+        }
+        if (updatedCount > 0) {
+          bridge.evaluateAllRules?.();
+          bridge.pushHistory(`AI 批量配置 ${updatedCount} 条联动规则`, true);
+        }
+        return {
+          data: {
+            failedCount: rawRules.length - updatedCount,
+            results,
+            updatedCount,
+          },
+          ...(updatedCount === 0 ? { error: '批量配置联动规则全部失败' } : {}),
+          mutated: updatedCount > 0,
+          ok: updatedCount > 0,
+        };
+      },
+      name: 'batch_upsert_reactive_rules',
+      parameters: {
+        properties: {
+          rules: {
+            description: 'ReactiveRule 对象数组',
+            type: 'array',
+            items: { type: 'object' },
+          },
+        },
+        required: ['rules'],
+        type: 'object',
+      },
+      riskLevel: 'write',
+    },
+    {
+      description:
         '删除指定的声明式响应式联动规则（pageSchema.reactiveRules，危险操作需确认）',
       domain: 'linkage',
       execute(args) {
@@ -1171,7 +1716,12 @@ export function createBuiltinTools(
         const rules = bridge.pageSchema.reactiveRules ?? [];
         const idx = rules.findIndex((r) => r.id === id);
         if (idx === -1) {
-          return { error: `联动规则不存在: ${id}`, ok: false };
+          const existingIds = rules.map((r) => r.id).filter(Boolean);
+          return {
+            data: { existingIds },
+            error: `联动规则不存在: ${id}${existingIds.length > 0 ? `（请先调用 get_reactive_rules；当前规则 ID: ${existingIds.join(', ')}）` : '（当前无联动规则）'}`,
+            ok: false,
+          };
         }
         const [removed] = rules.splice(idx, 1);
         bridge.evaluateAllRules?.();

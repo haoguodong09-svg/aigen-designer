@@ -44,7 +44,7 @@ export default {
       },
       {
         description:
-          '编辑静态 JSON 数组数据，或点击右侧 >_ 绑定页面状态变量（如 state.list）',
+          '编辑静态 JSON 数组数据，或点击右侧 >_ 绑定页面状态变量（如 vars.list）',
         field: 'props.dataSource',
         group: '基础信息',
         label: '数据源',

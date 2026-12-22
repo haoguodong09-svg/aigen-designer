@@ -246,13 +246,38 @@ export function createAiRuntime(
     options.onAuditEvent?.(entry);
   });
 
+  const TAB_SESSION_STORAGE_KEY = 'aigen-ai-active-conv-tab-v1';
+  const readTabActiveConvId = (): null | string => {
+    try {
+      return (
+        globalThis.sessionStorage?.getItem(TAB_SESSION_STORAGE_KEY) ?? null
+      );
+    } catch {
+      return null;
+    }
+  };
+  const writeTabActiveConvId = (id: string): void => {
+    try {
+      globalThis.sessionStorage?.setItem(TAB_SESSION_STORAGE_KEY, id);
+    } catch {
+      // 忽略受限存储异常
+    }
+  };
+
   const loadedConvs = loadConversations();
-  const conversations = ref<AiConversation[]>(
-    loadedConvs.length > 0
-      ? loadedConvs
-      : [createEmptyConversation(initialSettings.mode)],
+  const tabConvId = readTabActiveConvId();
+  const existingTabConv = tabConvId
+    ? loadedConvs.find((c) => c.id === tabConvId)
+    : undefined;
+  // 标签页级会话隔离：新标签页默认启动干净空会话，历史会话仍可通过历史面板按需切换
+  const initialConvs = existingTabConv
+    ? loadedConvs
+    : [createEmptyConversation(initialSettings.mode), ...loadedConvs];
+  const conversations = ref<AiConversation[]>(initialConvs);
+  const activeConversationId = ref(
+    existingTabConv ? existingTabConv.id : initialConvs[0].id,
   );
-  const activeConversationId = ref(conversations.value[0].id);
+  writeTabActiveConvId(activeConversationId.value);
 
   const activeConversation = computed(
     () =>
@@ -275,7 +300,9 @@ export function createAiRuntime(
     getPageSchema: () => host.pageSchema,
     getSelectedNode: () => host.state.selectedNode,
     knowledgeBase,
-    maxToolRounds: options.maxToolRounds ?? 16,
+    ...(options.maxToolRounds === undefined
+      ? {}
+      : { maxToolRounds: options.maxToolRounds }),
     permissions,
     providerRegistry,
     requestApproval(request, signal) {
@@ -486,6 +513,7 @@ export function createAiRuntime(
     const conv = createEmptyConversation(settings.value.mode);
     conversations.value.unshift(conv);
     activeConversationId.value = conv.id;
+    writeTabActiveConvId(conv.id);
     planSteps.value = [];
     pausedRun.value = null;
     lastError.value = null;
@@ -496,6 +524,7 @@ export function createAiRuntime(
     if (activeConversationId.value === id) return;
     stopRun();
     activeConversationId.value = id;
+    writeTabActiveConvId(id);
     const conv = conversations.value.find((c) => c.id === id);
     if (conv) settings.value.mode = conv.mode;
     planSteps.value = [];
@@ -511,6 +540,7 @@ export function createAiRuntime(
     }
     if (!conversations.value.some((c) => c.id === activeConversationId.value)) {
       activeConversationId.value = conversations.value[0].id;
+      writeTabActiveConvId(activeConversationId.value);
     }
     saveConversations(conversations.value);
   }
@@ -563,18 +593,40 @@ export function createAiRuntime(
     if (conv.messages.length === 0) {
       conv.title = trimmed.slice(0, 22);
     }
-    const historyBefore = conv.messages.slice();
 
-    await harness.runTurn({
-      contextAttachments,
-      input: trimmed,
-      isResume,
-      messages: historyBefore,
-      mode: settings.value.mode,
-      model: settings.value.activeModel || provider.model,
-      provider: runtimeProvider,
-      thinkingEnabled: Boolean(settings.value.thinkingEnabled),
-    });
+    const maxAutoContinues = isResume ? 0 : 1;
+    let currentInput = trimmed;
+    let currentIsResume = isResume;
+    let autoContinued = 0;
+
+    while (true) {
+      const historyBefore = conv.messages.slice();
+      const result = await harness.runTurn({
+        contextAttachments: currentIsResume ? undefined : contextAttachments,
+        input: currentInput,
+        isResume: currentIsResume,
+        messages: historyBefore,
+        mode: settings.value.mode,
+        model: settings.value.activeModel || provider.model,
+        provider: runtimeProvider,
+        thinkingEnabled: Boolean(settings.value.thinkingEnabled),
+      });
+
+      const hasUnfinishedPlan = harness
+        .getPlan()
+        .some((s) => s.status === 'pending' || s.status === 'blocked');
+      const canAutoContinue =
+        autoContinued < maxAutoContinues &&
+        result.stopReason === 'budget_exhausted' &&
+        result.trace.toolCallCount > 0 &&
+        hasUnfinishedPlan;
+      if (!canAutoContinue) break;
+
+      autoContinued += 1;
+      pausedRun.value = null;
+      currentIsResume = true;
+      currentInput = `[自动续跑 ${autoContinued}/${maxAutoContinues}] 上一段已达单段预算上限，请从当前画布状态与已有任务计划继续完成剩余步骤，不要重复已完成的改动。`;
+    }
   }
 
   async function resumeRun() {

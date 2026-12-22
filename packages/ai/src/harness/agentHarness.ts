@@ -300,6 +300,7 @@ export class AgentHarness {
     );
     let mutatedInRun = false;
     let repairAttempts = 0;
+    let lastPromptTokens = 0;
     let verificationFeedback: string[] | undefined;
     let transientDirective: string | undefined;
     let createdCheckpointId: string | undefined;
@@ -398,14 +399,24 @@ export class AgentHarness {
         trace.turnCount += 1;
         this.options.traceCollector.recordTrace(trace);
 
-        // 2. 上下文预算检查与自动压缩
-        if (shouldCompactContext(conversation, tokenBudget)) {
+        // 2. 上下文预算检查与自动压缩（结合估算值与上游真实 promptTokens 双口径触发）
+        const usableTokens =
+          tokenBudget.contextWindow - tokenBudget.reserveOutputTokens;
+        const hitRealPromptThreshold =
+          lastPromptTokens >=
+          usableTokens * tokenBudget.compactionThresholdRatio;
+        if (
+          hitRealPromptThreshold ||
+          shouldCompactContext(conversation, tokenBudget)
+        ) {
           const compacted = compactConversationMessages(conversation, {
+            keepRecentToolGroups: hitRealPromptThreshold ? 4 : 6,
             keepRecentTurns: 3,
           });
           if (compacted.compacted) {
             conversation.length = 0;
             conversation.push(...compacted.messages);
+            lastPromptTokens = 0;
             trace.compactions += 1;
             this.emit({
               droppedCount: compacted.droppedCount,
@@ -492,6 +503,9 @@ export class AgentHarness {
             }
             case 'usage': {
               turnUsage = evt.usage;
+              if (evt.usage.promptTokens > 0) {
+                lastPromptTokens = evt.usage.promptTokens;
+              }
               assistantMessage.usage = evt.usage;
               this.options.traceCollector.addUsage(trace, evt.usage);
 
@@ -990,7 +1004,6 @@ export class AgentHarness {
     }
 
     const toolDef = this.options.toolRegistry.get(tc.name);
-    const startedAt = Date.now();
     let parsedArgs: Record<string, unknown> = {};
     try {
       parsedArgs = tc.arguments
@@ -1142,6 +1155,7 @@ export class AgentHarness {
       toolDef.riskLevel,
     );
     let approvalTag: AiAuditEntry['approval'] = 'allowed-policy';
+    let approvalWaitMs = 0;
 
     if (decision === 'deny') {
       const denyEntry: AiAuditEntry = {
@@ -1199,7 +1213,8 @@ export class AgentHarness {
         req,
         controller.signal,
       );
-      guard.addPausedDuration(Date.now() - waitStart);
+      approvalWaitMs = Date.now() - waitStart;
+      guard.addPausedDuration(approvalWaitMs);
       const answer: ApprovalResponse =
         typeof rawAnswer === 'string' ? rawAnswer : rawAnswer.decision;
       const approvalNote =
@@ -1213,8 +1228,9 @@ export class AgentHarness {
       if (answer === 'deny') {
         const denyEntry: AiAuditEntry = {
           approval: 'denied',
+          approvalWaitMs,
           argsSummary: summarizeRedactedArgs(parsedArgs),
-          durationMs: Date.now() - startedAt,
+          durationMs: 0,
           error: approvalNote
             ? `用户已拒绝本次操作：${approvalNote}`
             : '用户已拒绝本次操作',
@@ -1244,13 +1260,16 @@ export class AgentHarness {
             id: `tool_${tc.id}`,
             role: 'tool',
             toolCallId: tc.id,
-            toolDurationMs: denyEntry.durationMs,
+            toolDurationMs: 0,
             toolError: true,
             toolName: tc.name,
           },
         };
       }
-      if (answer === 'allow-session') {
+      if (answer === 'allow-risk-session') {
+        this.options.permissions.allowRiskForSession(toolDef.riskLevel);
+        approvalTag = 'allowed-session';
+      } else if (answer === 'allow-session') {
         this.options.permissions.allowForSession(toolDef.name);
         approvalTag = 'allowed-session';
       } else {
@@ -1296,6 +1315,7 @@ export class AgentHarness {
     let mutated = false;
     let guardDecision: ReturnType<LoopGuard['recordToolError']> | undefined;
 
+    const execStartedAt = Date.now();
     try {
       const result =
         toolDef.name === 'ask_user'
@@ -1352,10 +1372,12 @@ export class AgentHarness {
     }
 
     const truncated = truncateToolOutput(serializedResult);
-    const durationMs = Date.now() - startedAt;
+    // 仅统计工具真实执行耗时，排除人工审批/提问等待时间（避免出现 15s~66s 失真指标）
+    const durationMs = Math.max(0, Date.now() - execStartedAt);
 
     const auditEntry: AiAuditEntry = {
       approval: approvalTag,
+      ...(approvalWaitMs > 0 ? { approvalWaitMs } : {}),
       argsSummary: summarizeRedactedArgs(parsedArgs),
       durationMs,
       error: errMsg,

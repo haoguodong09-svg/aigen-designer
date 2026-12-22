@@ -1,10 +1,11 @@
 import { mount } from '@vue/test-utils';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { h } from 'vue';
 
 import { createPluginManager } from '@aigen-designer/manager';
 
 import { setupAntd } from '../index';
+import AigenAlert from '../alert/alert.vue';
 import AigenBadge from '../badge/badge.vue';
 import AigenBreadcrumb from '../breadcrumb/breadcrumb.vue';
 import BreadcrumbConfig from '../breadcrumb';
@@ -20,6 +21,7 @@ import AigenStatistic from '../statistic/statistic.vue';
 import StatisticConfig from '../statistic';
 import AigenSteps from '../steps/steps.vue';
 import StepsConfig from '../steps';
+import AigenTable from '../table/table.vue';
 import AigenTree from '../tree/tree.vue';
 import TreeConfig from '../tree';
 
@@ -142,5 +144,138 @@ describe('antd 高频常用组件注册与渲染', () => {
     expect(collapseWrapper.find('.ant-collapse').exists()).toBe(true);
     expect(collapseWrapper.findAll('.collapse-node-stub')).toHaveLength(2);
     collapseWrapper.unmount();
+  });
+
+  it('alert 支持 props.message 常规渲染、空 message 时将 children 渲染到 #message、非空 message 时渲染到 #description', () => {
+    const normalWrapper = mount(AigenAlert, {
+      props: {
+        componentSchema: {
+          id: 'alert_normal',
+          props: { message: '操作成功', type: 'success' },
+          type: 'alert',
+        },
+      },
+    });
+    expect(normalWrapper.find('.ant-alert-message').text()).toBe('操作成功');
+    expect(normalWrapper.find('.ant-alert-description').exists()).toBe(false);
+    normalWrapper.unmount();
+
+    const childMsgWrapper = mount(AigenAlert, {
+      props: {
+        componentSchema: {
+          id: 'alert_child_msg',
+          props: { message: '', type: 'success' },
+          type: 'alert',
+          children: [{ id: 'p1', props: { text: '提交成功' }, type: 'p' }],
+        },
+      },
+      slots: {
+        node: ({
+          componentSchema,
+        }: {
+          componentSchema: { props?: { text?: string } };
+        }) =>
+          h('span', { class: 'alert-child-text' }, componentSchema.props?.text),
+      },
+    });
+    expect(
+      childMsgWrapper.find('.ant-alert-message .alert-child-text').text(),
+    ).toBe('提交成功');
+    expect(childMsgWrapper.find('.ant-alert-description').exists()).toBe(false);
+    childMsgWrapper.unmount();
+
+    const childDescWrapper = mount(AigenAlert, {
+      props: {
+        componentSchema: {
+          id: 'alert_child_desc',
+          props: { description: '', message: '提示标题', type: 'info' },
+          type: 'alert',
+          children: [{ id: 'p2', props: { text: '补充说明' }, type: 'p' }],
+        },
+      },
+      slots: {
+        node: ({
+          componentSchema,
+        }: {
+          componentSchema: { props?: { text?: string } };
+        }) =>
+          h('span', { class: 'alert-desc-text' }, componentSchema.props?.text),
+      },
+    });
+    expect(childDescWrapper.find('.ant-alert-message').text()).toBe('提示标题');
+    expect(
+      childDescWrapper.find('.ant-alert-description .alert-desc-text').text(),
+    ).toBe('补充说明');
+    childDescWrapper.unmount();
+  });
+
+  it('V7-P2-02：table 注入主题背景变量并渲染右侧固定列 .ant-table-cell-fix-right', async () => {
+    const tableWrapper = mount(AigenTable, {
+      props: {
+        componentSchema: {
+          id: 'tbl_fixed',
+          props: {
+            columns: [
+              { dataIndex: 'name', key: 'name', title: '名称', width: 200 },
+              {
+                dataIndex: 'action',
+                fixed: 'right',
+                key: 'action',
+                title: '操作',
+                width: 160,
+              },
+            ],
+            dataSource: [{ id: '1', name: '设备A' }],
+            rowKey: 'id',
+            scroll: { x: 1200 },
+          },
+          type: 'table',
+        },
+      },
+    });
+    await tableWrapper.vm.$nextTick();
+    const wrapEl = tableWrapper.find('.aigen-antd-table-wrap')
+      .element as HTMLElement;
+    expect(wrapEl.style.getPropertyValue('--aigen-table-bg')).toBeTruthy();
+    expect(
+      wrapEl.style.getPropertyValue('--aigen-table-bg-header'),
+    ).toBeTruthy();
+    expect(
+      wrapEl.style.getPropertyValue('--aigen-table-bg-selected'),
+    ).toBeTruthy();
+    expect(
+      tableWrapper.find('.ant-table-fixed-right').exists() ||
+        tableWrapper.find('.ant-table-cell-fix-right').exists(),
+    ).toBe(true);
+    tableWrapper.unmount();
+  });
+
+  it('Round 8：table 运行态 dataSource 为空但 pagination.total > 0 时输出矛盾状态告警', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const tableWrapper = mount(AigenTable, {
+        props: {
+          componentSchema: {
+            id: 'tbl_mismatch',
+            props: {
+              columns: [{ dataIndex: 'name', key: 'name', title: '名称' }],
+              dataSource: [],
+              pagination: true,
+              paginationConfig: { total: 36 },
+              rowKey: 'id',
+            },
+            type: 'table',
+          },
+        },
+      });
+      expect(
+        warnSpy.mock.calls.some((args) =>
+          String(args[0]).includes('dataSource 为空但 pagination.total=36'),
+        ),
+      ).toBe(true);
+      tableWrapper.unmount();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

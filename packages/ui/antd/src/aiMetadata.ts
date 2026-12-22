@@ -7,7 +7,8 @@ export const ANTD_COMPONENT_AI_METADATA: Record<string, ComponentAiMetadata> = {
   alert: {
     aliases: { synonyms: ['警告', '提示条', '通知条', '横幅提示'] },
     dataType: 'any',
-    description: '警告提示条，用于向用户展示静态说明、风险或操作反馈信息。',
+    description:
+      '警告提示条，用于向用户展示静态说明、风险或操作反馈信息。提示文本请写入 props.message（可选附加说明写入 props.description）。',
     domain: 'feedback',
     tags: ['提示', '反馈', '静态展示'],
   },
@@ -95,7 +96,8 @@ export const ANTD_COMPONENT_AI_METADATA: Record<string, ComponentAiMetadata> = {
   descriptions: {
     aliases: { synonyms: ['描述列表', '详情展示', '只读字段表'] },
     dataType: 'any',
-    description: '描述列表，以键值对形式成组展示只读详情信息。',
+    description:
+      '描述列表，以键值对形式成组展示只读详情信息。使用 props.items: [{ label, value, span? }]，value 支持 JSExpression，每行 span 之和须匹配 props.column。',
     domain: 'data-display',
     tags: ['详情', '只读展示'],
   },
@@ -150,7 +152,8 @@ export const ANTD_COMPONENT_AI_METADATA: Record<string, ComponentAiMetadata> = {
   modal: {
     aliases: { synonyms: ['弹窗', '对话框', '模态框'] },
     dataType: 'any',
-    description: '模态对话框容器，用于承载新增/编辑表单或二次确认流程。',
+    description:
+      '模态对话框容器，用于承载新增/编辑表单或二次确认流程。推荐通过 this.find(id).open()/close() 或动态绑定 props.open/modelValue 控制显隐。',
     domain: 'feedback',
     tags: ['浮层', '容器', '交互'],
   },
@@ -164,7 +167,8 @@ export const ANTD_COMPONENT_AI_METADATA: Record<string, ComponentAiMetadata> = {
   pagination: {
     aliases: { synonyms: ['分页', '分页器', '翻页'] },
     dataType: 'any',
-    description: '分页导航器，用于长列表或数据表格的分页切换。',
+    description:
+      '独立分页导航器，用于长列表或数据表格的分页切换。注意：on.change 回调参数签名为 (page: number, pageSize: number) 两个数字，而非 table 的 change(pagination, filters, sorter) 对象；showTotalTemplate 在 total=0 时会自动收敛为空态文案，避免显示 0-0。',
     domain: 'navigation',
     tags: ['导航', '列表'],
   },
@@ -254,7 +258,8 @@ export const ANTD_COMPONENT_AI_METADATA: Record<string, ComponentAiMetadata> = {
   table: {
     aliases: { synonyms: ['表格', '数据表', '列表'] },
     dataType: 'any',
-    description: '数据表格，用于结构化展示多行记录、排序、选择与操作列。',
+    description:
+      '数据表格，用于结构化展示多行记录、排序、选择与操作列。行插槽按钮向方法传当前行时，必须使用 { type: "JSExpression", value: "row" }（严禁传裸字符串 "row"）。',
     domain: 'data-display',
     tags: ['常用', '数据展示', '表格'],
   },
@@ -269,7 +274,8 @@ export const ANTD_COMPONENT_AI_METADATA: Record<string, ComponentAiMetadata> = {
   tag: {
     aliases: { synonyms: ['标签', '状态标签', '徽章'] },
     dataType: 'any',
-    description: '标签组件，用于标注分类、属性或状态词。',
+    description:
+      '标签组件，用于标注分类、属性或状态词。显示文字写在顶层 label 字段（支持 JSExpression），颜色写在 props.color（支持 JSExpression）。',
     domain: 'data-display',
     tags: ['展示', '状态'],
   },

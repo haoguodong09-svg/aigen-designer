@@ -316,4 +316,436 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
     await expect(missing.validate()).rejects.toThrow(/ghost_form/);
     await expect(missing.getData()).resolves.toEqual({});
   });
+
+  it('兄弟方法可通过 this.<methodName>() 互调（批量编译与逐个降级编译均生效），且不覆盖保留键', async () => {
+    const pageManager = createPageManager();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // 1) 正常批量编译路径 + 保留键 find 防护
+      pageManager.setPageSchema({
+        methods: {
+          find: {
+            type: 'JSFunction',
+            value: 'function find() { return "user_find"; }',
+          },
+          getMultiplier: {
+            type: 'JSFunction',
+            value: 'function getMultiplier() { return this.vars.factor || 2; }',
+          },
+          compute: {
+            type: 'JSFunction',
+            value: `function compute(n) {
+              return {
+                value: n * this.getMultiplier(),
+                findIsCore: this.find('missing_id').getData !== undefined,
+              };
+            }`,
+          },
+        },
+        schemas: [{ id: 'root', type: 'page' }],
+        vars: { factor: 3 },
+      });
+      pageManager.setPageMethods(pageManager.pageSchema.methods);
+      const batchRes = await pageManager.doActions([
+        { args: JSON.stringify([4]), methodName: 'compute', type: 'custom' },
+      ]);
+      expect(batchRes.finalResult).toEqual({ findIsCore: true, value: 12 });
+      expect(pageManager.funcs.value.find()).toBe('user_find');
+
+      // 2) 含语法错误方法触发逐个降级编译路径时，合法兄弟方法仍可通过 this 互调
+      pageManager.setPageSchema({
+        methods: {
+          brokenSyntax: {
+            type: 'JSFunction',
+            value: 'function brokenSyntax( {',
+          },
+          refreshTable: {
+            type: 'JSFunction',
+            value:
+              'function refreshTable() { this.vars.refreshed = (this.vars.refreshed || 0) + 1; return this.vars.refreshed; }',
+          },
+          handleQuery: {
+            type: 'JSFunction',
+            value: 'function handleQuery() { return this.refreshTable(); }',
+          },
+        },
+        schemas: [{ id: 'root', type: 'page' }],
+        vars: { refreshed: 0 },
+      });
+      pageManager.setPageMethods(pageManager.pageSchema.methods);
+      const fallbackRes = await pageManager.doActions([
+        { methodName: 'handleQuery', type: 'custom' },
+      ]);
+      expect(fallbackRes.finalResult).toBe(1);
+      expect(pageManager.getVar('refreshed')).toBe(1);
+      expect(pageManager.funcs.value.brokenSyntax).toBeUndefined();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('客户列表全流程集成：initData / refreshTable / handleQuery / handleReset / handlePageChange / handleSelectionChange / handleDeleteRow / handleBatchDelete', async () => {
+    const pageManager = createPageManager();
+    const initialRows = Array.from({ length: 24 }, (_, idx) => ({
+      id: `C${String(idx + 1).padStart(3, '0')}`,
+      name: idx % 3 === 0 ? `星辰科技-${idx + 1}` : `远航贸易-${idx + 1}`,
+      status: idx % 2 === 0 ? 'active' : 'inactive',
+    }));
+
+    pageManager.setPageSchema({
+      methods: {
+        initData: {
+          type: 'JSFunction',
+          value: `function initData(rows) {
+            this.vars.allCustomers = rows.slice();
+            this.vars.page = 1;
+            this.vars.pageSize = 10;
+            this.vars.keyword = '';
+            this.vars.statusFilter = '';
+            this.vars.selectedIds = [];
+            return this.refreshTable();
+          }`,
+        },
+        refreshTable: {
+          type: 'JSFunction',
+          value: `function refreshTable() {
+            const kw = String(this.vars.keyword || '').trim();
+            const st = String(this.vars.statusFilter || '').trim();
+            const filtered = (this.vars.allCustomers || []).filter((item) => {
+              const hitKw = !kw || item.name.includes(kw) || item.id.includes(kw);
+              const hitSt = !st || item.status === st;
+              return hitKw && hitSt;
+            });
+            const pageSize = this.vars.pageSize || 10;
+            const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+            const page = Math.min(Math.max(1, this.vars.page || 1), totalPages);
+            this.vars.page = page;
+            this.vars.total = filtered.length;
+            const start = (page - 1) * pageSize;
+            this.vars.tableData = filtered.slice(start, start + pageSize);
+            return {
+              page,
+              rows: this.vars.tableData.length,
+              total: filtered.length,
+            };
+          }`,
+        },
+        handleQuery: {
+          type: 'JSFunction',
+          value: `function handleQuery(params) {
+            this.vars.keyword = (params && params.keyword) || '';
+            this.vars.statusFilter = (params && params.status) || '';
+            this.vars.page = 1;
+            return this.refreshTable();
+          }`,
+        },
+        handleReset: {
+          type: 'JSFunction',
+          value: `function handleReset() {
+            this.vars.keyword = '';
+            this.vars.statusFilter = '';
+            this.vars.page = 1;
+            this.vars.selectedIds = [];
+            return this.refreshTable();
+          }`,
+        },
+        handlePageChange: {
+          type: 'JSFunction',
+          value: `function handlePageChange(nextPage) {
+            this.vars.page = nextPage;
+            return this.refreshTable();
+          }`,
+        },
+        handleSelectionChange: {
+          type: 'JSFunction',
+          value: `function handleSelectionChange(ids) {
+            this.vars.selectedIds = Array.isArray(ids) ? ids.slice() : [];
+            return this.vars.selectedIds.length;
+          }`,
+        },
+        handleDeleteRow: {
+          type: 'JSFunction',
+          value: `function handleDeleteRow(id) {
+            this.vars.allCustomers = (this.vars.allCustomers || []).filter((item) => item.id !== id);
+            this.vars.selectedIds = (this.vars.selectedIds || []).filter((sid) => sid !== id);
+            return this.refreshTable();
+          }`,
+        },
+        handleBatchDelete: {
+          type: 'JSFunction',
+          value: `function handleBatchDelete() {
+            const removeSet = new Set(this.vars.selectedIds || []);
+            this.vars.allCustomers = (this.vars.allCustomers || []).filter((item) => !removeSet.has(item.id));
+            this.vars.selectedIds = [];
+            return this.refreshTable();
+          }`,
+        },
+      },
+      schemas: [{ id: 'root', type: 'page' }],
+      vars: {
+        allCustomers: [],
+        keyword: '',
+        page: 1,
+        pageSize: 10,
+        selectedIds: [],
+        statusFilter: '',
+        tableData: [],
+        total: 0,
+      },
+    });
+    pageManager.setPageMethods(pageManager.pageSchema.methods);
+
+    // 初始化 24 条数据，第 1 页 10 条
+    await pageManager.doActions([
+      {
+        args: JSON.stringify([initialRows]),
+        methodName: 'initData',
+        type: 'custom',
+      },
+    ]);
+    expect(pageManager.getVar('total')).toBe(24);
+    expect((pageManager.getVar('tableData') as unknown[]).length).toBe(10);
+
+    // 查询“星辰科技”（idx % 3 === 0 -> 8 条）
+    await pageManager.doActions([
+      {
+        args: JSON.stringify([{ keyword: '星辰科技', status: 'active' }]),
+        methodName: 'handleQuery',
+        type: 'custom',
+      },
+    ]);
+    expect(pageManager.getVar('total')).toBe(4);
+    expect(
+      (pageManager.getVar('tableData') as Array<{ name: string }>).every((r) =>
+        r.name.includes('星辰科技'),
+      ),
+    ).toBe(true);
+
+    // 重置回到 24 条
+    await pageManager.doActions([
+      { methodName: 'handleReset', type: 'custom' },
+    ]);
+    expect(pageManager.getVar('total')).toBe(24);
+
+    // 切换到第 2 页
+    await pageManager.doActions([
+      {
+        args: JSON.stringify([2]),
+        methodName: 'handlePageChange',
+        type: 'custom',
+      },
+    ]);
+    expect(pageManager.getVar('page')).toBe(2);
+    expect(
+      (pageManager.getVar('tableData') as Array<{ id: string }>)[0].id,
+    ).toBe('C011');
+
+    // 删除单行 C011 -> 剩余 23 条
+    await pageManager.doActions([
+      {
+        args: JSON.stringify(['C011']),
+        methodName: 'handleDeleteRow',
+        type: 'custom',
+      },
+    ]);
+    expect(pageManager.getVar('total')).toBe(23);
+
+    // 选中并批量删除 3 行 -> 剩余 20 条
+    await pageManager.doActions([
+      {
+        args: JSON.stringify([['C012', 'C013', 'C014']]),
+        methodName: 'handleSelectionChange',
+        type: 'custom',
+      },
+      { methodName: 'handleBatchDelete', type: 'custom' },
+    ]);
+    expect(pageManager.getVar('total')).toBe(20);
+    expect(pageManager.getVar('selectedIds')).toEqual([]);
+  });
+
+  it('V5-BUG-01：find(name, "props.name") 未挂载时仍返回 Proxy；setData/resetData/clearValidate 跨壳实例排队并在真实表单挂载后 FIFO 回放', async () => {
+    const pageManager = createPageManager();
+    pageManager.setPageSchema({
+      schemas: [
+        {
+          id: 'form_modal',
+          type: 'modal',
+          children: [
+            {
+              id: 'supplier_form',
+              props: { name: 'supplierFormRef' },
+              type: 'form',
+            },
+          ],
+        },
+      ],
+    });
+
+    // 1) 完全不存在的节点仍返回 null
+    expect(pageManager.find('nonexistentForm', 'props.name')).toBeNull();
+
+    // 2) Schema 中存在但尚未挂载（Modal 未打开）时，按 props.name 查询仍返回 SafeComponentProxy
+    const proxy = pageManager.find('supplierFormRef', 'props.name');
+    expect(proxy).toBeTruthy();
+
+    // 3) 模拟 openAddModal()：先 resetData / setData / clearValidate，再 open modal
+    await proxy.resetData();
+    const queuedRes = await proxy.setData({
+      code: 'SUP-2024-039',
+      rating: 3,
+      status: '待审核',
+    });
+    await proxy.clearValidate();
+    expect(queuedRes).toEqual({ queued: true, success: true });
+
+    // 4) 模拟 AigenNode setup() 阶段先注册未暴露表单方法的壳实例 → 队列不得被丢弃
+    pageManager.addComponentInstance('supplier_form', {
+      exposed: {},
+    } as any);
+
+    // 5) 模拟真实 AigenForm @vue:mounted 后注册完整 exposed → 队列按 FIFO 顺序回放
+    const calls: Array<[string, unknown?]> = [];
+    pageManager.addComponentInstance('supplier_form', {
+      exposed: {
+        clearValidate: () => calls.push(['clearValidate']),
+        resetData: () => calls.push(['resetData']),
+        setData: (payload: Record<string, unknown>) =>
+          calls.push(['setData', payload]),
+      },
+    } as any);
+
+    expect(calls).toEqual([
+      ['resetData'],
+      ['setData', { code: 'SUP-2024-039', rating: 3, status: '待审核' }],
+      ['clearValidate'],
+    ]);
+    expect(pageManager.pendingOperations.value.supplier_form).toEqual([]);
+  });
+
+  it('V7-P0-01：表格插槽动作 args:["row"] / ["row.id"] 安全解析为行对象与字段；非表格插槽保留字面量字符串', async () => {
+    const pageManager = createPageManager();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const received: unknown[] = [];
+      pageManager.funcs.value = {
+        capture: (val: unknown) => {
+          received.push(val);
+        },
+      };
+      const rowObj = { id: 'WO20240001', orderNo: 'WO20240001' };
+
+      // 1) 表格插槽作用域内：JSExpression 与裸字符串 "row" / "row.id" 均能命中真实行数据
+      await pageManager.doActions(
+        [
+          {
+            args: [{ type: 'JSExpression', value: 'row' }],
+            methodName: 'capture',
+            type: 'custom',
+          },
+        ],
+        'default',
+        { record: rowObj, row: rowObj, rowIndex: 0, text: undefined },
+      );
+      await pageManager.doActions(
+        [{ args: ['row'], methodName: 'capture', type: 'custom' }],
+        'default',
+        { record: rowObj, row: rowObj, rowIndex: 0, text: undefined },
+      );
+      await pageManager.doActions(
+        [{ args: ['row.id'], methodName: 'capture', type: 'custom' }],
+        'default',
+        { record: rowObj, row: rowObj, rowIndex: 0, text: undefined },
+      );
+
+      // 2) 非表格插槽作用域：普通字符串 "row" 保持字面量不被误求值
+      await pageManager.doActions([
+        { args: ['row'], methodName: 'capture', type: 'custom' },
+      ]);
+
+      expect(received).toEqual([rowObj, rowObj, 'WO20240001', 'row']);
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('Round 8：applyVarsSchema 拓扑排序解决倒序 JSExpression 依赖，检测循环依赖，支持 accessor.getter 响应筛选/翻页', () => {
+    const pageManager = createPageManager();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const mockRows = Array.from({ length: 36 }, (_, idx) => ({
+        id: `RK${String(idx + 1).padStart(3, '0')}`,
+        supplier: idx % 3 === 0 ? '华鑫机电' : '鼎盛科技',
+      }));
+
+      // 1) 故意倒序声明：total -> tableData -> filteredData -> allData
+      pageManager.applyVarsSchema({
+        total: { type: 'JSExpression', value: 'vars.filteredData.length' },
+        tableData: {
+          type: 'JSExpression',
+          value: 'vars.filteredData.slice(0, 10)',
+        },
+        filteredData: { type: 'JSExpression', value: 'vars.allData' },
+        allData: mockRows,
+      });
+      expect(pageManager.getVar('total')).toBe(36);
+      expect((pageManager.getVar('tableData') as unknown[]).length).toBe(10);
+
+      // 2) 循环依赖告警且不死循环/不抛异常
+      pageManager.applyVarsSchema({
+        a: { type: 'JSExpression', value: 'vars.b + 1' },
+        b: { type: 'JSExpression', value: 'vars.a + 1' },
+      });
+      expect(
+        warnSpy.mock.calls.some((args) => String(args[0]).includes('循环依赖')),
+      ).toBe(true);
+
+      // 3) accessor.getter 随 filterKeyword / page 响应重算
+      pageManager.applyVarsSchema({
+        allData: mockRows,
+        filterKeyword: '',
+        page: 1,
+        pageSize: 10,
+        filteredData: {
+          accessor: {
+            getter: {
+              type: 'JSFunction',
+              value:
+                'function getter() { const kw = String(vars.filterKeyword || "").trim(); return (vars.allData || []).filter(r => !kw || r.supplier.includes(kw)); }',
+            },
+          },
+          defaultValue: [],
+        },
+        tableData: {
+          accessor: {
+            getter: {
+              type: 'JSFunction',
+              value:
+                'function getter() { const s = (vars.page - 1) * vars.pageSize; return (vars.filteredData || []).slice(s, s + vars.pageSize); }',
+            },
+          },
+          defaultValue: [],
+        },
+        total: {
+          accessor: {
+            getter: {
+              type: 'JSFunction',
+              value:
+                'function getter() { return (vars.filteredData || []).length; }',
+            },
+          },
+          defaultValue: 0,
+        },
+      });
+      expect(pageManager.getVar('total')).toBe(36);
+      expect((pageManager.getVar('tableData') as unknown[]).length).toBe(10);
+
+      pageManager.setVar('filterKeyword', '华鑫');
+      expect(pageManager.getVar('total')).toBe(12);
+      pageManager.setVar('page', 2);
+      expect((pageManager.getVar('tableData') as unknown[]).length).toBe(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

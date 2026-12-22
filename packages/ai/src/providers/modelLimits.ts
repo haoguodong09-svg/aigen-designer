@@ -144,7 +144,7 @@ export function resolveModelLimits(
  * 根据模型上下文窗口计算 Harness 多轮循环默认总 Token 熔断预算（扣除缓存后口径）
  */
 export function resolveHarnessTokenBudget(limits: ModelLimits): number {
-  const scaled = limits.contextWindow * 4;
+  const scaled = limits.contextWindow * 8;
   return Math.max(400_000, Math.min(2_000_000, scaled));
 }
 

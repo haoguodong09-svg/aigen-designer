@@ -5,11 +5,13 @@ export default {
   config: {
     action: [
       {
-        description: '页码或每页条数变化时触发',
+        description:
+          '页码或每页条数变化时触发，回调参数为 (page: number, pageSize: number) 两个数字（非 Table 的 pagination 对象）',
         type: 'change',
       },
       {
-        description: '每页条数变化时触发',
+        description:
+          '每页条数变化时触发，回调参数为 (current: number, size: number)',
         type: 'showSizeChange',
       },
     ],
@@ -156,11 +158,13 @@ export default {
     ],
     event: [
       {
-        description: '页码或每页条数变化时',
+        description:
+          '页码或每页条数变化时触发，参数为 (page: number, pageSize: number)（非 Table 的 pagination 对象）',
         type: 'change',
       },
       {
-        description: '每页条数变化时',
+        description:
+          '每页条数变化时触发，参数为 (current: number, size: number)',
         type: 'showSizeChange',
       },
     ],

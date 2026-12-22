@@ -18,6 +18,8 @@ const props = withDefaults(
     footer?: boolean;
     hideConfirm?: boolean;
     okText?: string;
+    open?: boolean;
+    visible?: boolean;
     width?: string;
   }>(),
   {
@@ -28,11 +30,13 @@ const props = withDefaults(
     defaultOpen: false,
     footer: true,
     okText: '确定',
+    open: undefined,
+    visible: undefined,
     width: undefined,
   },
 );
 
-const emits = defineEmits(['ok', 'close', 'update:modelValue']);
+const emits = defineEmits(['ok', 'close', 'update:modelValue', 'update:open']);
 const attrs = useAttrs();
 const slots = useSlots();
 
@@ -70,6 +74,8 @@ const getProps = computed<Record<string, any>>(() => {
   const {
     'data-aigen-id': _dataId,
     modelValue: _mv,
+    open: _open,
+    visible: _visible,
     ...restAttrs
   } = attrs as Record<string, any>;
 

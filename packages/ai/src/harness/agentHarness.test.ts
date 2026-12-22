@@ -52,9 +52,17 @@ function setupHarness(
     maxToolRounds?: number;
     requestApproval?: () => Promise<
       | 'allow-once'
+      | 'allow-risk-session'
       | 'allow-session'
       | 'deny'
-      | { decision: 'allow-once' | 'allow-session' | 'deny'; note?: string }
+      | {
+          decision:
+            | 'allow-once'
+            | 'allow-risk-session'
+            | 'allow-session'
+            | 'deny';
+          note?: string;
+        }
     >;
     requestUserInput?: (
       req: import('@aigen-designer/types').UserDecisionRequest,
@@ -571,5 +579,128 @@ describe('agentHarness', () => {
     const toolMsg = result.messages.find((m) => m.toolName === 'delete_var');
     expect(toolMsg?.content).toContain('改为隐藏，不要删除');
     expect(result.trace.stopReason).toBe('end_turn');
+  });
+
+  it('allow-risk-session 一次授权覆盖所有删除类工具，且 durationMs 排除人工等待耗时', async () => {
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: {
+            arguments: '{"name":"keepMe"}',
+            id: 'del_var_1',
+            name: 'delete_var',
+          },
+          type: 'tool_call',
+        },
+        {
+          toolCall: {
+            arguments: '{"id":"r1"}',
+            id: 'del_rule_1',
+            name: 'delete_reactive_rule',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '已清理完毕', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    let approvalCalls = 0;
+    const { harness, provider, traceCollector } = setupHarness(adapter, {
+      requestApproval: async () => {
+        approvalCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return 'allow-risk-session';
+      },
+    });
+
+    await harness.runTurn({
+      input: '清理旧变量和规则',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(approvalCalls).toBe(1);
+    const audits = traceCollector.listAudits();
+    const varAudit = audits.find((a) => a.toolName === 'delete_var');
+    expect(varAudit?.approvalWaitMs).toBeGreaterThanOrEqual(45);
+    expect(varAudit?.durationMs).toBeLessThan(40);
+  });
+
+  it('50 次连续工具调用长链路结合真实 promptTokens 自动触发压缩且零畸形配对（REG-001）', async () => {
+    const turns: Array<
+      () => Array<
+        | { delta: string; type: 'text_delta' }
+        | {
+            toolCall: { arguments: string; id: string; name: string };
+            type: 'tool_call';
+          }
+        | { type: 'done' }
+        | {
+            type: 'usage';
+            usage: {
+              completionTokens: number;
+              promptTokens: number;
+              totalTokens: number;
+            };
+          }
+      >
+    > = Array.from({ length: 25 }, (_, i) => () => [
+      {
+        toolCall: {
+          arguments: `{"name":"v_${i}_a","value":${i}}`,
+          id: `tc_${i}_a`,
+          name: 'upsert_var',
+        },
+        type: 'tool_call' as const,
+      },
+      {
+        toolCall: {
+          arguments: `{"name":"v_${i}_b","value":${i}}`,
+          id: `tc_${i}_b`,
+          name: 'upsert_var',
+        },
+        type: 'tool_call' as const,
+      },
+      {
+        type: 'usage' as const,
+        usage: {
+          completionTokens: 200,
+          promptTokens: i >= 12 ? 95_000 : 20_000,
+          totalTokens: i >= 12 ? 95_200 : 20_200,
+        },
+      },
+      { type: 'done' as const },
+    ]);
+    turns.push(() => [
+      { delta: '完成 50 次工具操作', type: 'text_delta' },
+      { type: 'done' },
+    ]);
+
+    const adapter = createMockAdapter(turns);
+    const { harness, provider } = setupHarness(adapter, {
+      budget: { maxToolCalls: 80, maxTotalTokens: 5_000_000, maxTurns: 30 },
+    });
+
+    const result = await harness.runTurn({
+      input: '连续执行 50 次变量写入',
+      messages: [],
+      mode: 'agent',
+      model: 'DeepSeek-V4.1-Flash-1214-Event',
+      provider,
+    });
+
+    expect(result.trace.stopReason).toBe('end_turn');
+    expect(result.trace.toolCallCount).toBe(50);
+    expect(result.trace.compactions).toBeGreaterThanOrEqual(1);
+    // 校验最终历史无相邻 user->user
+    for (let i = 1; i < result.messages.length; i++) {
+      expect(
+        result.messages[i - 1].role === 'user' &&
+          result.messages[i].role === 'user',
+      ).toBe(false);
+    }
   });
 });

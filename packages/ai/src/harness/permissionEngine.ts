@@ -16,6 +16,7 @@ import type { PermissionRule } from './types';
 export class PermissionEngine {
   private policy: AiConfirmPolicy;
   private rules: PermissionRule[] = [];
+  private readonly sessionAllowedRisks = new Set<AiToolRiskLevel>();
   private readonly sessionAllowedTools = new Set<string>();
 
   constructor(policy: AiConfirmPolicy = 'ask-destructive') {
@@ -26,8 +27,13 @@ export class PermissionEngine {
     this.sessionAllowedTools.add(toolName);
   }
 
+  allowRiskForSession(riskLevel: AiToolRiskLevel): void {
+    this.sessionAllowedRisks.add(riskLevel);
+  }
+
   clearSessionApprovals(): void {
     this.sessionAllowedTools.clear();
+    this.sessionAllowedRisks.clear();
   }
 
   evaluate(
@@ -45,18 +51,29 @@ export class PermissionEngine {
     if (exactRule) {
       if (exactRule.decision === 'deny') return 'deny';
       if (exactRule.decision === 'allow') return 'allow';
-      return this.sessionAllowedTools.has(toolName) ? 'allow' : 'ask';
+      return this.sessionAllowedTools.has(toolName) ||
+        this.sessionAllowedRisks.has(riskLevel)
+        ? 'allow'
+        : 'ask';
     }
 
     const tierRule = this.rules.find((r) => r.target === riskLevel);
     if (tierRule) {
       if (tierRule.decision === 'deny') return 'deny';
       if (tierRule.decision === 'allow') return 'allow';
-      return this.sessionAllowedTools.has(toolName) ? 'allow' : 'ask';
+      return this.sessionAllowedTools.has(toolName) ||
+        this.sessionAllowedRisks.has(riskLevel)
+        ? 'allow'
+        : 'ask';
     }
 
     if (riskLevel === 'read') return 'allow';
-    if (this.sessionAllowedTools.has(toolName)) return 'allow';
+    if (
+      this.sessionAllowedTools.has(toolName) ||
+      this.sessionAllowedRisks.has(riskLevel)
+    ) {
+      return 'allow';
+    }
 
     if (this.policy === 'auto-session') {
       // auto-session 下仍保留 destructive 强制确认，避免误删事故

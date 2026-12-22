@@ -3,19 +3,22 @@ import type { ComponentSchema, FormDataModel } from '@aigen-designer/types';
 
 import type { VNode } from 'vue';
 
-import { computed, ref, useAttrs } from 'vue';
+import { computed, nextTick, ref, useAttrs } from 'vue';
 
 import { provideBuilderDisabled, useForm } from '@aigen-designer/hooks';
 import { Form } from 'ant-design-vue';
 
 interface FormInstance extends InstanceType<typeof Form> {
+  clearValidate?: (name?: string | string[]) => void;
   getData?: () => FormDataModel;
+  notifyFieldChange?: (field: string) => void;
+  notifyFieldsChange?: (fields: string[]) => void;
   resetData: () => void;
   resetFields: () => void;
   scrollToField: (name: string) => void;
   setData?: (data: FormDataModel) => void;
   validate: () => Promise<unknown>;
-  validateFields: () => Promise<unknown>;
+  validateFields: (nameList?: string[]) => Promise<unknown>;
 }
 
 defineOptions({
@@ -41,6 +44,8 @@ const attrs = useAttrs();
 provideBuilderDisabled(computed(() => props.disabled));
 
 const form = ref<FormInstance | null>(null);
+let formRootEl: HTMLElement | null = null;
+let validationSeq = 0;
 const formName =
   props.componentSchema?.props?.name ??
   props.componentSchema?.name ??
@@ -58,6 +63,7 @@ function getData(): FormDataModel {
  * 校验表单数据
  */
 async function validate() {
+  validationSeq += 1;
   try {
     return await form.value?.validateFields();
   } catch (error) {
@@ -70,11 +76,21 @@ async function validate() {
 }
 
 /**
- * 设置表单数据
+ * 设置表单数据（对比真实变更键并同步校验状态）
  * @param data
  */
 function setData(data: FormDataModel) {
-  Object.assign(formData, data);
+  if (!data || typeof data !== 'object') return;
+  const changedKeys: string[] = [];
+  for (const key of Object.keys(data)) {
+    if (!Object.is(formData[key], data[key])) {
+      changedKeys.push(key);
+    }
+    formData[key] = data[key];
+  }
+  if (changedKeys.length > 0) {
+    notifyFieldsChange(changedKeys);
+  }
 }
 
 /**
@@ -84,9 +100,52 @@ function resetData() {
   form.value?.resetFields();
 }
 
+/**
+ * 程序化赋值后按变更字段同步校验：仅对当前已显示错误提示的字段执行清除/重校验，避免初始化误报
+ */
+function notifyFieldsChange(fields: string[]) {
+  const unique = Array.from(new Set(fields.filter(Boolean)));
+  if (unique.length === 0) return;
+  const formEl =
+    formRootEl ?? ((form.value as any)?.$el as HTMLElement | undefined);
+  if (!formEl) return;
+  const errorFields = unique.filter((field) => {
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(field)
+        : field.replaceAll(/["\\]/g, String.raw`\$&`);
+    return Boolean(
+      formEl.querySelector(`[data-field="${escaped}"].ant-form-item-has-error`),
+    );
+  });
+  if (errorFields.length === 0) return;
+  if (typeof form.value?.clearValidate === 'function') {
+    form.value.clearValidate(errorFields);
+  }
+  const seq = ++validationSeq;
+  nextTick(() => {
+    // 若期间已有外部 validate() 启动，跳过后台重校验避免 Antd async-validator 报 outOfDate 竞态
+    if (seq !== validationSeq) return;
+    if (typeof form.value?.validateFields === 'function') {
+      void form.value.validateFields(errorFields).catch(() => {
+        // 校验失败时保留最新字段级错误提示
+      });
+    }
+  });
+}
+
+function notifyFieldChange(field: string) {
+  if (!field) return;
+  notifyFieldsChange([field]);
+}
+
 // form组件需要特殊处理
 const mountedForm = (vNode: VNode) => {
   form.value = vNode.component?.exposed as FormInstance;
+  formRootEl =
+    vNode.el instanceof HTMLElement
+      ? vNode.el
+      : (((vNode.component?.proxy as any)?.$el as HTMLElement | null) ?? null);
 
   if (
     props.componentSchema?.type === 'form' &&
@@ -103,6 +162,8 @@ const mountedForm = (vNode: VNode) => {
     form.value.getData = getData;
     form.value.setData = setData;
     form.value.resetData = resetData;
+    form.value.notifyFieldChange = notifyFieldChange;
+    form.value.notifyFieldsChange = notifyFieldsChange;
     return false;
   }
 };
@@ -150,8 +211,12 @@ const children = computed(() => {
 });
 
 defineExpose({
+  clearValidate: (name?: string | string[]) =>
+    form.value?.clearValidate?.(name),
   form,
   getData,
+  notifyFieldChange,
+  notifyFieldsChange,
   reset: resetData,
   resetData,
   setData,

@@ -3,10 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { FormulaEngine } from '../formula/formulaEngine';
 import {
   createPropBindingScope,
+  hasAnyExpressionBinding,
   isFormulaExpressionModel,
   isJSExpressionBinding,
   previewJSExpression,
   resolveBoundValue,
+  resolveDeepBoundValue,
 } from './bindingContext';
 
 describe('bindingContext 统一表达式求值入口', () => {
@@ -140,5 +142,71 @@ describe('bindingContext 统一表达式求值入口', () => {
         scope,
       ),
     ).toBe(true);
+  });
+
+  it('resolveDeepBoundValue 递归解析 descriptions.items 等嵌套 JSExpression 且保持写时复制与循环安全', () => {
+    const scope = createPropBindingScope({
+      vars: {
+        detailData: {
+          amount: 27_960,
+          customer: '北京华创电子有限公司',
+          orderNo: 'ORD-20240506-001',
+        },
+      },
+    });
+    const rawItems = [
+      {
+        label: '订单号',
+        value: { type: 'JSExpression', value: 'vars.detailData.orderNo' },
+      },
+      {
+        label: '订单金额',
+        value: { type: 'JSExpression', value: '"¥" + vars.detailData.amount' },
+      },
+      { label: '静态备注', value: '无需修改' },
+    ];
+    expect(hasAnyExpressionBinding(rawItems)).toBe(true);
+    const resolved = resolveDeepBoundValue(rawItems, scope) as typeof rawItems;
+    expect(resolved[0].value).toBe('ORD-20240506-001');
+    expect(resolved[1].value).toBe('¥27960');
+    expect(resolved[2]).toBe(rawItems[2]); // 未含绑定的子对象保持原引用
+    expect(rawItems[0].value).toEqual({
+      type: 'JSExpression',
+      value: 'vars.detailData.orderNo',
+    }); // 不污染源 Schema
+
+    // 无绑定子树直接返回原引用（零克隆开销）
+    const plain = { a: 1, b: [{ c: 'ok' }] };
+    expect(hasAnyExpressionBinding(plain)).toBe(false);
+    expect(resolveDeepBoundValue(plain, scope)).toBe(plain);
+
+    // 循环引用不栈溢出
+    const cyclic: Record<string, unknown> = {
+      label: { type: 'JSExpression', value: 'vars.detailData.customer' },
+    };
+    cyclic.self = cyclic;
+    const resolvedCyclic = resolveDeepBoundValue(cyclic, scope) as Record<
+      string,
+      unknown
+    >;
+    expect(resolvedCyclic.label).toBe('北京华创电子有限公司');
+  });
+
+  it('round 8：非法表达式异常不再静默吞没，同一签名仅告警一次（去重防刷屏）', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const expr = {
+        type: 'JSExpression' as const,
+        value: 'filteredData.length',
+      };
+      expect(resolveBoundValue(expr, {})).toBeUndefined();
+      expect(resolveBoundValue(expr, {})).toBeUndefined();
+      const exprWarnings = warnSpy.mock.calls.filter((args) =>
+        String(args[0]).includes('filteredData.length'),
+      );
+      expect(exprWarnings).toHaveLength(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

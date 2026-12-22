@@ -6,9 +6,9 @@ import type {
 } from '@aigen-designer/types';
 
 import {
+  createPropBindingScope,
   evaluateCondition,
-  isFormulaExpressionModel,
-  resolveBoundValue,
+  resolveDeepBoundValue,
 } from '@aigen-designer/utils';
 
 export interface ActionExecutionOptions {
@@ -471,18 +471,63 @@ export class ActionExecutionEngine {
       methodArgs = fallbackArgs;
     }
 
-    // 表达式求值
-    const resolvedArgs = methodArgs.map((arg: any) => {
-      if (
-        isFormulaExpressionModel(arg) &&
-        this.options.formulaEngine?.calculate
-      ) {
-        return resolveBoundValue(arg, {
-          formulaContext,
-          formulaEngine: this.options.formulaEngine,
-        });
+    // 表达式求值：统一递归支持 JSExpression 与 FormulaExpressionModel（并透传 TableCellScope 行上下文）
+    const maybeRowCtx =
+      fallbackArgs.length > 0 &&
+      fallbackArgs[fallbackArgs.length - 1] &&
+      typeof fallbackArgs[fallbackArgs.length - 1] === 'object' &&
+      ('record' in (fallbackArgs[fallbackArgs.length - 1] as object) ||
+        'row' in (fallbackArgs[fallbackArgs.length - 1] as object))
+        ? (fallbackArgs[fallbackArgs.length - 1] as {
+            record?: Record<string, unknown>;
+            row?: Record<string, unknown>;
+            rowIndex?: number;
+            text?: unknown;
+          })
+        : undefined;
+    const bindingCtx = {
+      ...createPropBindingScope({
+        formData: (formulaContext.formData as Record<string, unknown>) ?? {},
+        funcs: this.options.funcs?.value ?? {},
+        record: maybeRowCtx?.record,
+        row: maybeRowCtx?.row,
+        rowIndex: maybeRowCtx?.rowIndex,
+        state: this.options.pageManager,
+        text: maybeRowCtx?.text,
+        vars: (formulaContext.vars as Record<string, unknown>) ?? {},
+      }),
+      formulaContext,
+      formulaEngine: this.options.formulaEngine,
+    };
+    const resolvedArgs = methodArgs.map((arg: unknown) => {
+      if (maybeRowCtx && typeof arg === 'string') {
+        const trimmed = arg.trim();
+        const match = trimmed.match(
+          /^(row|record|rowIndex|text)(?:\.([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*))?$/,
+        );
+        if (match) {
+          const rootKey = match[1];
+          const rootVal =
+            rootKey === 'row'
+              ? (maybeRowCtx.row ?? maybeRowCtx.record)
+              : rootKey === 'record'
+                ? (maybeRowCtx.record ?? maybeRowCtx.row)
+                : rootKey === 'rowIndex'
+                  ? maybeRowCtx.rowIndex
+                  : maybeRowCtx.text;
+          console.warn(
+            `[Aigen Action]: 表格插槽动作(${action.methodName || action.type})传入了裸字符串 "${trimmed}"，已按行作用域自动解析；建议改为 { "type": "JSExpression", "value": "${trimmed}" }`,
+          );
+          if (!match[2]) return rootVal;
+          let cur: any = rootVal;
+          for (const seg of match[2].split('.')) {
+            if (cur === null || cur === undefined) return undefined;
+            cur = cur[seg];
+          }
+          return cur;
+        }
       }
-      return arg;
+      return resolveDeepBoundValue(arg, bindingCtx);
     });
 
     return { args: resolvedArgs, skip: false };

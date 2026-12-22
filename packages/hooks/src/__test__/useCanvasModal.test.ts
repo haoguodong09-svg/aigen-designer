@@ -296,4 +296,30 @@ describe('useCanvasModal', () => {
     ]);
     expect(entries.map((e) => e.suffix)).toEqual(['#1', '', '#2']);
   });
+
+  it('运行态支持受控 open / visible props 并同步派发 update:open', async () => {
+    let adapterResult: ReturnType<typeof useModalAdapter> | null = null;
+    const emit = vi.fn();
+
+    const OpenControlled = defineComponent({
+      props: { open: Boolean },
+      setup(props, { attrs }) {
+        adapterResult = useModalAdapter({
+          attrs,
+          emit,
+          props,
+        });
+        return () => h('div');
+      },
+    });
+
+    const wrapper = mount(OpenControlled, { props: { open: false } });
+    expect(adapterResult!.visible.value).toBe(false);
+
+    await wrapper.setProps({ open: true });
+    expect(adapterResult!.visible.value).toBe(true);
+    adapterResult!.close();
+    expect(emit).toHaveBeenCalledWith('update:open', false);
+    expect(emit).toHaveBeenCalledWith('update:modelValue', false);
+  });
 });

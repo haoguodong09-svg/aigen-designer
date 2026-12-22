@@ -70,19 +70,19 @@ describe('modelLimits', () => {
         contextWindow: 64_000,
         maxOutputTokens: 8192,
       }),
-    ).toBe(400_000);
+    ).toBe(512_000);
     expect(
       resolveHarnessTokenBudget({
         contextWindow: 128_000,
         maxOutputTokens: 32_768,
       }),
-    ).toBe(512_000);
+    ).toBe(1_024_000);
     expect(
       resolveHarnessTokenBudget({
         contextWindow: 200_000,
         maxOutputTokens: 64_000,
       }),
-    ).toBe(800_000);
+    ).toBe(1_600_000);
     expect(
       resolveHarnessTokenBudget({
         contextWindow: 1_048_576,
