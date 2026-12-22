@@ -39,7 +39,6 @@ export default {
         group: '基础信息',
         label: '类型',
         props: {
-          clearable: true,
           options: [
             {
               label: '默认',

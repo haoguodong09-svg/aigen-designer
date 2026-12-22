@@ -35,7 +35,6 @@ export default {
         group: '外观与布局',
         label: '标签位置',
         props: {
-          clearable: true,
           options: [
             {
               label: '左边',

@@ -2,8 +2,6 @@ import { defineComponent, h } from 'vue';
 
 import { ElRadio, ElRadioButton, ElRadioGroup } from 'element-plus';
 
-import 'element-plus/es/components/select/style/css';
-
 // 二次封装组件
 export default defineComponent({
   emits: ['update:modelValue'],

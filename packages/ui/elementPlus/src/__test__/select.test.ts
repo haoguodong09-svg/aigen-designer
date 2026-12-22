@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils';
 import { defineComponent, h, nextTick, ref } from 'vue';
 import { ElSelect } from 'element-plus';
 
-import { describe, expect, it, vi, beforeAll } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 // jsdom 缺少 ResizeObserver，el-select 的 useCalcInputWidth 需要它
 class ResizeObserverMock {
@@ -15,9 +15,6 @@ beforeAll(() => {
 });
 
 // 注意：导入组件本身（select/select.ts），而不是目录 index（配置对象）
-// wrapper 内的 element-plus 样式导入在 vitest 外部化下无法加载，mock 掉
-vi.mock('element-plus/es/components/select/style/css', () => ({}));
-
 import SelectWrapper from '../select/select';
 
 describe('elementPlus select 适配层', () => {

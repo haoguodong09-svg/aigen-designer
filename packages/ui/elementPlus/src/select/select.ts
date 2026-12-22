@@ -2,8 +2,6 @@ import { defineComponent, h, ref } from 'vue';
 
 import { ElOption, ElSelect } from 'element-plus';
 
-import 'element-plus/es/components/select/style/css';
-
 // 二次封装组件
 export default defineComponent({
   // 同时支持两种 v-model 协议：value 与 modelValue
