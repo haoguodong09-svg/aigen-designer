@@ -71,6 +71,7 @@ export default defineComponent({
         : props.placeholder;
 
       const {
+        defaultValue: _ignoredDefaultValue,
         onChange: _ignoredOnChange,
         'onUpdate:value': _ignoredOnUpdateValue,
         ...restAttrs

@@ -88,7 +88,14 @@ export function buildDirectControlProps(
     ...extraProps,
   };
 
-  const { className: rawClassName, style, ...restProps } = mergedProps;
+  // defaultValue 属于设计器初始化元属性（实际值经由 v-model 绑定），
+  // 剥离后再透传给默认值编辑器，避免将字符串等元值泄漏进期望 Date/dayjs 的受控组件
+  const {
+    className: rawClassName,
+    defaultValue: _designerDefaultValue,
+    style,
+    ...restProps
+  } = mergedProps;
   const extraClasses: unknown[] = [];
   if (typeof rawClassName === 'string' && rawClassName.trim()) {
     extraClasses.push(rawClassName.trim());

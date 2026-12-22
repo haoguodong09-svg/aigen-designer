@@ -625,10 +625,15 @@ const getProps = isPropMode
       }
       if (resolvedReadonly) extraClasses.push('aigen-readonly');
 
+      // defaultValue 属于设计器初始化元属性（由 node.vue 统一写入 innerValue/formData），
+      // 剥离后再透传，避免污染原生受控组件（如 Element Plus DatePicker 期望 Date 而非字符串）
+      const { defaultValue: _designerDefaultValue, ...runtimeProps } =
+        resolvedProps;
+
       return {
         ...props,
         ...(useFormItemWrapper ? {} : attrs),
-        ...resolvedProps,
+        ...runtimeProps,
         ...(extraClasses.length > 0 ? { class: extraClasses } : {}),
         bindModel,
         componentSchema: resolvedComponentSchema,

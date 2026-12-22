@@ -10,7 +10,10 @@ import { DESIGNER_CONTEXT_KEY, PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
 import AigenTableColumnsEditor from '../../../components/AigenTableColumnsEditor/index.vue';
 import AttributeView from '../attribute.vue';
 import AigenAttributeItem from '../modules/attributeItem.vue';
-import { resolvePropertyControl } from '../modules/controls/resolvePropertyControl';
+import {
+  buildDirectControlProps,
+  resolvePropertyControl,
+} from '../modules/controls/resolvePropertyControl';
 
 const FallbackSelectStub = defineComponent({
   emits: ['update:value'],
@@ -362,5 +365,31 @@ describe('右侧属性面板 attrBodyUpdateMs 优化套件', () => {
     });
     expect(toRaw((wrapper.vm as any).columnList)).toBe(columns);
     wrapper.unmount();
+  });
+
+  it('buildDirectControlProps 剥离 defaultValue 元属性并保留目标节点的类型/格式属性', () => {
+    const controlProps = buildDirectControlProps(
+      {
+        field: 'props.defaultValue',
+        label: '默认值',
+        type: 'date',
+      },
+      {
+        props: {
+          defaultValue: ['2026-12-01 09:00:00', '2026-12-05 18:00:00'],
+          format: 'YYYY-MM-DD HH:mm:ss',
+          showTime: true,
+          type: 'daterange',
+          valueFormat: 'YYYY-MM-DD HH:mm:ss',
+        },
+        type: 'date',
+      },
+    );
+
+    expect(controlProps.defaultValue).toBeUndefined();
+    expect(controlProps.type).toBe('daterange');
+    expect(controlProps.showTime).toBe(true);
+    expect(controlProps.format).toBe('YYYY-MM-DD HH:mm:ss');
+    expect(controlProps.valueFormat).toBe('YYYY-MM-DD HH:mm:ss');
   });
 });

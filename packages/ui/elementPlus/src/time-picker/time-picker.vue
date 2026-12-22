@@ -29,6 +29,7 @@ const attrs = useAttrs();
 
 const pickerAttrs = computed<Record<string, unknown>>(() => {
   const {
+    defaultValue: _ignoredDefaultValue,
     model: _ignoredModel,
     onChange: _ignoredOnChange,
     'onUpdate:modelValue': _ignoredUpdate,
