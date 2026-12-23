@@ -3,6 +3,8 @@ import type { FormulaContext } from '../formula/formulaEngine';
 import { FormulaEngine } from '../formula/formulaEngine';
 
 export interface PropBindingScope {
+  $event?: unknown;
+  event?: unknown;
   formData: Record<string, unknown>;
   funcs: Record<string, unknown>;
   record?: Record<string, unknown>;
@@ -14,6 +16,8 @@ export interface PropBindingScope {
 }
 
 export interface ResolveBoundValueContext {
+  $event?: unknown;
+  event?: unknown;
   formData?: Record<string, unknown>;
   formulaContext?: FormulaContext;
   formulaEngine?: {
@@ -176,7 +180,10 @@ export function resolveDeepBoundValue(
 export function createPropBindingScope(
   parts: Partial<PropBindingScope> = {},
 ): PropBindingScope {
+  const eventPayload = parts.$event === undefined ? parts.event : parts.$event;
   return {
+    $event: eventPayload,
+    event: eventPayload,
     formData: parts.formData ?? {},
     funcs: parts.funcs ?? {},
     record: parts.record,
@@ -214,6 +221,8 @@ function compileJSExpression(expr: string): Function {
     'record',
     'rowIndex',
     'text',
+    '$event',
+    'event',
     `"use strict"; return (${expr});`,
   );
   if (jsExprCache.size >= JS_EXPR_CACHE_MAX) {
@@ -251,6 +260,8 @@ export function resolveBoundValue(
         scope.record,
         scope.rowIndex,
         scope.text,
+        scope.$event,
+        scope.event,
       );
     } catch (error) {
       warnExpressionError('JSExpression', expr, error);
