@@ -118,6 +118,15 @@ const activeSchema = computed<ComponentSchema>(() =>
   isPropMode ? props.componentSchema : (innerSchema as ComponentSchema),
 );
 
+// 获取组件原配置（提前至受控绑定解析之前，避免 no-use-before-define 与初始化 TDZ）
+const getComponentConfig = computed(() => {
+  const config = pluginManager.component.getComponentConfigByType(
+    activeSchema.value.type,
+  );
+  // 组件配置为静态元数据（type/icon 等不可变字段），标记为 raw 避免不必要的响应式追踪
+  return config ? markRaw(config) : null;
+});
+
 // 双向绑定Value
 const innerValue = computed({
   get: getBindValue,
@@ -204,13 +213,39 @@ if (isPropMode) {
 }
 
 /**
+ * 解析组件显式声明的受控表达式绑定（props[bindModel] / props.value / props.modelValue）
+ */
+function getControlledBindExpr(): unknown {
+  if (isPropMode || !innerSchema?.props) return undefined;
+  const bindModel = getComponentConfig.value?.bindModel ?? 'modelValue';
+  const rawProps = innerSchema.props;
+  if (isAnyExpressionBinding(rawProps[bindModel])) {
+    return rawProps[bindModel];
+  }
+  if (bindModel === 'value' && isAnyExpressionBinding(rawProps.modelValue)) {
+    return rawProps.modelValue;
+  }
+  if (bindModel === 'modelValue' && isAnyExpressionBinding(rawProps.value)) {
+    return rawProps.value;
+  }
+  return undefined;
+}
+
+/**
  * 获取表单项 数据
  */
 function getBindValue() {
   if (isPropMode) {
     return props.modelValue;
   }
-  return props.modelValue ?? getValueByPath(formData, innerSchema!.field ?? '');
+  if (props.modelValue !== undefined) {
+    return props.modelValue;
+  }
+  const controlledExpr = getControlledBindExpr();
+  if (controlledExpr !== undefined) {
+    return resolvePropBinding(controlledExpr);
+  }
+  return getValueByPath(formData, innerSchema!.field ?? '');
 }
 
 /**
@@ -536,17 +571,10 @@ const getFormItemProps = isPropMode
       return formItemProps;
     });
 
-// 获取组件原配置
-const getComponentConfig = computed(() => {
-  const config = pluginManager.component.getComponentConfigByType(
-    activeSchema.value.type,
-  );
-  // 组件配置为静态元数据（type/icon 等不可变字段），标记为 raw 避免不必要的响应式追踪
-  return config ? markRaw(config) : null;
-});
-
 const hasFormItem = computed(() => {
   if (isPropMode) return false;
+  // 表格单元格插槽内的可编辑输入控件不应包裹外层 FormItem，避免撑乱单元格且注册为父表单字段
+  if (tableRowScope?.value) return false;
   return (
     innerSchema!.noFormItem !== true &&
     getComponentConfig.value?.defaultSchema.input
@@ -871,8 +899,12 @@ function handleVnodeUnmounted() {
 async function initComponent() {
   const schema = activeSchema.value;
   if (!isPropMode) {
-    // 如果存在默认值，则会在初始化之后赋值
-    if (schema.props?.defaultValue !== undefined) {
+    // 如果存在默认值，且当前非受控表达式绑定/非表格行插槽，则在初始化后写入默认值
+    if (
+      schema.props?.defaultValue !== undefined &&
+      getControlledBindExpr() === undefined &&
+      !tableRowScope?.value
+    ) {
       const existingValue = schema.field
         ? getValueByPath(formData, schema.field)
         : undefined;
@@ -952,7 +984,9 @@ function handleUpdate(value: any, isInit?: boolean) {
   if (value === oldValue) {
     return;
   }
-  if (!isPropMode && innerSchema?.field) {
+  const skipFormWrite =
+    getControlledBindExpr() !== undefined || Boolean(tableRowScope?.value);
+  if (!isPropMode && innerSchema?.field && !skipFormWrite) {
     setValueByPath(formData, innerSchema.field, value);
     // 触发formChange钩子
     if (!isInit) {
