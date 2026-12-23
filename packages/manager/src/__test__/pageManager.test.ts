@@ -3,6 +3,7 @@
 // hooks 导出在循环中拿到未初始化绑定
 import '@aigen-designer/manager';
 
+// eslint-disable-next-line perfectionist/sort-imports -- side-effect import 必须保持首位（见上方循环依赖说明），重排会导致 useFormSchema 未初始化
 import type { ConditionGroup } from '@aigen-designer/types';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -124,16 +125,16 @@ describe('pageManager.doActions 条件求值（condition）', () => {
     pageManager.doActions([
       {
         condition: {
-          items: [{ field: 'amount', operator: '>', value: 10 }],
           logic: 'AND',
+          items: [{ field: 'amount', operator: '>', value: 10 }],
         },
         methodName: 'record',
         type: 'custom',
       },
       {
         condition: {
-          items: [{ field: 'amount', operator: '>', value: 1 }],
           logic: 'AND',
+          items: [{ field: 'amount', operator: '>', value: 1 }],
         },
         methodName: 'record',
         type: 'custom',
@@ -155,7 +156,7 @@ describe('pageManager.doActions 条件求值（condition）', () => {
 
     pageManager.doActions([
       {
-        condition: { items: 'bad', logic: 'AND' } as unknown as ConditionGroup,
+        condition: { logic: 'AND', items: 'bad' } as unknown as ConditionGroup,
         methodName: 'record',
         type: 'custom',
       },
@@ -324,14 +325,6 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
       // 1) 正常批量编译路径 + 保留键 find 防护
       pageManager.setPageSchema({
         methods: {
-          find: {
-            type: 'JSFunction',
-            value: 'function find() { return "user_find"; }',
-          },
-          getMultiplier: {
-            type: 'JSFunction',
-            value: 'function getMultiplier() { return this.vars.factor || 2; }',
-          },
           compute: {
             type: 'JSFunction',
             value: `function compute(n) {
@@ -340,6 +333,14 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
                 findIsCore: this.find('missing_id').getData !== undefined,
               };
             }`,
+          },
+          find: {
+            type: 'JSFunction',
+            value: 'function find() { return "user_find"; }',
+          },
+          getMultiplier: {
+            type: 'JSFunction',
+            value: 'function getMultiplier() { return this.vars.factor || 2; }',
           },
         },
         schemas: [{ id: 'root', type: 'page' }],
@@ -359,14 +360,14 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
             type: 'JSFunction',
             value: 'function brokenSyntax( {',
           },
+          handleQuery: {
+            type: 'JSFunction',
+            value: 'function handleQuery() { return this.refreshTable(); }',
+          },
           refreshTable: {
             type: 'JSFunction',
             value:
               'function refreshTable() { this.vars.refreshed = (this.vars.refreshed || 0) + 1; return this.vars.refreshed; }',
-          },
-          handleQuery: {
-            type: 'JSFunction',
-            value: 'function handleQuery() { return this.refreshTable(); }',
           },
         },
         schemas: [{ id: 'root', type: 'page' }],
@@ -394,6 +395,56 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
 
     pageManager.setPageSchema({
       methods: {
+        handleBatchDelete: {
+          type: 'JSFunction',
+          value: `function handleBatchDelete() {
+            const removeSet = new Set(this.vars.selectedIds || []);
+            this.vars.allCustomers = (this.vars.allCustomers || []).filter((item) => !removeSet.has(item.id));
+            this.vars.selectedIds = [];
+            return this.refreshTable();
+          }`,
+        },
+        handleDeleteRow: {
+          type: 'JSFunction',
+          value: `function handleDeleteRow(id) {
+            this.vars.allCustomers = (this.vars.allCustomers || []).filter((item) => item.id !== id);
+            this.vars.selectedIds = (this.vars.selectedIds || []).filter((sid) => sid !== id);
+            return this.refreshTable();
+          }`,
+        },
+        handlePageChange: {
+          type: 'JSFunction',
+          value: `function handlePageChange(nextPage) {
+            this.vars.page = nextPage;
+            return this.refreshTable();
+          }`,
+        },
+        handleQuery: {
+          type: 'JSFunction',
+          value: `function handleQuery(params) {
+            this.vars.keyword = (params && params.keyword) || '';
+            this.vars.statusFilter = (params && params.status) || '';
+            this.vars.page = 1;
+            return this.refreshTable();
+          }`,
+        },
+        handleReset: {
+          type: 'JSFunction',
+          value: `function handleReset() {
+            this.vars.keyword = '';
+            this.vars.statusFilter = '';
+            this.vars.page = 1;
+            this.vars.selectedIds = [];
+            return this.refreshTable();
+          }`,
+        },
+        handleSelectionChange: {
+          type: 'JSFunction',
+          value: `function handleSelectionChange(ids) {
+            this.vars.selectedIds = Array.isArray(ids) ? ids.slice() : [];
+            return this.vars.selectedIds.length;
+          }`,
+        },
         initData: {
           type: 'JSFunction',
           value: `function initData(rows) {
@@ -428,56 +479,6 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
               rows: this.vars.tableData.length,
               total: filtered.length,
             };
-          }`,
-        },
-        handleQuery: {
-          type: 'JSFunction',
-          value: `function handleQuery(params) {
-            this.vars.keyword = (params && params.keyword) || '';
-            this.vars.statusFilter = (params && params.status) || '';
-            this.vars.page = 1;
-            return this.refreshTable();
-          }`,
-        },
-        handleReset: {
-          type: 'JSFunction',
-          value: `function handleReset() {
-            this.vars.keyword = '';
-            this.vars.statusFilter = '';
-            this.vars.page = 1;
-            this.vars.selectedIds = [];
-            return this.refreshTable();
-          }`,
-        },
-        handlePageChange: {
-          type: 'JSFunction',
-          value: `function handlePageChange(nextPage) {
-            this.vars.page = nextPage;
-            return this.refreshTable();
-          }`,
-        },
-        handleSelectionChange: {
-          type: 'JSFunction',
-          value: `function handleSelectionChange(ids) {
-            this.vars.selectedIds = Array.isArray(ids) ? ids.slice() : [];
-            return this.vars.selectedIds.length;
-          }`,
-        },
-        handleDeleteRow: {
-          type: 'JSFunction',
-          value: `function handleDeleteRow(id) {
-            this.vars.allCustomers = (this.vars.allCustomers || []).filter((item) => item.id !== id);
-            this.vars.selectedIds = (this.vars.selectedIds || []).filter((sid) => sid !== id);
-            return this.refreshTable();
-          }`,
-        },
-        handleBatchDelete: {
-          type: 'JSFunction',
-          value: `function handleBatchDelete() {
-            const removeSet = new Set(this.vars.selectedIds || []);
-            this.vars.allCustomers = (this.vars.allCustomers || []).filter((item) => !removeSet.has(item.id));
-            this.vars.selectedIds = [];
-            return this.refreshTable();
           }`,
         },
       },
@@ -669,6 +670,67 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
     }
   });
 
+  it('R2-02：表格插槽动作 args 中的 JSExpression $event 正确解析为原始事件载荷并支持行内编辑重算', async () => {
+    const pageManager = createPageManager();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const calls: unknown[][] = [];
+      pageManager.funcs.value = {
+        recalcDetailAmounts: (...args: unknown[]) => {
+          calls.push(args);
+        },
+      };
+      const rowObj = { id: 'row_1', itemName: '旧名称', price: 100, qty: 12 };
+
+      // 1) InputNumber 数值直传场景：onChange(20) + tableRowScope
+      await pageManager.doActions(
+        [
+          {
+            args: [
+              { type: 'JSExpression', value: 'row.id' },
+              'qty',
+              { type: 'JSExpression', value: '$event' },
+            ],
+            methodName: 'recalcDetailAmounts',
+            type: 'custom',
+          },
+        ],
+        'default',
+        20,
+        { record: rowObj, row: rowObj, rowIndex: 0, text: 12 },
+      );
+
+      // 2) Input 原生 Event 载荷场景：$event?.target?.value ?? $event
+      await pageManager.doActions(
+        [
+          {
+            args: [
+              { type: 'JSExpression', value: 'row.id' },
+              'itemName',
+              {
+                type: 'JSExpression',
+                value: '$event?.target?.value ?? $event',
+              },
+            ],
+            methodName: 'recalcDetailAmounts',
+            type: 'custom',
+          },
+        ],
+        'default',
+        { target: { value: '新物资名称' } },
+        { record: rowObj, row: rowObj, rowIndex: 0, text: '旧名称' },
+      );
+
+      expect(calls).toEqual([
+        ['row_1', 'qty', 20],
+        ['row_1', 'itemName', '新物资名称'],
+      ]);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('Round 8：applyVarsSchema 拓扑排序解决倒序 JSExpression 依赖，检测循环依赖，支持 accessor.getter 响应筛选/翻页', () => {
     const pageManager = createPageManager();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -680,13 +742,13 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
 
       // 1) 故意倒序声明：total -> tableData -> filteredData -> allData
       pageManager.applyVarsSchema({
-        total: { type: 'JSExpression', value: 'vars.filteredData.length' },
+        allData: mockRows,
+        filteredData: { type: 'JSExpression', value: 'vars.allData' },
         tableData: {
           type: 'JSExpression',
           value: 'vars.filteredData.slice(0, 10)',
         },
-        filteredData: { type: 'JSExpression', value: 'vars.allData' },
-        allData: mockRows,
+        total: { type: 'JSExpression', value: 'vars.filteredData.length' },
       });
       expect(pageManager.getVar('total')).toBe(36);
       expect((pageManager.getVar('tableData') as unknown[]).length).toBe(10);
@@ -703,9 +765,6 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
       // 3) accessor.getter 随 filterKeyword / page 响应重算
       pageManager.applyVarsSchema({
         allData: mockRows,
-        filterKeyword: '',
-        page: 1,
-        pageSize: 10,
         filteredData: {
           accessor: {
             getter: {
@@ -716,6 +775,9 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
           },
           defaultValue: [],
         },
+        filterKeyword: '',
+        page: 1,
+        pageSize: 10,
         tableData: {
           accessor: {
             getter: {
@@ -756,6 +818,9 @@ describe('P1-01 / P2-04 / P3-01：表单基线重置、作用域隔离与 $confi
     pageManager.setPageSchema({
       schemas: [
         {
+          id: 'reimburse_form_node',
+          props: { name: 'reimburse_form' },
+          type: 'form',
           children: [
             {
               field: 'type',
@@ -803,9 +868,6 @@ describe('P1-01 / P2-04 / P3-01：表单基线重置、作用域隔离与 $confi
               type: 'subform',
             },
           ],
-          id: 'reimburse_form_node',
-          props: { name: 'reimburse_form' },
-          type: 'form',
         },
       ],
     });
@@ -822,6 +884,9 @@ describe('P1-01 / P2-04 / P3-01：表单基线重置、作用域隔离与 $confi
     pageManager.setPageSchema({
       schemas: [
         {
+          id: 'reimburse_form_node',
+          props: { name: 'reimburse_form' },
+          type: 'form',
           children: [
             {
               field: 'type',
@@ -836,9 +901,6 @@ describe('P1-01 / P2-04 / P3-01：表单基线重置、作用域隔离与 $confi
               type: 'input',
             },
           ],
-          id: 'reimburse_form_node',
-          props: { name: 'reimburse_form' },
-          type: 'form',
         },
       ],
     });
@@ -886,22 +948,22 @@ describe('P1-01 / P2-04 / P3-01：表单基线重置、作用域隔离与 $confi
     pageManager.setPageSchema({
       schemas: [
         {
+          id: 'form_q',
+          props: { name: 'query_form' },
+          type: 'form',
           children: [
             { field: 'type', id: 'q_type', type: 'select' },
             { field: 'onlyQuery', id: 'q_only', type: 'input' },
           ],
-          id: 'form_q',
-          props: { name: 'query_form' },
-          type: 'form',
         },
         {
+          id: 'form_r',
+          props: { name: 'reimburse_form' },
+          type: 'form',
           children: [
             { field: 'type', id: 'r_type', type: 'select' },
             { field: 'onlyReimburse', id: 'r_only', type: 'input' },
           ],
-          id: 'form_r',
-          props: { name: 'reimburse_form' },
-          type: 'form',
         },
       ],
     });
@@ -970,6 +1032,52 @@ describe('P1-01 / P2-04 / P3-01：表单基线重置、作用域隔离与 $confi
         (pluginManager.global as Record<string, unknown>).$confirm =
           prevConfirm;
       }
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('未挂载表单代理支持 replaceData 排队并同步写入 forms store，紧随其后的 getData 同步可读（N1）', async () => {
+    const pageManager = createPageManager();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      pageManager.setPageSchema({
+        schemas: [
+          {
+            id: 'purchase_form',
+            props: { name: 'purchaseForm' },
+            type: 'form',
+            children: [
+              { field: 'amount', id: 'pf_amount', input: true, type: 'number' },
+              {
+                field: 'taxRate',
+                id: 'pf_tax_rate',
+                input: true,
+                props: { defaultValue: 13 },
+                type: 'number',
+              },
+            ],
+          },
+        ],
+      });
+
+      // 表单尚未挂载（例如 destroyOnClose 弹窗刚打开）
+      const formProxy = pageManager.find('purchase_form');
+      await formProxy.replaceData({ amount: 268_000, taxRate: 6 });
+
+      // 应已同步写入 pageManager.forms 且同步 getData 可见（非 Promise / 非空对象）
+      const data = formProxy.getData();
+      expect(data).toEqual({ amount: 268_000, taxRate: 6 });
+      expect(
+        pageManager.pendingOperations.value.purchase_form?.some(
+          (op) => op.methodName === 'replaceData',
+        ),
+      ).toBe(true);
+
+      // resetData 同样立即重置到 Schema 默认基线
+      await formProxy.resetData();
+      expect(formProxy.getData()).toEqual({ taxRate: 13 });
+    } finally {
       warnSpy.mockRestore();
     }
   });
