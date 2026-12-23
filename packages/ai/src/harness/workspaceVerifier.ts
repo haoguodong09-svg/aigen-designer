@@ -24,6 +24,11 @@ const THIS_FIND_PROPS_NAME_RE =
   /\bthis\.(find|findInstance)\(\s*(['"])([^'"]+)\2\s*,\s*(['"])props\.name\4\s*\)/g;
 const THIS_FIND_INSTANCE_METHOD_RE =
   /\bthis\.findInstance\([^)]*\)\s*(?:\?\.)?\.(getData|setData|validate|resetData|setValue|getValue)\s*\(/g;
+const THIS_FIND_TABLE_SET_DATA_RE =
+  /\bthis\.find\(\s*(['"])([^'"]+)\1\s*\)\s*(?:\?\.)?\.setData\s*\(/g;
+const TAX_INCLUSIVE_SPLIT_RE = /\s*\/\s*\(\s*1\s*\+[^)]*(?:tax|rate)/i;
+const TOTAL_AMOUNT_PLUS_TAX_RE =
+  /\b(?:(?:this\.)?vars\.)?(?:totalAmount|amountTotal|sumAmount|amountSum|totalReimburse|reimburseAmount)\s*\+\s*(?:(?:this\.)?vars\.)?(?:totalTax|taxTotal|sumTax|taxSum|taxAmount)\b|\b(?:(?:this\.)?vars\.)?(?:totalTax|taxTotal|sumTax|taxSum|taxAmount)\s*\+\s*(?:(?:this\.)?vars\.)?(?:totalAmount|amountTotal|sumAmount|amountSum|totalReimburse|reimburseAmount)\b/i;
 const VALID_REACTIVE_EFFECT_KEYS = new Set([
   'computedValue',
   'disabled',
@@ -154,6 +159,7 @@ export function verifyWorkspaceSchemaIssues(
   }
 
   const seenIds = new Set<string>();
+  const tableIds = new Set<string>();
   const nameToIds = new Map<string, string[]>();
   const fields = new Set<string>();
   const formFieldOwners = new Map<
@@ -228,12 +234,8 @@ export function verifyWorkspaceSchemaIssues(
               inputChangeBoundMethods.add(action.methodName);
             }
           }
-          // 语义契约 7：表格插槽动作误将行变量写成裸字符串（如 args: ["row"]）
-          if (
-            insideTableSlot &&
-            action.args !== undefined &&
-            action.args !== null
-          ) {
+          // 语义契约 7：动作 args 静态字符串双重引号检测 + 表格插槽裸行变量字符串检测
+          if (action.args !== undefined && action.args !== null) {
             let parsedArgs: unknown[] = [];
             if (Array.isArray(action.args)) {
               parsedArgs = action.args;
@@ -246,11 +248,33 @@ export function verifyWorkspaceSchemaIssues(
               }
             }
             for (const [argIdx, argVal] of parsedArgs.entries()) {
+              if (typeof argVal !== 'string') continue;
+              const token = argVal.trim();
               if (
-                typeof argVal === 'string' &&
-                BARE_TABLE_ROW_ARG_RE.test(argVal.trim())
+                token.length >= 2 &&
+                ((token.startsWith('"') && token.endsWith('"')) ||
+                  (token.startsWith("'") && token.endsWith("'")))
               ) {
-                const token = argVal.trim();
+                let unwrapped: string | undefined;
+                if (token.startsWith('"')) {
+                  try {
+                    const parsed = JSON.parse(token) as unknown;
+                    if (typeof parsed === 'string') unwrapped = parsed;
+                  } catch {
+                    // ignore
+                  }
+                } else {
+                  unwrapped = token.slice(1, -1);
+                }
+                if (unwrapped !== undefined) {
+                  pushIssue(
+                    `节点 ${nodeLabel} 的 on.${eventName} 参数 args[${argIdx}] 被多余引号包裹（${JSON.stringify(argVal)}），静态字符串请直接写为 "${unwrapped}"，不要双重转义引号`,
+                    'page-methods-vars',
+                  );
+                  continue;
+                }
+              }
+              if (insideTableSlot && BARE_TABLE_ROW_ARG_RE.test(token)) {
                 pushIssue(
                   `表格插槽节点 ${nodeLabel} 的 on.${eventName} 参数 args[${argIdx}] 为裸字符串 "${token}"（不会按行数据求值），请改为 { "type": "JSExpression", "value": "${token}" }`,
                   'table-pagination',
@@ -485,6 +509,10 @@ export function verifyWorkspaceSchemaIssues(
           'modal-detail-ui',
         );
       }
+    }
+
+    if ((node.type === 'table' || node.type === 'tree-table') && node.id) {
+      tableIds.add(node.id);
     }
 
     // 语义契约 3：table 分页闭环与受控行选择闭环
@@ -844,6 +872,15 @@ export function verifyWorkspaceSchemaIssues(
         `方法 ${name} 在 this.findInstance(...) 上直接调用了 .${match[1]}()；findInstance 返回的是原始 Vue 实例而非 exposed 代理，请改用 this.find(id)`,
         'page-methods-vars',
       );
+    }
+    for (const match of def.value.matchAll(THIS_FIND_TABLE_SET_DATA_RE)) {
+      const targetTableId = match[2];
+      if (tableIds.has(targetTableId)) {
+        pushIssue(
+          `方法 ${name} 对表格组件 table#${targetTableId} 调用了不存在的 .setData() 方法；表格数据由 props.dataSource 绑定的 vars 响应式驱动，请直接更新 this.vars.xxx`,
+          'table-pagination',
+        );
+      }
     }
   }
 
@@ -1209,6 +1246,72 @@ export function verifyWorkspaceSchemaIssues(
         `计算方法 ${mName} 未绑定到任何输入控件的 on.change/on.input 事件（仅在提交或初始化调用会导致填写时税额/合计不实时更新），请为相关金额/税率/数量/单价输入控件绑定 on.change`,
         'page-methods-vars',
       );
+    }
+  }
+
+  // 语义契约 15：含税拆分税额与价税合计重复加税检测（含初始 mock 口径一致性校验）
+  const getterCodeBlocks: string[] = [];
+  for (const rawDef of Object.values(rawVarsMap)) {
+    if (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef)) {
+      continue;
+    }
+    const acc = (rawDef as Record<string, unknown>).accessor as
+      | Record<string, unknown>
+      | undefined;
+    const getter = acc?.getter as Record<string, unknown> | undefined;
+    if (getter?.type === 'JSFunction' && typeof getter.value === 'string') {
+      getterCodeBlocks.push(getter.value);
+    }
+  }
+  const allLogicCode = `${allMethodCode}
+${getterCodeBlocks.join('\n')}`;
+  if (TAX_INCLUSIVE_SPLIT_RE.test(allLogicCode)) {
+    if (TOTAL_AMOUNT_PLUS_TAX_RE.test(allLogicCode)) {
+      pushIssue(
+        '检测到含税拆分税额公式（amount / (1 + taxRate)）与价税合计累加（totalAmount + totalTax）混用，会导致重复加税；若输入金额已含税，价税合计应等于含税金额之和（不应再加 totalTax）；若输入金额为未税价，请改用 amount * taxRate 计算税额',
+        'page-methods-vars',
+      );
+    }
+    for (const [varName, rawVal] of Object.entries(rawVarsMap)) {
+      const rows = Array.isArray(rawVal)
+        ? rawVal
+        : rawVal &&
+            typeof rawVal === 'object' &&
+            Array.isArray((rawVal as Record<string, unknown>).defaultValue)
+          ? ((rawVal as Record<string, unknown>).defaultValue as unknown[])
+          : null;
+      if (!rows) continue;
+      const hasMismatchedTaxMock = rows.some((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const row = item as Record<string, unknown>;
+        const amount = Number(row.amount);
+        const rawRate = Number(row.taxRate);
+        const taxAmount = Number(row.taxAmount);
+        if (
+          !Number.isFinite(amount) ||
+          amount <= 0 ||
+          !Number.isFinite(rawRate) ||
+          rawRate <= 0 ||
+          !Number.isFinite(taxAmount) ||
+          taxAmount <= 0
+        ) {
+          return false;
+        }
+        const rate = rawRate > 1 ? rawRate / 100 : rawRate;
+        const inclusiveTax =
+          Math.round((amount - amount / (1 + rate)) * 100) / 100;
+        const exclusiveTax = Math.round(amount * rate * 100) / 100;
+        return (
+          Math.abs(taxAmount - inclusiveTax) > 0.05 &&
+          Math.abs(taxAmount - exclusiveTax) <= 0.05
+        );
+      });
+      if (hasMismatchedTaxMock) {
+        pushIssue(
+          `初始数据 vars.${varName} 中的 taxAmount 按未税乘法（amount * rate）填写，与页面方法中的含税拆分税额公式（amount / (1 + rate)）口径不一致，请统一口径或由 initPage 归一化`,
+          'page-methods-vars',
+        );
+      }
     }
   }
 

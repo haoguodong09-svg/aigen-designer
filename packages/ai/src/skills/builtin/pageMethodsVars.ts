@@ -33,6 +33,7 @@ export const PAGE_METHODS_VARS_SKILL: SkillDefinition = {
     '- **严禁**在 `this.findInstance(...)` 上调用 `.getData() / .validate() / .resetData() / .setData()`（`findInstance` 返回原始 Vue 实例而非 `exposed` 代理，请一律用 `this.find(id)`）。',
     '- **严禁**将 `pageSchema.vars` 中的页面变量写入 `this.state`。',
     '- **严禁**臆造 `this.$form`、`this.$message`、`this.$notification`、`this.$refs`。',
+    '- **严禁**对表格组件（`table` / `tree-table`）调用 `this.find(tableId).setData(...)`（表格不暴露 `setData` 方法，数据由 `props.dataSource` 绑定的 `vars.xxx` 响应式驱动，直接更新 `this.vars.xxx = nextRows` 即可）。',
     '- 表单代理实例暴露 `getData()`（返回实时响应式引用，保存提交快照到变量时建议写 `{ ...form.getData() }`）、`setData(data)`、`replaceData(data)`、`validate()`、`resetData()`。',
     '',
     '#### 四、实时计算字段与金额精度规范',
@@ -40,7 +41,8 @@ export const PAGE_METHODS_VARS_SKILL: SkillDefinition = {
     '  1. 所有参与计算的源输入控件（如金额、税率、数量、单价）**必须**绑定 `on.change` 调用重算方法（如 `recalcTax`），不要只在提交或打开弹窗时才调用。',
     '  2. 只读计算结果展示框（如 `taxAmount` / `totalAmount`）必须通过 `props.value: { "type": "JSExpression", "value": "vars.xxx" }` 绑定到对应变量，或在重算方法中同步 `form.setData({ taxAmount, totalAmount })` 回写表单字段，严禁留空静态占位。',
     '  3. 金额/税额计算统一使用 `Math.round(val * 100) / 100` 消除浮点尾差。',
-    '  4. 动作 `args` 中支持 `{ "type": "JSExpression", "value": "$event" }` 透传当前事件首个载荷；若接收来自 `input` 的 `change` 事件，方法内须用 `val && typeof val === "object" && "target" in val ? val.target?.value : val` 统一提取值。',
+    '  4. 动作 `args` 中支持 `{ "type": "JSExpression", "value": "$event" }` 透传当前事件首个载荷，静态字符串参数请直接写 `"qty"`（严禁双重转义为 `"\\"qty\\""`）；若接收来自 `input` 的 `change` 事件，方法内须用 `val && typeof val === "object" && "target" in val ? val.target?.value : val` 统一提取值。',
+    '  5. **含税/未税口径全页强一致（严禁重复加税）**：① 若输入金额为**含税价**并通过 `amount / (1 + taxRate / 100)` 拆分税额（`taxAmount = Math.round((amount - amount / (1 + taxRate / 100)) * 100) / 100`），则 `amount` 本身已含税，**价税合计 `grandTotal` 必须等于 `totalAmount`，严禁再写成 `totalAmount + totalTax`**；② 若输入金额为**未税价**，则统一用 `taxAmount = Math.round(amount * (taxRate / 100) * 100) / 100` 且 `grandTotal = Math.round((totalAmount + totalTax) * 100) / 100`；③ 初始 mock 数据（`vars.detailRows` 等）中的 `taxAmount` 必须与重算公式口径完全一致，或在 `initPage` 中统一归一化。',
   ].join('\n'),
   id: 'page-methods-vars',
   keywords: [

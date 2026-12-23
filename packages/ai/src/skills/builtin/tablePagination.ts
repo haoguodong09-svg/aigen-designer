@@ -4,7 +4,7 @@ export const TABLE_PAGINATION_SKILL: SkillDefinition = {
   body: [
     '### 表格 `table` 与独立分页 `pagination` 闭环规范',
     '',
-    '1. **数据源绑定**：`props.dataSource` 绑定页面变量或计算数组（`vars.xxx`，严禁 `state.xxx`）。',
+    '1. **数据源绑定**：`props.dataSource` 绑定页面变量或计算数组（`vars.xxx`，严禁 `state.xxx`）。表格数据完全由 `vars.xxx` 响应式驱动，更新表格请直接写入 `this.vars.xxx = nextRows`，**严禁**调用不存在的 `this.find(tableId).setData(...)`。',
     '',
     '2. **列表派生数据权威模型与首屏挂载**：统一使用普通初值（`allData: [...]`, `filteredData: []`, `tableData: []`, `total: 0`, `page: 1`, `pageSize: 10`）+ 单一 `refreshTable()` 方法（筛选、更新 `filteredData`/`total`、按 `page/pageSize` 切片写入 `tableData`）。`initPage`、`onSearch`、`onReset`、`onPageChange`、CRUD 增删改后**必须调用 `this.refreshTable()`**；**运行态唯一首屏挂载钩子是根节点 `root.on.aigenReady: [{ type: "custom", methodName: "initPage" }]`**（未绑定则首屏空表）。',
     '',

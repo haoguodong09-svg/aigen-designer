@@ -1520,4 +1520,161 @@ describe('verifyWorkspaceSchema', () => {
       fixedIssues.some((i) => i.message.includes('cell_itemName_input')),
     ).toBe(false);
   });
+
+  it('检测 R3-O1 动作 args 双重引号参数与 R3-O2 表格 setData 冗余调用', () => {
+    const badSchema = {
+      methods: {
+        updateRow: {
+          type: 'JSFunction',
+          value: `function updateRow(rowId, field, val) {
+            this.find('detailTable').setData(this.vars.detailRows);
+          }`,
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'detailTable',
+              props: {
+                columns: [
+                  {
+                    customSlot: true,
+                    dataIndex: 'qty',
+                    slotName: 'cell_qty',
+                    title: '数量',
+                  },
+                ],
+                dataSource: { type: 'JSExpression', value: 'vars.detailRows' },
+              },
+              slots: {
+                cell_qty: [
+                  {
+                    field: 'cell_qty_input',
+                    id: 'cell_qty_input',
+                    input: true,
+                    on: {
+                      change: [
+                        {
+                          args: [
+                            { type: 'JSExpression', value: 'row.id' },
+                            '"qty"',
+                            { type: 'JSExpression', value: '$event' },
+                          ],
+                          methodName: 'updateRow',
+                          type: 'custom',
+                        },
+                      ],
+                    },
+                    props: {
+                      value: { type: 'JSExpression', value: 'row.qty' },
+                    },
+                    type: 'number',
+                  },
+                ],
+              },
+              type: 'table',
+            },
+          ],
+        },
+      ],
+      vars: { detailRows: [] },
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(badSchema, noopConfig);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('多余引号包裹') && i.message.includes('"qty"'),
+      ),
+    ).toBe(true);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('table#detailTable') &&
+          i.message.includes('.setData()'),
+      ),
+    ).toBe(true);
+  });
+
+  it('检测 R3-B1 含税拆分税额与价税合计重复加税及 mock 税额口径冲突', () => {
+    const doubleTaxSchema = {
+      methods: {
+        normalizeRow: {
+          type: 'JSFunction',
+          value: `function normalizeRow(row) {
+            const amount = Number(row.amount) || 0;
+            const taxRate = Number(row.taxRate) || 0;
+            const netAmount = taxRate > 0 ? amount / (1 + taxRate / 100) : amount;
+            const taxAmount = Math.round((amount - netAmount) * 100) / 100;
+            return { ...row, taxAmount };
+          }`,
+        },
+      },
+      reactiveRules: [],
+      schemas: [{ id: 'root', type: 'page', children: [] }],
+      vars: {
+        detailRows: [
+          { amount: 553, id: '1', taxAmount: 49.77, taxRate: 9 },
+          { amount: 680, id: '2', taxAmount: 40.8, taxRate: 6 },
+        ],
+        grandTotal: {
+          accessor: {
+            getter: {
+              type: 'JSFunction',
+              value:
+                'function getter() { return Math.round((vars.totalAmount + vars.totalTax) * 100) / 100; }',
+            },
+          },
+          defaultValue: 0,
+        },
+        totalAmount: 1233,
+        totalTax: 90.57,
+      },
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(doubleTaxSchema, noopConfig);
+    expect(issues.some((i) => i.message.includes('重复加税'))).toBe(true);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('vars.detailRows') &&
+          i.message.includes('口径不一致'),
+      ),
+    ).toBe(true);
+
+    // 口径统一为含税价拆分且 grandTotal = totalAmount 时不再告警
+    const consistentSchema = {
+      ...doubleTaxSchema,
+      vars: {
+        detailRows: [
+          { amount: 553, id: '1', taxAmount: 45.66, taxRate: 9 },
+          { amount: 680, id: '2', taxAmount: 38.49, taxRate: 6 },
+        ],
+        grandTotal: {
+          accessor: {
+            getter: {
+              type: 'JSFunction',
+              value: 'function getter() { return vars.totalAmount; }',
+            },
+          },
+          defaultValue: 0,
+        },
+        totalAmount: 1233,
+        totalTax: 84.15,
+      },
+    } as unknown as PageSchema;
+
+    const cleanIssues = verifyWorkspaceSchemaIssues(
+      consistentSchema,
+      noopConfig,
+    );
+    expect(cleanIssues.some((i) => i.message.includes('重复加税'))).toBe(false);
+    expect(cleanIssues.some((i) => i.message.includes('口径不一致'))).toBe(
+      false,
+    );
+  });
 });
