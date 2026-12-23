@@ -1,6 +1,6 @@
-import { defineComponent, h } from 'vue';
-
 import { mount } from '@vue/test-utils';
+import { defineComponent, effectScope, h } from 'vue';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { createEventBus } from '../common/createEventBus';
@@ -120,5 +120,47 @@ describe('createEventBus', () => {
     expect(cb2).toHaveBeenCalledWith(1, 2);
 
     wrapper.unmount();
+  });
+
+  it('在无组件实例的纯函数上下文调用不触发 Vue warn，且支持手动取消监听', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cb = vi.fn();
+    try {
+      const bus = createEventBus('ch-no-component');
+      const unsub = bus.on('ping', cb);
+      bus.emit('ping', 'ok');
+      expect(cb).toHaveBeenCalledWith('ok');
+
+      unsub();
+      bus.emit('ping', 'after-unsub');
+      expect(cb).toHaveBeenCalledTimes(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+      bus.clear();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('在 effectScope 内调用时不触发 Vue warn 且 scope.stop() 自动清理监听', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cb = vi.fn();
+    const scope = effectScope();
+    let busRef: any;
+    try {
+      scope.run(() => {
+        busRef = createEventBus('ch-effect-scope');
+        busRef.on('evt', cb);
+      });
+      busRef.emit('evt', 'before');
+      expect(cb).toHaveBeenCalledWith('before');
+
+      scope.stop();
+      busRef.emit('evt', 'after');
+      expect(cb).toHaveBeenCalledTimes(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      scope.stop();
+      warnSpy.mockRestore();
+    }
   });
 });

@@ -1,6 +1,13 @@
 import type { Ref } from 'vue';
 
-import { onUnmounted, ref, watch } from 'vue';
+import {
+  getCurrentInstance,
+  getCurrentScope,
+  onScopeDispose,
+  onUnmounted,
+  ref,
+  watch,
+} from 'vue';
 
 import { onKeyDown, onKeyUp } from '@vueuse/core';
 
@@ -207,10 +214,16 @@ export function useTimedQuery(handler: () => void, timeout = 16.66) {
     }
   }
 
-  // 组件卸载时自动清理定时器，避免卸载后定时任务继续执行
-  onUnmounted(() => {
-    stopTimedQuery();
-  });
+  // 组件卸载或 effectScope 销毁时自动清理定时器，避免非 setup 上下文触发 Vue warn
+  if (getCurrentInstance()) {
+    onUnmounted(() => {
+      stopTimedQuery();
+    });
+  } else if (getCurrentScope()) {
+    onScopeDispose(() => {
+      stopTimedQuery();
+    });
+  }
 
   return {
     startTimedQuery,

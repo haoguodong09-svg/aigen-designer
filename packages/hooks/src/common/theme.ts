@@ -1,6 +1,14 @@
 import type { Ref } from 'vue';
 
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  getCurrentInstance,
+  getCurrentScope,
+  onMounted,
+  onScopeDispose,
+  onUnmounted,
+  ref,
+  watch,
+} from 'vue';
 
 import { useToggle } from '@vueuse/core';
 
@@ -83,8 +91,14 @@ function monitorHtml(isDark: Ref<boolean>) {
       attributes: true,
     });
 
-  // 销毁监听
-  onUnmounted(() => {
-    observer.disconnect();
-  });
+  // 销毁监听（仅在活跃组件实例或 effectScope 内注册，避免非 setup 上下文触发 Vue warn）
+  if (getCurrentInstance()) {
+    onUnmounted(() => {
+      observer.disconnect();
+    });
+  } else if (getCurrentScope()) {
+    onScopeDispose(() => {
+      observer.disconnect();
+    });
+  }
 }
