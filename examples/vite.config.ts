@@ -1,3 +1,5 @@
+import type { Plugin, PluginOption, UserConfig } from 'vite';
+
 import { resolve } from 'node:path';
 import process from 'node:process';
 
@@ -23,9 +25,9 @@ const __dirname = import.meta.dirname;
 // 而 Node ESM 会先求值所有顶层 import 再执行模块体（垫片代码在模块体内），导致
 // @vue/devtools-kit 在模块顶层访问 localStorage 时崩溃（dev 与 build 均受影响）。
 // 改为在配置函数体内动态加载（此时垫片已生效），生产构建直接跳过。
-let vueDevToolsPlugin: any = null;
+let vueDevToolsPlugin: (() => PluginOption) | null = null;
 
-export default defineConfig(async () => {
+export default defineConfig(async (): Promise<UserConfig> => {
   // 生产构建/SSR 下跳过 devtools；开发态需显式设置 VITE_VUE_DEVTOOLS=true 才启用，避免 4x CPU 下抢占首屏主线程
   if (
     process.env.NODE_ENV !== 'production' &&
@@ -50,6 +52,23 @@ export default defineConfig(async () => {
     plugins: [
       vueDevToolsPlugin ? vueDevToolsPlugin() : null,
       vue(),
+      {
+        handleHotUpdate({ file, server }) {
+          const normalized = file.replaceAll('\\', '/');
+          if (!normalized.includes('/packages/types/src/')) return;
+          // 跨包类型变更（如 DesignerProps 新增 props）时主动失效已加载 .vue 模块，避免长驻 dev server 残留旧运行时 props
+          const vueMods = [...server.moduleGraph.idToModuleMap.values()].filter(
+            (mod) => mod.id && /\.vue(?:\?|$)/.test(mod.id),
+          );
+          for (const mod of vueMods) {
+            server.moduleGraph.invalidateModule(mod);
+          }
+          if (vueMods.length > 0) {
+            server.ws.send({ type: 'full-reload' });
+          }
+        },
+        name: 'aigen-invalidate-external-vue-types',
+      } satisfies Plugin,
       aiDevProxyPlugin(),
       // 生产环境汉化
       nlsPlugin({
@@ -57,7 +76,11 @@ export default defineConfig(async () => {
         localeData: zh_hans,
       }),
       UnoCSS(),
-      (monacoEditorPlugin as any).default({
+      (
+        monacoEditorPlugin as unknown as {
+          default: (options: { languageWorkers: string[] }) => PluginOption;
+        }
+      ).default({
         languageWorkers: ['editorWorkerService', 'json', 'typescript', 'css'],
       }),
     ].filter(Boolean),
