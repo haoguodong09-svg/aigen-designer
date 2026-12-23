@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import type { ComponentSchema } from '@aigen-designer/types';
+
 import { computed, ref } from 'vue';
 
 import { Form, Select } from 'ant-design-vue';
 
 const props = withDefaults(
   defineProps<{
-    componentSchema?: any;
-    options?: any[];
+    componentSchema?: ComponentSchema;
+    options?: Array<Record<string, unknown>>;
     placeholder?: string;
   }>(),
   {
@@ -16,16 +18,23 @@ const props = withDefaults(
   },
 );
 
+// 显式声明 change 事件：阻止父级透传的 onChange 通过 fallthrough attrs 与本组件 @change 合并成数组，
+// 避免触发 Ant Design Vue Select 的 prop 校验警告（Expected Function, got Array）
+const emit = defineEmits<{
+  change: [value: unknown, option: unknown];
+}>();
+
 const formItemContext = Form.useInjectFormItemContext();
-const selectRef = ref();
-const dynamicOptions = ref<any[] | null>(null);
+const selectRef = ref<{ blur?: () => void; focus?: () => void }>();
+const dynamicOptions = ref<Array<Record<string, unknown>> | null>(null);
 
 const currentOptions = computed(() => {
   return dynamicOptions.value ?? props.options ?? [];
 });
 
-function handleChange() {
+function handleChange(value: unknown, option: unknown) {
   formItemContext?.onFieldChange?.();
+  emit('change', value, option);
 }
 
 defineExpose({
@@ -36,7 +45,7 @@ defineExpose({
   },
   focus: () => selectRef.value?.focus?.(),
   getNativeRef: () => selectRef.value,
-  setOptions: (opts: any[]) => {
+  setOptions: (opts: Array<Record<string, unknown>>) => {
     dynamicOptions.value = opts;
     if (props.componentSchema?.props) {
       props.componentSchema.props.options = opts;

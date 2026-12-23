@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils';
 import { h, nextTick, reactive } from 'vue';
 
-import { DatePicker, Input } from 'ant-design-vue';
+import { DatePicker, Input, Select } from 'ant-design-vue';
 import { describe, expect, it, vi } from 'vitest';
 
 // 必须在 @aigen-designer/hooks 之前加载，避免循环 barrel 初始化异常
@@ -12,6 +12,7 @@ import { PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
 import AigenDatePicker from '../date-picker/date-picker';
 import AigenFormItem from '../form-item/formItem.vue';
 import AigenForm from '../form/form.vue';
+import AigenSelect from '../select/select.vue';
 
 function ensureMatchMedia() {
   if (typeof window.matchMedia === 'function') return;
@@ -139,5 +140,39 @@ describe('antd UI wrapper contracts', () => {
     expect(onChange).toHaveBeenNthCalledWith(1, '2026-12-22 09:00:00');
     expect(onChange).toHaveBeenNthCalledWith(2, null);
     wrapper.unmount();
+  });
+
+  it('R3-O3：AigenSelect 绑定 onChange 时不触发 Vue prop 数组类型警告并正确透传变更事件', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onChange = vi.fn();
+    try {
+      const wrapper = mount(AigenSelect, {
+        attrs: {
+          onChange,
+        },
+        props: {
+          options: [
+            { label: '差旅交通', value: 'travel' },
+            { label: '住宿费', value: 'hotel' },
+          ],
+        },
+      });
+      const innerSelect = wrapper.findComponent(Select);
+      const selectedOption = { label: '住宿费', value: 'hotel' };
+      innerSelect.vm.$emit('change', 'hotel', selectedOption);
+      await nextTick();
+
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenCalledWith('hotel', selectedOption);
+      const hasOnChangeArrayWarn = warnSpy.mock.calls.some((args) =>
+        args
+          .join(' ')
+          .includes('Invalid prop: type check failed for prop "onChange"'),
+      );
+      expect(hasOnChangeArrayWarn).toBe(false);
+      wrapper.unmount();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
