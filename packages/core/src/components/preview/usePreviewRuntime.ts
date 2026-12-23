@@ -5,6 +5,9 @@ import type { Ref, ShallowRef } from 'vue';
 
 import {
   computed,
+  getCurrentInstance,
+  getCurrentScope,
+  onScopeDispose,
   onUnmounted,
   ref,
   shallowRef,
@@ -388,7 +391,7 @@ export function usePreviewRuntime(options: UsePreviewRuntimeOptions) {
     previewStyleEl.textContent = cssText;
   });
 
-  onUnmounted(() => {
+  const disposePreviewRuntime = () => {
     validateSeq += 1;
     stopVarsWatch();
     clearPendingDataRefresh();
@@ -396,7 +399,13 @@ export function usePreviewRuntime(options: UsePreviewRuntimeOptions) {
       previewStyleEl.remove();
       previewStyleEl = null;
     }
-  });
+  };
+
+  if (getCurrentInstance()) {
+    onUnmounted(disposePreviewRuntime);
+  } else if (getCurrentScope()) {
+    onScopeDispose(disposePreviewRuntime);
+  }
 
   return {
     builderRef,

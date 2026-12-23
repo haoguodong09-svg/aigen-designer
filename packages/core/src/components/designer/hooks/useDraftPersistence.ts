@@ -88,6 +88,9 @@ export function isValidDraftRecord(value: unknown): value is DraftRecord {
   ) {
     return false;
   }
+  if (record.restored !== undefined && typeof record.restored !== 'boolean') {
+    return false;
+  }
   return true;
 }
 
@@ -383,7 +386,10 @@ export function useDraftPersistence(options: UseDraftPersistenceOptions) {
     }
   }
 
-  function applyDraftRecord(record: DraftRecord): boolean {
+  function applyDraftRecord(
+    record: DraftRecord,
+    applyOptions?: { markRestored?: boolean },
+  ): boolean {
     const scopeKey = resolvedScopeKey.value;
     try {
       const normalized = normalizeImportedPageSchema(record.schema);
@@ -396,11 +402,18 @@ export function useDraftPersistence(options: UseDraftPersistenceOptions) {
       options.onAfterRestore?.(record);
 
       const restoredHash = computeSchemaHash(options.pageSchema);
-      baselineHash = restoredHash;
+      // 保留 baselineHash 为已保存基线，仅同步 lastSavedHash：恢复后尚未手动保存的内容仍处于未保存脏状态
       lastSavedHash = restoredHash;
-      hasDirtyChanges.value = false;
+      hasDirtyChanges.value = restoredHash !== baselineHash;
       pendingDraft.value = null;
       storageWarning.value = null;
+      // prompt 模式下用户显式恢复后落盘 restored: true 检查点：无改动刷新时静默续接而不重复弹横幅，且不丢失未保存内容
+      if (applyOptions?.markRestored && scopeKey) {
+        getAdapter().save(scopeKey, {
+          ...record,
+          restored: true,
+        });
+      }
       return true;
     } catch {
       storageWarning.value = '本地草稿数据损坏，已自动忽略。';
@@ -488,7 +501,7 @@ export function useDraftPersistence(options: UseDraftPersistenceOptions) {
     const draft = pendingDraft.value;
     if (!draft) return false;
     clearScheduledSave();
-    return applyDraftRecord(draft);
+    return applyDraftRecord(draft, { markRestored: true });
   }
 
   function discardDraft(): void {
@@ -586,7 +599,7 @@ export function useDraftPersistence(options: UseDraftPersistenceOptions) {
     if (existing) {
       const draftHash = computeSchemaHash(existing.schema);
       if (draftHash && draftHash !== initialHash) {
-        if (getMode() === 'silent') {
+        if (getMode() === 'silent' || existing.restored === true) {
           applyDraftRecord(existing);
         } else {
           pendingDraft.value = existing;

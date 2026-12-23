@@ -14,6 +14,8 @@ export interface TableMeta {
 export interface DraftRecord {
   baseSchemaHash: string;
   previewSessionId?: string;
+  /** 标记用户已显式恢复但尚未手动保存的检查点：下次刷新静默续接而非重复弹横幅，直至手动保存或丢弃 */
+  restored?: boolean;
   schema: PageSchema;
   updatedAt: number;
   version: 1;

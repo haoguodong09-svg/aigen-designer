@@ -379,9 +379,27 @@ describe('useDraftPersistence', () => {
       expect.objectContaining({ previewSessionId: 'sess_restore' }),
     );
     expect(api.pendingDraft.value).toBeNull();
-    expect(api.hasDirtyChanges.value).toBe(false);
+    // 恢复后尚未手动保存，仍保持脏状态以受 beforeunload 保护（R2-01）
+    expect(api.hasDirtyChanges.value).toBe(true);
+    // 落盘 restored: true 检查点：无改动刷新时静默续接且不重复弹横幅（N4 + R2-01）
+    const persisted = adapter.load('prompt-case');
+    expect(persisted?.restored).toBe(true);
 
     scope.stop();
+
+    const refreshed = createHarness({ draftKey: 'prompt-case' });
+    expect(refreshed.api.pendingDraft.value).toBeNull();
+    expect(refreshed.setPageSchema).toHaveBeenCalledTimes(1);
+    expect(refreshed.pageSchema.schemas[0]?.children?.[0]?.label).toBe(
+      '恢复的输入框',
+    );
+    expect(refreshed.api.hasDirtyChanges.value).toBe(true);
+
+    // 用户显式手动保存后才真正清理草稿并归零脏状态
+    refreshed.api.markClean();
+    expect(refreshed.api.hasDirtyChanges.value).toBe(false);
+    expect(adapter.load('prompt-case')).toBeNull();
+    refreshed.scope.stop();
   });
 
   it('ignores and clears stored draft when it matches the default schema', () => {

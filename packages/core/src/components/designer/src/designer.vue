@@ -1,7 +1,15 @@
 <script lang="ts" setup>
 import type { DesignerProps, PageSchema } from '@aigen-designer/types';
 
-import { nextTick, onUnmounted, provide, ref, watch, watchEffect } from 'vue';
+import {
+  nextTick,
+  onUnmounted,
+  provide,
+  ref,
+  useAttrs,
+  watch,
+  watchEffect,
+} from 'vue';
 
 import { AigenDesignerLoader } from '@aigen-designer/base-ui';
 import {
@@ -51,9 +59,13 @@ const props = withDefaults(
     }
   >(),
   {
+    beforeUnloadGuard: undefined,
     canvasMode: 'desktop',
     canvasPadding: 16,
     disabledZoom: false,
+    draftKey: undefined,
+    draftMode: undefined,
+    draftStorage: undefined,
     draggable: true,
     formMode: false,
     hiddenHeader: false,
@@ -70,6 +82,7 @@ const emit = defineEmits([
   'imported',
   'toggleDeviceMode',
 ]);
+const attrs = useAttrs();
 
 setupPanel(pluginManager);
 const AigenEditContainer = loadAsyncComponent(
@@ -190,12 +203,35 @@ const canvasModal = provideCanvasModalContext({
 // 并注入开关消息提示（工具栏按钮 / 快捷键 L / Esc 均生效）
 const linkMode = provideLinkMode();
 
+// 兜底读取可能因长驻 dev server 跨包类型缓存陈旧而落入 $attrs 的草稿 props，并在开发态输出明确诊断
+function resolveDraftProp<T>(
+  propVal: T | undefined,
+  camelKey: string,
+  kebabKey: string,
+): T | undefined {
+  if (propVal !== undefined) return propVal;
+  const rawAttr = (attrs[camelKey] ?? attrs[kebabKey]) as T | undefined;
+  const isDev = Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+  if (rawAttr !== undefined && isDev) {
+    console.warn(
+      `[AigenDesigner] 检测到草稿属性 "${camelKey}" 落入 $attrs（可能是长驻 Vite dev server 的跨包 props 类型缓存陈旧），已自动兜底接管；建议重启 dev server。`,
+    );
+  }
+  return rawAttr;
+}
+
 // 可选本地草稿持久化（在 canvasModal 初始化之后创建，避免 silent 模式同步恢复命中 TDZ）
 const draftPersistence = useDraftPersistence({
-  beforeUnloadGuard: () => props.beforeUnloadGuard,
-  draftKey: () => props.draftKey,
-  draftMode: () => props.draftMode,
-  draftStorage: () => props.draftStorage,
+  beforeUnloadGuard: () =>
+    resolveDraftProp(
+      props.beforeUnloadGuard,
+      'beforeUnloadGuard',
+      'before-unload-guard',
+    ),
+  draftKey: () => resolveDraftProp(props.draftKey, 'draftKey', 'draft-key'),
+  draftMode: () => resolveDraftProp(props.draftMode, 'draftMode', 'draft-mode'),
+  draftStorage: () =>
+    resolveDraftProp(props.draftStorage, 'draftStorage', 'draft-storage'),
   getPreviewSessionId: () => previewSessionId || undefined,
   onAfterRestore: (record) => {
     if (!previewSessionId && record.previewSessionId) {

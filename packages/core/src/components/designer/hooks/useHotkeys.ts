@@ -1,7 +1,12 @@
 import type { Revoke } from '@aigen-designer/manager';
 import type { DesignerState, PageSchema } from '@aigen-designer/types';
 
-import { onUnmounted } from 'vue';
+import {
+  getCurrentInstance,
+  getCurrentScope,
+  onScopeDispose,
+  onUnmounted,
+} from 'vue';
 
 import { useClipboard } from '@aigen-designer/hooks';
 import { deepClone, findSchemaById } from '@aigen-designer/utils';
@@ -171,7 +176,11 @@ export function useHotkeys(deps: DesignerHotkeysDeps) {
     });
   };
 
-  onUnmounted(cleanup);
+  if (getCurrentInstance()) {
+    onUnmounted(cleanup);
+  } else if (getCurrentScope()) {
+    onScopeDispose(cleanup);
+  }
 
   return {
     cleanup,
