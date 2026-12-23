@@ -38,12 +38,14 @@
     "@aigen-designer/scripts": "workspace:*",
     "@aigen-designer/types": "workspace:*",
     "@aigen-designer/utils": "workspace:*",
+    "@changesets/cli": "^2.27.9",
     "@commitlint/cli": "^19.5.0",
     "@commitlint/config-conventional": "^19.5.0",
     "@turbo/gen": "catalog:",
     "@vitejs/plugin-vue": "catalog:",
     "@vue/test-utils": "catalog:",
     "aigen-designer": "workspace:*",
+    "baseline-browser-mapping": "^2.11.46",
     "eslint": "catalog:",
     "husky": "^9.1.7",
     "jsdom": "catalog:",
@@ -59,8 +61,7 @@
     "vitepress": "catalog:",
     "vitest": "catalog:",
     "vue": "catalog:",
-    "vue-tsc": "catalog:",
-    "@changesets/cli": "^2.27.9"
+    "vue-tsc": "catalog:"
   },
   "packageManager": "pnpm@9.10.0",
   "engines": {
