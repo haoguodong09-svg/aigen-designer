@@ -731,6 +731,54 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
     }
   });
 
+  it('R3-O1：动作 args 中被双重引号包裹的静态字符串参数自动安全解包并告警', async () => {
+    const pageManager = createPageManager();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const calls: unknown[][] = [];
+      pageManager.funcs.value = {
+        updateCell: (...args: unknown[]) => {
+          calls.push(args);
+        },
+      };
+      const rowObj = { id: 'row_1', qty: 12 };
+
+      await pageManager.doActions(
+        [
+          {
+            args: [
+              { type: 'JSExpression', value: 'row.id' },
+              '"qty"',
+              { type: 'JSExpression', value: '$event' },
+            ],
+            methodName: 'updateCell',
+            type: 'custom',
+          },
+          {
+            args: [
+              { type: 'JSExpression', value: 'row.id' },
+              "'price'",
+              { type: 'JSExpression', value: '$event' },
+            ],
+            methodName: 'updateCell',
+            type: 'custom',
+          },
+        ],
+        'default',
+        13,
+        { record: rowObj, row: rowObj, rowIndex: 0, text: 12 },
+      );
+
+      expect(calls).toEqual([
+        ['row_1', 'qty', 13],
+        ['row_1', 'price', 13],
+      ]);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('Round 8：applyVarsSchema 拓扑排序解决倒序 JSExpression 依赖，检测循环依赖，支持 accessor.getter 响应筛选/翻页', () => {
     const pageManager = createPageManager();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

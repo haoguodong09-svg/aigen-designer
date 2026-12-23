@@ -4,6 +4,7 @@ import type {
   PipelineResult,
   TraceContext,
 } from '@aigen-designer/types';
+import type { FormulaContext } from '@aigen-designer/utils';
 
 import {
   createPropBindingScope,
@@ -13,10 +14,7 @@ import {
 
 export interface ActionExecutionOptions {
   formulaEngine?: {
-    calculate: (
-      expression: string,
-      context?: Record<string, unknown>,
-    ) => unknown;
+    calculate: (expression: string, context?: FormulaContext) => unknown;
   };
   funcs?: { value: Record<string, (...args: never[]) => unknown> };
   getFormData?: () => Record<string, unknown>;
@@ -532,6 +530,35 @@ export class ActionExecutionEngine {
       formulaEngine: this.options.formulaEngine,
     };
     const resolvedArgs = methodArgs.map((arg: unknown) => {
+      if (typeof arg === 'string') {
+        const trimmed = arg.trim();
+        // 兼容解包被多余成对引号包裹的静态字符串参数（如 "\"qty\"" 或 "'qty'" -> "qty"）
+        if (
+          trimmed.length >= 2 &&
+          ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+            (trimmed.startsWith("'") && trimmed.endsWith("'")))
+        ) {
+          let unwrapped: string | undefined;
+          if (trimmed.startsWith('"')) {
+            try {
+              const parsed = JSON.parse(trimmed) as unknown;
+              if (typeof parsed === 'string') {
+                unwrapped = parsed;
+              }
+            } catch {
+              // 非法 JSON 字符串字面量保持原样
+            }
+          } else {
+            unwrapped = trimmed.slice(1, -1);
+          }
+          if (unwrapped !== undefined) {
+            console.warn(
+              `[Aigen Action]: 动作(${action.methodName || action.type})传入了双重引号包裹的静态参数 ${JSON.stringify(arg)}，已自动解包为 "${unwrapped}"；建议直接写为普通字符串 "${unwrapped}"`,
+            );
+            return unwrapped;
+          }
+        }
+      }
       if (maybeRowCtx && typeof arg === 'string') {
         const trimmed = arg.trim();
         const match = trimmed.match(
