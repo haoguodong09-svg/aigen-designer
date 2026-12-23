@@ -214,6 +214,9 @@ catalogs:
       specifier: ^2.2.0
       version: 2.2.12
 
+overrides:
+  baseline-browser-mapping: ^2.11.46
+
 importers:
   .:
     dependencies:
@@ -2720,10 +2723,10 @@ packages:
       }
     engines: { node: '>=18' }
 
-  '@sxzz/popperjs-es@2.11.7':
+  '@sxzz/popperjs-es@2.11.8':
     resolution:
       {
-        integrity: sha512-Ccy0NlLkzr0Ex2FKvh2X+OyERHXJ88XJ1MXtsI9y9fGexlaXaVTPzBCRBwIxFkORuOb+uBqeu+RqnpgYTEZRUQ==,
+        integrity: sha512-wOwESXvvED3S8xBmcPWHs2dUuzrE4XiZeFu7e1hROIJkm02a49N120pmOXxY33sBb6hArItm5W5tcg1cBtV+HQ==,
       }
 
   '@tootallnate/quickjs-emscripten@0.23.0':
@@ -3984,13 +3987,6 @@ packages:
         integrity: sha512-Jk24mGVzPSBapc3c6BQYCfVl0utM/TSF2m45rv7N751py9N6Xyfu+gDyAXEUxxREstjLmpCgHq4ucYuQaP9BQQ==,
       }
     engines: { node: '>=6.0.0' }
-    hasBin: true
-
-  baseline-browser-mapping@2.8.25:
-    resolution:
-      {
-        integrity: sha512-2NovHVesVF5TXefsGX1yzx1xgr7+m9JQenvz6FQY3qd+YXkKkYiv+vTCc7OriP9mcDZpTC5mAOYN4ocd29+erA==,
-      }
     hasBin: true
 
   basic-ftp@5.0.5:
@@ -11645,7 +11641,7 @@ snapshots:
 
   '@sindresorhus/merge-streams@4.0.0': {}
 
-  '@sxzz/popperjs-es@2.11.7': {}
+  '@sxzz/popperjs-es@2.11.8': {}
 
   '@tootallnate/quickjs-emscripten@0.23.0': {}
 
@@ -12613,8 +12609,6 @@ snapshots:
 
   baseline-browser-mapping@2.11.46: {}
 
-  baseline-browser-mapping@2.8.25: {}
-
   basic-ftp@5.0.5: {}
 
   better-path-resolve@1.0.0:
@@ -12648,7 +12642,7 @@ snapshots:
 
   browserslist@4.27.0:
     dependencies:
-      baseline-browser-mapping: 2.8.25
+      baseline-browser-mapping: 2.11.46
       caniuse-lite: 1.0.30001753
       electron-to-chromium: 1.5.245
       node-releases: 2.0.27
@@ -13207,7 +13201,7 @@ snapshots:
       '@ctrl/tinycolor': 3.6.1
       '@element-plus/icons-vue': 2.3.2(vue@3.5.22(typescript@5.9.3))
       '@floating-ui/dom': 1.7.4
-      '@popperjs/core': '@sxzz/popperjs-es@2.11.7'
+      '@popperjs/core': '@sxzz/popperjs-es@2.11.8'
       '@types/lodash': 4.17.20
       '@types/lodash-es': 4.17.12
       '@vueuse/core': 10.11.1(vue@3.5.22(typescript@5.9.3))

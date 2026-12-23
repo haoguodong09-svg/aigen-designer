@@ -66,5 +66,10 @@
   "packageManager": "pnpm@9.10.0",
   "engines": {
     "node": ">=18.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "baseline-browser-mapping": "^2.11.46"
+    }
   }
 }
