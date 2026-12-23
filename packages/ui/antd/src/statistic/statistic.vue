@@ -28,5 +28,25 @@ const statisticProps = computed(() => {
 </script>
 
 <template>
-  <Statistic v-bind="statisticProps" />
+  <Statistic class="aigen-statistic" v-bind="statisticProps" />
 </template>
+
+<style scoped>
+.aigen-statistic {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.aigen-statistic :deep(.ant-statistic-title) {
+  margin-bottom: 0;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.aigen-statistic :deep(.ant-statistic-content) {
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+</style>
