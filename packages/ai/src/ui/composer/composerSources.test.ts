@@ -209,4 +209,20 @@ describe('composerSources', () => {
       .map((i) => i.id);
     expect(skillIds).toEqual(['skill:invocable-skill']);
   });
+
+  it('includes /compact slash command with compact-context payload', () => {
+    const cmds = buildSlashCommands({
+      activeMode: 'agent',
+      activeModel: 'gpt-4o-mini',
+      availableModels: ['gpt-4o-mini'],
+      thinkingEnabled: false,
+    });
+    const compactCmd = cmds.find((c) => c.id === 'cmd:compact');
+    expect(compactCmd).toBeDefined();
+    expect(compactCmd?.title).toBe('压缩上下文');
+    expect(compactCmd?.payload).toEqual({ type: 'compact-context' });
+
+    const filtered = filterComposerOptions(cmds, 'compact');
+    expect(filtered[0]?.id).toBe('cmd:compact');
+  });
 });

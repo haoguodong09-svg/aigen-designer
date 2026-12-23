@@ -15,6 +15,7 @@ import {
 import { useDesignerContext, usePageManager } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 
+import { formatCompactCount } from '../harness/loopGuard';
 import { resolveThinkingProfile } from '../providers/thinkingProfile';
 import { createAiRuntime } from '../runtime';
 import { computePageOverview } from '../tools/builtinTools';
@@ -174,11 +175,41 @@ const configuredProviderGroups = computed<ProviderModelGroup[]>(() => {
   return groups;
 });
 
-const enabledTools = computed(() =>
-  runtime.toolRegistry
-    .list()
-    .filter((t) => !runtime.disabledTools.value.includes(t.name)),
-);
+const enabledTools = runtime.effectiveTools;
+
+const pressureInfo = computed(() => {
+  const p = runtime.contextPressure.value;
+  if (!p || p.contextWindow <= 0) return null;
+  const windowRatio = p.windowRatio ?? p.usageRatio;
+  const percent = Math.max(0, Math.min(100, Math.round(windowRatio * 100)));
+  const used = p.usedTokens ?? p.realPromptTokens ?? p.estimatedTokens;
+  const thresholdTokens = p.thresholdTokens;
+  const usableBudgetTokens = p.usableBudgetTokens ?? thresholdTokens;
+  const thresholdPercent = Math.max(
+    0,
+    Math.min(100, (thresholdTokens / p.contextWindow) * 100),
+  );
+  const level =
+    used >= thresholdTokens || percent >= 85
+      ? 'danger'
+      : (thresholdTokens > 0 && used >= thresholdTokens * 0.85) || percent >= 65
+        ? 'warning'
+        : 'normal';
+  const cachePercent =
+    p.cachedRatio && p.cachedRatio > 0
+      ? Math.round(Math.min(1, p.cachedRatio) * 100)
+      : 0;
+  const tooltip = `模型窗口 ${formatCompactCount(p.contextWindow)} · 可用输入预算 ${formatCompactCount(usableBudgetTokens)} · 输出预留 ${formatCompactCount(p.reservedOutputTokens)} · 自动压缩阈值 ${formatCompactCount(thresholdTokens)} · 已压缩 ${p.compactions} 次`;
+  return {
+    cachePercent,
+    compactions: p.compactions,
+    level,
+    percent,
+    summary: `${percent}% · ${formatCompactCount(used)}/${formatCompactCount(p.contextWindow)}`,
+    thresholdPercent,
+    tooltip,
+  };
+});
 
 const starterActions = [
   {
@@ -203,9 +234,28 @@ const starterActions = [
 
 async function handleSend(text?: string, attachments?: AiContextAttachment[]) {
   const payload = (text ?? '').trim();
-  if (!payload || isBusy.value) return;
+  if (!payload) return;
+  if (payload.toLowerCase() === '/compact') {
+    await runtime.compactConversation();
+    return;
+  }
+  if (isBusy.value) return;
   userScrolledUp = false;
   await runtime.sendMessage(payload, attachments);
+}
+
+function handleSteer(payload: {
+  attachments: AiContextAttachment[];
+  text: string;
+}) {
+  runtime.steerMessage(payload.text, payload.attachments);
+}
+
+function handleFollowup(payload: {
+  attachments: AiContextAttachment[];
+  text: string;
+}) {
+  runtime.followupMessage(payload.text, payload.attachments);
 }
 
 function handleGlobalKeydown(event: KeyboardEvent) {
@@ -417,6 +467,46 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
+      <!-- 上下文窗口压力条 -->
+      <div
+        v-if="pressureInfo"
+        class="ai-pressure"
+        :class="`is-${pressureInfo.level}`"
+        :title="pressureInfo.tooltip"
+        role="status"
+        aria-label="上下文窗口使用率"
+      >
+        <div class="ai-pressure__row">
+          <span class="ai-pressure__label">{{ pressureInfo.summary }}</span>
+          <span v-if="pressureInfo.cachePercent > 0" class="ai-pressure__badge">
+            缓存 {{ pressureInfo.cachePercent }}%
+          </span>
+          <span v-if="pressureInfo.compactions > 0" class="ai-pressure__badge">
+            已压 {{ pressureInfo.compactions }}
+          </span>
+          <button
+            type="button"
+            class="ai-pressure__compact"
+            :disabled="isBusy"
+            title="立即压缩上下文 (/compact)"
+            @click="runtime.compactConversation()"
+          >
+            <AiIcon name="minimize-2" :size="11" />
+            <span>压缩</span>
+          </button>
+        </div>
+        <div class="ai-pressure__track" aria-hidden="true">
+          <span
+            class="ai-pressure__fill"
+            :style="{ width: `${pressureInfo.percent}%` }"
+          ></span>
+          <span
+            class="ai-pressure__threshold"
+            :style="{ left: `${pressureInfo.thresholdPercent}%` }"
+          ></span>
+        </div>
+      </div>
+
       <!-- 任务规划进度条 -->
       <AiPlanBar :is-busy="isBusy" :steps="runtime.planSteps.value" />
 
@@ -472,11 +562,13 @@ onBeforeUnmount(() => {
 
         <AiMessageList
           v-else
+          :available-checkpoint-ids="runtime.availableCheckpointIds.value"
           :is-busy="isBusy"
           :messages="runtime.activeConversation.value.messages"
           :paused-run="runtime.pausedRun.value"
           :pending-approval="runtime.pendingApproval.value"
           :pending-decision="runtime.pendingDecision.value"
+          @compact-and-resume="runtime.compactAndResume()"
           @dismiss-paused="runtime.dismissPausedRun()"
           @resolve-approval="runtime.resolveApproval"
           @resolve-decision="runtime.resolveDecision"
@@ -513,6 +605,75 @@ onBeforeUnmount(() => {
           <AiIcon name="arrow-down" :size="14" />
         </button>
 
+        <!-- 存储配额告警 -->
+        <div
+          v-if="runtime.storageWarning.value"
+          class="ai-notice-pill is-warning"
+          role="alert"
+        >
+          <AiIcon name="triangle-alert" :size="12" />
+          <span class="ai-notice-pill__text">{{
+            runtime.storageWarning.value
+          }}</span>
+          <button
+            type="button"
+            class="ai-notice-pill__close"
+            aria-label="关闭存储提示"
+            @click="runtime.dismissStorageWarning()"
+          >
+            <AiIcon name="x" :size="11" />
+          </button>
+        </div>
+
+        <!-- 运行实时提示（压缩 / 自检 / 循环引导 / 技能） -->
+        <div
+          v-if="runtime.liveNotice.value"
+          class="ai-notice-pill is-info"
+          role="status"
+        >
+          <AiIcon name="info" :size="12" />
+          <span class="ai-notice-pill__text">{{
+            runtime.liveNotice.value
+          }}</span>
+          <button
+            type="button"
+            class="ai-notice-pill__close"
+            aria-label="关闭提示"
+            @click="runtime.dismissLiveNotice()"
+          >
+            <AiIcon name="x" :size="11" />
+          </button>
+        </div>
+
+        <!-- 排队 / 插话待发送条 -->
+        <div
+          v-if="runtime.queuedInputs.value.length > 0"
+          class="ai-queue-strip"
+          aria-label="待发送队列"
+        >
+          <div
+            v-for="item in runtime.queuedInputs.value"
+            :key="item.id"
+            class="ai-queue-item"
+          >
+            <span class="ai-queue-item__badge" :class="`is-${item.mode}`">
+              {{ item.mode === 'steer' ? '插话' : '排队' }}
+            </span>
+            <span class="ai-queue-item__text" :title="item.content">
+              {{ item.content }}
+            </span>
+            <button
+              type="button"
+              class="ai-queue-item__rm"
+              title="取消此条"
+              aria-label="取消排队消息"
+              @click="runtime.cancelQueuedMessage(item.id)"
+            >
+              <AiIcon name="x" :size="11" />
+            </button>
+          </div>
+        </div>
+
         <AiChatComposer
           ref="composerRef"
           v-model:menu-open="composerMenuOpen"
@@ -531,13 +692,16 @@ onBeforeUnmount(() => {
           :thinking-mode="activeThinkingMode"
           :tools="enabledTools"
           :vault-locked="runtime.vault.isLocked()"
+          @compact-context="runtime.compactConversation()"
           @create-conversation="
             runtime.createConversation();
             subView = 'none';
           "
+          @followup="handleFollowup"
           @open-subview="subView = $event"
           @preview-page="designer.preview()"
           @send="handleSend"
+          @steer="handleSteer"
           @stop="runtime.stopRun()"
           @undo-canvas="designer.revoke.undo()"
           @update-mode="handleModeChange"
@@ -956,6 +1120,241 @@ onBeforeUnmount(() => {
   padding: 6px 12px 10px;
   flex-shrink: 0;
   background: var(--ai-surface);
+}
+
+.ai-pressure {
+  flex-shrink: 0;
+  padding: 5px 12px 4px;
+  border-bottom: 1px solid var(--ai-border);
+  background: var(--ai-surface-chrome);
+}
+
+.ai-pressure__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+  font-size: 11px;
+  color: var(--ai-text-muted);
+}
+
+.ai-pressure__label {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ai-pressure.is-warning .ai-pressure__label {
+  color: var(--ai-warning);
+  font-weight: 500;
+}
+
+.ai-pressure.is-danger .ai-pressure__label {
+  color: var(--ai-danger);
+  font-weight: 600;
+}
+
+.ai-pressure__badge {
+  height: 16px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--ai-surface-subtle);
+  color: var(--ai-text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ai-pressure__compact {
+  margin-left: auto;
+  height: 18px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--ai-border);
+  border-radius: 999px;
+  background: var(--ai-surface);
+  color: var(--ai-text-secondary);
+  font-family: var(--ai-font-sans);
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color 0.14s var(--ai-ease),
+    color 0.14s var(--ai-ease),
+    background-color 0.14s var(--ai-ease);
+}
+
+.ai-pressure__compact:hover:not(:disabled) {
+  border-color: var(--ai-primary-border);
+  background: var(--ai-primary-soft);
+  color: var(--ai-primary);
+}
+
+.ai-pressure__compact:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ai-pressure__track {
+  position: relative;
+  margin-top: 4px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--ai-border);
+  overflow: visible;
+}
+
+.ai-pressure__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ai-primary);
+  transition:
+    width 0.25s var(--ai-ease),
+    background-color 0.2s var(--ai-ease);
+}
+
+.ai-pressure__threshold {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 1.5px;
+  border-radius: 1px;
+  transform: translateX(-50%);
+  background: var(--ai-text-muted);
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.ai-pressure.is-warning .ai-pressure__fill {
+  background: var(--ai-warning);
+}
+
+.ai-pressure.is-danger .ai-pressure__fill {
+  background: var(--ai-danger);
+}
+
+.ai-notice-pill {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--ai-radius-sm);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.ai-notice-pill.is-info {
+  border: 1px solid var(--ai-border);
+  background: var(--ai-surface-chrome);
+  color: var(--ai-text-secondary);
+}
+
+.ai-notice-pill.is-warning {
+  border: 1px solid var(--ai-warning-border);
+  background: var(--ai-warning-soft);
+  color: var(--ai-warning);
+}
+
+.ai-notice-pill__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-notice-pill__close {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: currentColor;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.ai-notice-pill__close:hover {
+  opacity: 1;
+  background: color-mix(in oklch, currentColor 12%, transparent);
+}
+
+.ai-queue-strip {
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--ai-border);
+  border-radius: var(--ai-radius-sm);
+  background: var(--ai-surface-chrome);
+  font-size: 11.5px;
+}
+
+.ai-queue-item__badge {
+  height: 16px;
+  padding: 0 5px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.ai-queue-item__badge.is-steer {
+  background: var(--ai-primary-soft);
+  color: var(--ai-primary);
+}
+
+.ai-queue-item__badge.is-followup {
+  background: var(--ai-surface-subtle);
+  color: var(--ai-text-secondary);
+}
+
+.ai-queue-item__text {
+  flex: 1;
+  min-width: 0;
+  color: var(--ai-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-queue-item__rm {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ai-text-muted);
+  cursor: pointer;
+}
+
+.ai-queue-item__rm:hover {
+  background: var(--ai-danger-soft);
+  color: var(--ai-danger);
 }
 
 .ai-scroll-btn {

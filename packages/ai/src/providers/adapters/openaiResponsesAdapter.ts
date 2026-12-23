@@ -15,6 +15,7 @@ import {
   fetchWithMaxTokensFallback,
   resolveModelLimits,
   resolveRequestMaxTokens,
+  resolveSafeMaxOutputTokens,
 } from '../modelLimits';
 import {
   buildProviderFetchRequest,
@@ -115,7 +116,10 @@ export const openaiResponsesAdapter: ProviderAdapter = {
       request.model,
       modelMeta?.capabilities,
     );
-    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const desiredMaxTokens = resolveSafeMaxOutputTokens({
+      contextWindow: modelLimits.contextWindow,
+      maxOutputTokens: request.maxTokens ?? modelLimits.maxOutputTokens,
+    });
     const effectiveMaxTokens = resolveRequestMaxTokens(
       request.provider.id,
       request.model,
@@ -237,8 +241,12 @@ export const openaiResponsesAdapter: ProviderAdapter = {
         yield {
           type: 'usage',
           usage: {
+            cachedTokens: Number(u.input_tokens_details?.cached_tokens ?? 0),
             completionTokens,
             promptTokens,
+            reasoningTokens: Number(
+              u.output_tokens_details?.reasoning_tokens ?? 0,
+            ),
             totalTokens: Number(
               u.total_tokens ?? promptTokens + completionTokens,
             ),

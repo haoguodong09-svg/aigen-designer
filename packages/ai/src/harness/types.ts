@@ -1,7 +1,12 @@
 import type {
   AgentStopReason,
   AiAuditEntry,
+  AiCompactionState,
+  AiContextAttachment,
+  AiContextPressure,
   AiMode,
+  AiProviderConfig,
+  AiQueuedInput,
   AiSchemaPatchProposal,
   AiToolRiskLevel,
   CanonicalMessage,
@@ -10,6 +15,7 @@ import type {
   HarnessRunTrace,
   PageSchema,
   PermissionDecision,
+  SkillActivation,
   TokenUsage,
   ToolImpactSummary,
   UserDecisionRequest,
@@ -88,6 +94,7 @@ export type HarnessEvent =
   | { decision: ApprovalResponse; requestId: string; type: 'approval_resolved' }
   | { droppedCount: number; savedTokens: number; type: 'compaction_triggered' }
   | { entry: AiAuditEntry; resultText: string; type: 'tool_finished' }
+  | { items: AiQueuedInput[]; type: 'queue_updated' }
   | { message: CanonicalMessage; type: 'message_added' }
   | { message: CanonicalMessage; type: 'message_updated' }
   | {
@@ -99,6 +106,7 @@ export type HarnessEvent =
   | { messageId: string; text: string; type: 'reasoning_delta' }
   | { messageId: string; text: string; type: 'text_delta' }
   | { mode: 'loaded' | 'pinned'; skillId: string; type: 'skill_loaded' }
+  | { pressure: AiContextPressure; type: 'context_pressure' }
   | { proposal: AiSchemaPatchProposal; type: 'patch_proposed' }
   | { reason: AgentStopReason; summary: string; type: 'run_paused' }
   | { request: ApprovalRequest; type: 'approval_required' }
@@ -110,9 +118,34 @@ export type HarnessEvent =
     }
   | { runId: string; status: HarnessStatus; type: 'status_changed' }
   | { runId: string; trace: HarnessRunTrace; type: 'run_started' }
+  | { state: AiCompactionState; type: 'compaction_state' }
   | { steps: HarnessPlanStep[]; type: 'plan_updated' }
   | { trace: HarnessRunTrace; type: 'run_finished' }
   | { type: 'verification_result'; warnings: string[] };
+
+export interface RunTurnParams {
+  compactionState?: AiCompactionState;
+  contextAttachments?: AiContextAttachment[];
+  initialActiveSkills?: SkillActivation[];
+  input: string;
+  isResume?: boolean;
+  messages: CanonicalMessage[];
+  mode: AiMode;
+  model: string;
+  onActiveSkillsChange?: (skills: SkillActivation[]) => void;
+  pinnedSkillIds?: string[];
+  provider: AiProviderConfig;
+  thinkingEnabled?: boolean;
+}
+
+export interface RunTurnResult {
+  compactionState?: AiCompactionState;
+  contextPressure?: AiContextPressure;
+  messages: CanonicalMessage[];
+  patch?: AiSchemaPatchProposal;
+  stopReason?: AgentStopReason;
+  trace: HarnessRunTrace;
+}
 
 export interface HarnessSnapshotPort {
   applySchema: (schema: PageSchema, historyLabel?: string) => void;

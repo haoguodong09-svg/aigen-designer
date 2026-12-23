@@ -290,6 +290,63 @@ export interface UserDecisionRecord {
 }
 
 /**
+ * 消息扩展元数据（用于标记非破坏性压缩摘要等内部语义）
+ */
+export interface AiMessageMeta {
+  [key: string]: unknown;
+  compactionId?: string;
+  kind?: 'compaction_summary';
+}
+
+/**
+ * 持久化压缩检查点状态（保持 conv.messages 完整展示的同时复用压缩前缀）
+ */
+export interface AiCompactionState {
+  activeSkillIds?: string[];
+  coveredMessageCount: number;
+  coveredThroughMessageId?: string;
+  createdAt: number;
+  id: string;
+  mode: 'deterministic' | 'llm';
+  sourceMessageCount: number;
+  summary: string;
+}
+
+/**
+ * 运行中用户排队输入项（支持 steer 即时插话与 followup 结束后追问）
+ */
+export interface AiQueuedInput {
+  attachments?: AiContextAttachment[];
+  content: string;
+  createdAt: number;
+  id: string;
+  mode: 'followup' | 'steer';
+}
+
+/**
+ * 上下文窗口压力快照（供 UI 计量器与遥测展示）
+ */
+export interface AiContextPressure {
+  /** 占可用压力预算的比例（usedTokens / usableBudgetTokens） */
+  budgetRatio?: number;
+  cachedRatio?: number;
+  compactions: number;
+  contextWindow: number;
+  estimatedTokens: number;
+  realPromptTokens?: number;
+  reservedOutputTokens: number;
+  thresholdTokens: number;
+  /** 可用压力预算（pressureBudgetTokens = contextWindow - reserveOutput - headroom） */
+  usableBudgetTokens?: number;
+  /** 兼容字段：等同于 windowRatio（usedTokens / contextWindow） */
+  usageRatio: number;
+  /** 当前口径已使用 Token（优先 realPromptTokens，回退 estimatedTokens） */
+  usedTokens?: number;
+  /** 占总上下文窗口的比例（usedTokens / contextWindow） */
+  windowRatio?: number;
+}
+
+/**
  * 协议无关的规范化消息结构（根治 BUG-001：tool_calls 与 role='tool' 强制成对持久化）
  */
 export interface CanonicalMessage {
@@ -309,6 +366,8 @@ export interface CanonicalMessage {
   };
   /** 消息唯一 ID */
   id: string;
+  /** 可选：消息扩展元数据（如 compaction_summary 标记） */
+  meta?: AiMessageMeta;
   /** 可选：schema-patch 模式的待确认/已应用补丁载荷 */
   patch?: AiSchemaPatchProposal;
   /** 思考过程（DeepSeek R1 / Claude thinking / Gemini thought） */
@@ -429,13 +488,13 @@ export interface AgentLoopBudget {
   maxRepeatInterventions?: number;
   /** 连续无有效进展轮次上限（默认 4） */
   maxStallTurns?: number;
-  /** 单段最大工具调用总数（默认 48） */
+  /** 单段最大工具调用总数（默认 96） */
   maxToolCalls?: number;
-  /** 单段 Token 消耗上限（默认 120_000） */
+  /** 单段 Token 消耗上限（默认 1_024_000） */
   maxTotalTokens?: number;
-  /** 单段最大模型轮数（安全兜底，默认 24） */
+  /** 单段最大模型轮数（安全兜底，默认 48） */
   maxTurns?: number;
-  /** 单段最大墙钟时长毫秒（默认 180_000） */
+  /** 单段最大墙钟时长毫秒（默认 420_000） */
   maxWallClockMs?: number;
   /** 距 maxTurns 剩余多少轮时注入软收束提示（默认 2） */
   softWrapUpTurnsLeft?: number;

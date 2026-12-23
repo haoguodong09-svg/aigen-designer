@@ -17,6 +17,7 @@ import {
   inferModelLimits,
   resolveModelLimits,
   resolveRequestMaxTokens,
+  resolveSafeMaxOutputTokens,
 } from '../modelLimits';
 import {
   buildProviderFetchRequest,
@@ -69,10 +70,17 @@ function toAnthropicMessages(messages: CanonicalMessage[]) {
       if (msg.toolCalls) {
         for (const tc of msg.toolCalls) {
           let input: Record<string, unknown> = {};
-          try {
-            input = JSON.parse(tc.arguments || '{}') as Record<string, unknown>;
-          } catch {
-            input = {};
+          const trimmed = (tc.arguments ?? '').trim();
+          if (trimmed) {
+            try {
+              const parsed: unknown = JSON.parse(trimmed);
+              input =
+                parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                  ? (parsed as Record<string, unknown>)
+                  : { _value: parsed };
+            } catch {
+              input = { _rawInvalid: trimmed.slice(0, 200) };
+            }
           }
           blocks.push({
             id: tc.id,
@@ -142,7 +150,10 @@ export const anthropicAdapter: ProviderAdapter = {
       request.model,
       modelMeta?.capabilities,
     );
-    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const desiredMaxTokens = resolveSafeMaxOutputTokens({
+      contextWindow: modelLimits.contextWindow,
+      maxOutputTokens: request.maxTokens ?? modelLimits.maxOutputTokens,
+    });
     const effectiveMaxTokens =
       resolveRequestMaxTokens(
         request.provider.id,
@@ -221,6 +232,7 @@ export const anthropicAdapter: ProviderAdapter = {
     >();
     let inputTokens = 0;
     let outputTokens = 0;
+    let cachedTokens = 0;
     let finishReason: string | undefined;
 
     for await (const evt of parseSseStream(res.body)) {
@@ -234,6 +246,9 @@ export const anthropicAdapter: ProviderAdapter = {
 
       if (eventType === 'message_start') {
         inputTokens = Number(data.message?.usage?.input_tokens ?? 0);
+        if (data.message?.usage?.cache_read_input_tokens !== undefined) {
+          cachedTokens = Number(data.message.usage.cache_read_input_tokens);
+        }
       } else if (
         eventType === 'content_block_start' &&
         data.content_block?.type === 'tool_use'
@@ -288,6 +303,9 @@ export const anthropicAdapter: ProviderAdapter = {
             if (data.usage?.output_tokens !== undefined) {
               outputTokens = Number(data.usage.output_tokens);
             }
+            if (data.usage?.cache_read_input_tokens !== undefined) {
+              cachedTokens = Number(data.usage.cache_read_input_tokens);
+            }
             if (typeof data.delta?.stop_reason === 'string') {
               finishReason = data.delta.stop_reason;
             }
@@ -298,10 +316,11 @@ export const anthropicAdapter: ProviderAdapter = {
         }
     }
 
-    if (inputTokens > 0 || outputTokens > 0) {
+    if (inputTokens > 0 || outputTokens > 0 || cachedTokens > 0) {
       yield {
         type: 'usage',
         usage: {
+          cachedTokens,
           completionTokens: outputTokens,
           promptTokens: inputTokens,
           totalTokens: inputTokens + outputTokens,

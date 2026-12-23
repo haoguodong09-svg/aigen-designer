@@ -19,6 +19,7 @@ import {
   fetchWithMaxTokensFallback,
   resolveModelLimits,
   resolveRequestMaxTokens,
+  resolveSafeMaxOutputTokens,
 } from '../modelLimits';
 import {
   buildProviderFetchRequest,
@@ -85,17 +86,26 @@ function toGeminiContents(messages: CanonicalMessage[]) {
       } catch {
         responsePayload = { result: msg.content };
       }
-      contents.push({
-        parts: [
-          {
-            functionResponse: {
-              name: msg.toolName ?? 'tool',
-              response: responsePayload,
-            },
-          },
-        ],
-        role: 'user',
-      });
+      const part = {
+        functionResponse: {
+          name: msg.toolName ?? 'tool',
+          response: responsePayload,
+        },
+      };
+      const prev = contents[contents.length - 1];
+      const prevHasFunctionResponse =
+        prev?.role === 'user' &&
+        prev.parts.some(
+          (p) => typeof p === 'object' && p !== null && 'functionResponse' in p,
+        );
+      if (prevHasFunctionResponse) {
+        prev.parts.push(part);
+      } else {
+        contents.push({
+          parts: [part],
+          role: 'user',
+        });
+      }
     }
   }
 
@@ -132,7 +142,10 @@ export const geminiAdapter: ProviderAdapter = {
       request.model,
       modelMeta?.capabilities,
     );
-    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const desiredMaxTokens = resolveSafeMaxOutputTokens({
+      contextWindow: modelLimits.contextWindow,
+      maxOutputTokens: request.maxTokens ?? modelLimits.maxOutputTokens,
+    });
     const effectiveMaxTokens = resolveRequestMaxTokens(
       request.provider.id,
       request.model,
@@ -245,6 +258,7 @@ export const geminiAdapter: ProviderAdapter = {
         yield {
           type: 'usage',
           usage: {
+            cachedTokens: Number(um.cachedContentTokenCount ?? 0),
             completionTokens,
             promptTokens,
             reasoningTokens: Number(um.thoughtsTokenCount ?? 0),

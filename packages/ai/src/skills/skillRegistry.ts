@@ -38,6 +38,36 @@ export interface SkillImportResult {
   skill?: SkillDefinition;
 }
 
+export interface BuildActiveSkillsSectionOptions {
+  /** 压缩后仅保留 pinned 技能全文，loaded 技能降级为轻量摘要 + load_skill 重载提示 */
+  afterCompaction?: boolean;
+  /** 最大预算 token 数（默认 DEFAULT_ACTIVE_SKILLS_BUDGET_TOKENS） */
+  budgetTokens?: number;
+}
+
+/**
+ * 过滤掉未注册或已禁用的 Skill ID（去重并保持首次出现顺序）
+ */
+export function filterEnabledSkillIds(
+  ids: string[],
+  isEnabled: ((id: string) => boolean) | Pick<SkillRegistry, 'isEnabled'>,
+): string[] {
+  if (!ids || ids.length === 0) return [];
+  const check =
+    typeof isEnabled === 'function'
+      ? isEnabled
+      : (id: string) => isEnabled.isEnabled(id);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const rawId of ids) {
+    const id = rawId?.trim();
+    if (!id || seen.has(id) || !check(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 function cloneSkill(
   skill: SkillDefinition,
   sourceOverride?: SkillSource,
@@ -118,13 +148,25 @@ export class SkillRegistry {
 
   /**
    * 构造压缩后 / 每轮 System Prompt 的「已激活技能规范」段落
-   * 策略：pinned 优先保留完整正文；超出预算的 loaded 技能按 LRU 降级为摘要 + load_skill 提示
+   * 策略：
+   * - pinned 优先保留完整正文（预算内）
+   * - 当 afterCompaction=true 时，模型自动 loaded 的技能直接降级为轻量摘要 + load_skill 重载提示
+   * - 常规轮次（afterCompaction=false）下，超出预算的 loaded 技能按 LRU 降级为摘要 + load_skill 提示
    */
   buildActiveSkillsSection(
     activations: SkillActivation[],
-    budgetTokens = DEFAULT_ACTIVE_SKILLS_BUDGET_TOKENS,
+    options:
+      | BuildActiveSkillsSectionOptions
+      | number = DEFAULT_ACTIVE_SKILLS_BUDGET_TOKENS,
   ): string {
     if (!activations || activations.length === 0) return '';
+
+    const budgetTokens =
+      typeof options === 'number'
+        ? options
+        : (options.budgetTokens ?? DEFAULT_ACTIVE_SKILLS_BUDGET_TOKENS);
+    const afterCompaction =
+      typeof options === 'number' ? false : Boolean(options.afterCompaction);
 
     const dedup = new Map<string, SkillActivation>();
     for (const act of activations) {
@@ -160,10 +202,38 @@ export class SkillRegistry {
     let remainingTokens = Math.max(0, budgetTokens);
     const blocks: string[] = [];
 
+    const formatCompactEntry = (
+      skill: SkillDefinition,
+      modeTag: string,
+      compacted: boolean,
+    ): void => {
+      const summaryText = formatFallbackSummary(skill);
+      let hint: string;
+      if (this.isModelInvocable(skill)) {
+        hint = compacted
+          ? `（上下文已压缩，仅保留摘要；如仍需完整规范请调用 \`load_skill("${skill.id}")\`）`
+          : `（因上下文预算已降级为摘要；仅在确实需要完整细节时调用 \`load_skill("${skill.id}")\`，勿连续重复调用）`;
+      } else {
+        hint = compacted
+          ? '（上下文已压缩，仅保留摘要；该技能仅支持手动 `/` 或 `@` 引用）'
+          : '（因上下文预算已降级为摘要；该技能仅支持手动 `/` 或 `@` 引用）';
+      }
+      const compactBlock = `### Skill: ${skill.manifest.name} (\`${skill.id}\`, ${modeTag}·摘要)\n${summaryText}\n${hint}`;
+      const compactTokens = estimateTextTokens(compactBlock);
+      remainingTokens = Math.max(0, remainingTokens - compactTokens);
+      blocks.push(compactBlock);
+    };
+
     const tryFormatEntry = (act: SkillActivation): void => {
       const skill = this.get(act.skillId);
       if (!skill) return;
       const modeTag = act.mode === 'pinned' ? '已固定' : '已加载';
+
+      if (afterCompaction && act.mode === 'loaded') {
+        formatCompactEntry(skill, modeTag, true);
+        return;
+      }
+
       const resourceKeys = Object.keys(skill.resources ?? {});
       const resourceNote =
         resourceKeys.length > 0
@@ -178,14 +248,7 @@ export class SkillRegistry {
         return;
       }
 
-      const summaryText = formatFallbackSummary(skill);
-      const hint = this.isModelInvocable(skill)
-        ? `（因上下文预算已降级为摘要；仅在确实需要完整细节时调用 \`load_skill("${skill.id}")\`，勿连续重复调用）`
-        : '（因上下文预算已降级为摘要；该技能仅支持手动 `/` 或 `@` 引用）';
-      const compactBlock = `### Skill: ${skill.manifest.name} (\`${skill.id}\`, ${modeTag}·摘要)\n${summaryText}\n${hint}`;
-      const compactTokens = estimateTextTokens(compactBlock);
-      remainingTokens = Math.max(0, remainingTokens - compactTokens);
-      blocks.push(compactBlock);
+      formatCompactEntry(skill, modeTag, false);
     };
 
     for (const act of pinned) tryFormatEntry(act);
@@ -199,6 +262,10 @@ export class SkillRegistry {
     const skill = this.get(id);
     if (!skill) return null;
     return serializeSkillMarkdown(skill);
+  }
+
+  filterEnabledSkillIds(ids: string[]): string[] {
+    return filterEnabledSkillIds(ids, (id) => this.isEnabled(id));
   }
 
   /**

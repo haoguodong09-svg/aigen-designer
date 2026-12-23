@@ -32,9 +32,11 @@ function formatJsonPretty(raw: string): string {
   }
 }
 
-function formatDuration(ms: number): string {
+function formatDuration(ms: number, skipped = false): string {
+  if (skipped && ms <= 0) return '—';
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${ms}ms`;
+  if (ms < 1) return '<1ms';
+  return `${Math.round(ms * 10) / 10}ms`;
 }
 
 const summaryText = computed(() => {
@@ -68,6 +70,12 @@ const rejectedBadgeText = computed(() => {
   }
   return `${rejectedCount} 项已拒绝`;
 });
+
+const allToolsSkipped = computed(
+  () =>
+    props.stats.toolCount > 0 &&
+    props.stats.rejectedCount === props.stats.toolCount,
+);
 
 const statusIcon = computed(() => {
   if (props.isActive) return 'loader-circle';
@@ -112,10 +120,14 @@ const statusIcon = computed(() => {
       </span>
 
       <span
-        v-if="!isActive && stats.toolCount > 0 && stats.totalMs > 0"
+        v-if="
+          !isActive &&
+          stats.toolCount > 0 &&
+          (stats.totalMs > 0 || allToolsSkipped)
+        "
         class="ai-run-steps__meta"
       >
-        {{ formatDuration(stats.totalMs) }}
+        {{ formatDuration(stats.totalMs, allToolsSkipped) }}
       </span>
 
       <AiIcon
@@ -216,7 +228,12 @@ const statusIcon = computed(() => {
                   v-if="step.message.toolDurationMs !== undefined"
                   class="ai-step__time"
                 >
-                  {{ formatDuration(step.message.toolDurationMs) }}
+                  {{
+                    formatDuration(
+                      step.message.toolDurationMs,
+                      Boolean(step.rejected || step.message.toolError),
+                    )
+                  }}
                 </span>
               </button>
               <pre

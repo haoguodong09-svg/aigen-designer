@@ -3,10 +3,13 @@ import type {
   AgentStopReason,
   AiAssistantOptions,
   AiAuditEntry,
+  AiCompactionState,
   AiConfirmPolicy,
   AiContextAttachment,
+  AiContextPressure,
   AiMode,
   AiProviderConfig,
+  AiQueuedInput,
   AiSchemaPatchProposal,
   CanonicalMessage,
   DiscoveredModel,
@@ -22,6 +25,7 @@ import type {
   ApprovalOutcome,
   ApprovalRequest,
   ApprovalResponse,
+  HarnessHooks,
   HarnessStatus,
 } from './harness/types';
 import type { NodeCopilotProposal } from './patch/nodeCopilot';
@@ -33,6 +37,7 @@ import type {
   ExternalMcpServerConfig,
   ExternalMcpServerState,
 } from './tools/externalMcpAdapter';
+import type { AiToolDefinition } from './tools/toolRegistry';
 
 import { computed, ref } from 'vue';
 
@@ -42,6 +47,7 @@ import { ComponentKnowledgeBase } from './context/componentKnowledge';
 import { sanitizeMessagesForRequest } from './context/messageSanitizer';
 import { AgentHarness } from './harness/agentHarness';
 import { CheckpointManager } from './harness/checkpointManager';
+import { formatCompactCount } from './harness/loopGuard';
 import { PermissionEngine } from './harness/permissionEngine';
 import { TraceCollector } from './harness/traceCollector';
 import {
@@ -49,6 +55,7 @@ import {
   parseNodeCopilotOutput,
   replaceNodeInPageSchema,
 } from './patch/nodeCopilot';
+import { resolveModelLimits } from './providers/modelLimits';
 import { createDefaultProviderRegistry } from './providers/registry';
 import { KeyVault } from './security/keyVault';
 import { BUILTIN_SKILLS } from './skills/builtin';
@@ -56,6 +63,7 @@ import { SkillRegistry } from './skills/skillRegistry';
 import { SkillStore } from './skills/skillStore';
 import { createSkillTools } from './skills/skillTools';
 import { createUiUxProMaxTools } from './skills/uiUxProMax/index';
+import { defaultCheckpointStore } from './storage/checkpointStore';
 import { loadAiSettings, saveAiSettings } from './storage/configStore';
 import {
   createEmptyConversation,
@@ -66,6 +74,11 @@ import { computePageOverview, createBuiltinTools } from './tools/builtinTools';
 import { createHttpMcpClientAdapter } from './tools/externalMcpAdapter';
 import { ToolRegistry } from './tools/toolRegistry';
 
+export interface AiRuntimeOptions extends AiAssistantOptions {
+  /** 可选 Harness 生命周期钩子 */
+  hooks?: HarnessHooks;
+}
+
 export interface AiRuntimeController {
   acceptNodeCopilot: () => void;
   activeConversation: import('vue').ComputedRef<AiConversation>;
@@ -73,11 +86,16 @@ export interface AiRuntimeController {
   addMcpServer: (config: ExternalMcpServerConfig) => Promise<void>;
   applyPatchProposal: (messageId: string) => void;
   audits: import('vue').Ref<AiAuditEntry[]>;
+  availableCheckpointIds: import('vue').Ref<Set<string>>;
+  cancelQueuedMessage: (id: string) => boolean;
   checkpoints: CheckpointManager;
   clearAuditsAndTraces: () => void;
   closeDrawer: () => void;
   closeNodeCopilot: () => void;
+  compactAndResume: () => Promise<void>;
+  compactConversation: () => Promise<boolean>;
   connectMcpServer: (serverId: string) => Promise<void>;
+  contextPressure: import('vue').Ref<AiContextPressure | null>;
   conversations: import('vue').Ref<AiConversation[]>;
   createConversation: () => void;
   deleteConversation: (id: string) => void;
@@ -88,15 +106,25 @@ export interface AiRuntimeController {
   discoverModelsForProvider: (
     provider: AiProviderConfig,
   ) => Promise<DiscoveredModel[]>;
+  dismissLiveNotice: () => void;
   dismissPausedRun: () => void;
+  dismissStorageWarning: () => void;
+  effectiveTools: import('vue').ComputedRef<AiToolDefinition[]>;
   exportSkillMarkdown: (id: string) => null | string;
+  followupMessage: (
+    text: string,
+    attachments?: AiContextAttachment[],
+  ) => AiQueuedInput | null;
   getSkills: () => SkillDefinition[];
+  getToolDisabledReason: (tool: AiToolDefinition) => null | string;
   harnessStatus: import('vue').Ref<HarnessStatus>;
   importSkillMarkdown: (raw: string) => SkillStoreOperationResult;
   isOpen: import('vue').Ref<boolean>;
   isSkillEnabled: (id: string) => boolean;
+  isToolEffectivelyEnabled: (tool: AiToolDefinition) => boolean;
   knowledgeBase: ComponentKnowledgeBase;
   lastError: import('vue').Ref<null | string>;
+  liveNotice: import('vue').Ref<null | string>;
   mcpStates: import('vue').Ref<ExternalMcpServerState[]>;
   nodeCopilotBusy: import('vue').Ref<boolean>;
   nodeCopilotError: import('vue').Ref<null | string>;
@@ -114,13 +142,14 @@ export interface AiRuntimeController {
   planSteps: import('vue').Ref<HarnessPlanStep[]>;
   previewNodeCopilot: () => void;
   previewPatchProposal: (messageId: string) => void;
+  queuedInputs: import('vue').Ref<AiQueuedInput[]>;
   rejectNodeCopilot: () => void;
   rejectPatchProposal: (messageId: string) => void;
   removeMcpServer: (serverId: string) => Promise<void>;
   removeUserSkill: (id: string) => boolean;
   resolveApproval: (decision: ApprovalResponse, note?: string) => void;
   resolveDecision: (response: UserDecisionResponse) => void;
-  restoreCheckpoint: (checkpointId: string) => boolean;
+  restoreCheckpoint: (checkpointId: string) => Promise<boolean>;
   resumeRun: () => Promise<void>;
   runNodeCopilot: (instruction: string) => Promise<void>;
   saveProviderApiKey: (providerId: string, plainKey: string) => Promise<void>;
@@ -136,7 +165,12 @@ export interface AiRuntimeController {
   setToolEnabled: (name: string, enabled: boolean) => void;
   skillRegistry: SkillRegistry;
   skills: import('vue').Ref<SkillDefinition[]>;
+  steerMessage: (
+    text: string,
+    attachments?: AiContextAttachment[],
+  ) => AiQueuedInput | null;
   stopRun: () => void;
+  storageWarning: import('vue').Ref<null | string>;
   switchConversation: (id: string) => void;
   toggleDrawer: () => void;
   toolRegistry: ToolRegistry;
@@ -148,13 +182,13 @@ export interface AiRuntimeController {
 }
 
 let activeRuntime: AiRuntimeController | null = null;
-let installedOptions: AiAssistantOptions = {};
+let installedOptions: AiRuntimeOptions = {};
 
-export function setInstalledAiOptions(options: AiAssistantOptions): void {
+export function setInstalledAiOptions(options: AiRuntimeOptions): void {
   installedOptions = { ...options };
 }
 
-export function getInstalledAiOptions(): AiAssistantOptions {
+export function getInstalledAiOptions(): AiRuntimeOptions {
   return installedOptions;
 }
 
@@ -187,7 +221,7 @@ export function createAiRuntime(
     };
     undo?: () => boolean;
   },
-  options: AiAssistantOptions = installedOptions,
+  options: AiRuntimeOptions = installedOptions,
 ): AiRuntimeController {
   const vault = new KeyVault({ externalKms: options.externalKms });
   const providerRegistry = createDefaultProviderRegistry();
@@ -199,6 +233,10 @@ export function createAiRuntime(
   const settings = ref<PersistedAiSettings>(initialSettings);
   const isOpen = ref(Boolean(options.defaultOpen));
   const lastError = ref<null | string>(null);
+  const liveNotice = ref<null | string>(null);
+  const storageWarning = ref<null | string>(null);
+  const contextPressure = ref<AiContextPressure | null>(null);
+  const queuedInputs = ref<AiQueuedInput[]>([]);
   const harnessStatus = ref<HarnessStatus>('idle');
   const planSteps = ref<HarnessPlanStep[]>([]);
   const pausedRun = ref<null | { reason: AgentStopReason; summary: string }>(
@@ -213,6 +251,35 @@ export function createAiRuntime(
   const nodeCopilotProposal = ref<NodeCopilotProposal | null>(null);
   const nodeCopilotBusy = ref(false);
   const nodeCopilotError = ref<null | string>(null);
+  let liveNoticeTimer: null | ReturnType<typeof setTimeout> = null;
+
+  function showLiveNotice(text: string, ttlMs = 5000): void {
+    liveNotice.value = text;
+    if (liveNoticeTimer) {
+      clearTimeout(liveNoticeTimer);
+      liveNoticeTimer = null;
+    }
+    if (ttlMs > 0) {
+      liveNoticeTimer = setTimeout(() => {
+        if (liveNotice.value === text) {
+          liveNotice.value = null;
+        }
+        liveNoticeTimer = null;
+      }, ttlMs);
+    }
+  }
+
+  function dismissLiveNotice(): void {
+    if (liveNoticeTimer) {
+      clearTimeout(liveNoticeTimer);
+      liveNoticeTimer = null;
+    }
+    liveNotice.value = null;
+  }
+
+  function dismissStorageWarning(): void {
+    storageWarning.value = null;
+  }
 
   const mcpAdapter = createHttpMcpClientAdapter();
   const mcpStates = ref<ExternalMcpServerState[]>(
@@ -267,6 +334,9 @@ export function createAiRuntime(
   });
 
   const toolRegistry = new ToolRegistry();
+  toolRegistry.setSkillEnabledResolver((skillId) =>
+    skillRegistry.isEnabled(skillId),
+  );
   toolRegistry.registerAll(createBuiltinTools(bridge));
   toolRegistry.registerAll(createSkillTools());
   toolRegistry.registerAll(createUiUxProMaxTools());
@@ -274,6 +344,41 @@ export function createAiRuntime(
 
   const permissions = new PermissionEngine(initialSettings.confirmPolicy);
   const checkpoints = new CheckpointManager();
+  const availableCheckpointIds = ref<Set<string>>(new Set());
+  const sessionCheckpointConvMap = new Map<string, string>();
+  let checkpointHydrateSeq = 0;
+
+  function hydrateCheckpointIds(convId: string): void {
+    const seq = ++checkpointHydrateSeq;
+    const localIds = new Set<string>();
+    for (const [ckptId, ownerConvId] of sessionCheckpointConvMap.entries()) {
+      if (ownerConvId === convId && checkpoints.get(ckptId)) {
+        localIds.add(ckptId);
+      }
+    }
+    availableCheckpointIds.value = localIds;
+
+    void defaultCheckpointStore
+      .listByConversation(convId)
+      .then((persistedList) => {
+        if (
+          seq !== checkpointHydrateSeq ||
+          // eslint-disable-next-line no-use-before-define -- checked asynchronously after setup completes
+          activeConversationId.value !== convId
+        ) {
+          return;
+        }
+        const merged = new Set<string>(availableCheckpointIds.value);
+        for (const item of persistedList) {
+          merged.add(item.id);
+        }
+        availableCheckpointIds.value = merged;
+      })
+      .catch((error) => {
+        console.warn('[ai-runtime] 恢复检查点索引失败:', error);
+      });
+  }
+
   const traceCollector = new TraceCollector((entry) => {
     audits.value = traceCollector.listAudits();
     options.onAuditEvent?.(entry);
@@ -311,6 +416,7 @@ export function createAiRuntime(
     existingTabConv ? existingTabConv.id : initialConvs[0].id,
   );
   writeTabActiveConvId(activeConversationId.value);
+  hydrateCheckpointIds(activeConversationId.value);
 
   const activeConversation = computed(
     () =>
@@ -328,10 +434,12 @@ export function createAiRuntime(
     budget: options.budget,
     checkpoints,
     dataDictionary: options.dataDictionary,
+    enableLlmCompaction: true,
     getComponentConfig: bridge.getComponentConfig,
     getOverview: () => computePageOverview(bridge),
     getPageSchema: () => host.pageSchema,
     getSelectedNode: () => host.state.selectedNode,
+    hooks: options.hooks,
     knowledgeBase,
     ...(options.maxToolRounds === undefined
       ? {}
@@ -383,11 +491,74 @@ export function createAiRuntime(
   });
   activeHarness = harness;
 
+  function persistConversations(): boolean {
+    const ok = saveConversations(conversations.value, {
+      activeConversationId: activeConversationId.value,
+      onSaveError: (err) => {
+        storageWarning.value = `会话保存失败（本地空间不足）：${err.message}`;
+      },
+    });
+    if (ok) {
+      storageWarning.value = null;
+    }
+    return ok;
+  }
+
   harness.subscribe((evt) => {
     const conv = activeConversation.value;
     switch (evt.type) {
+      case 'checkpoint_created': {
+        const ckpt = evt.checkpoint;
+        const convId = activeConversationId.value;
+        sessionCheckpointConvMap.set(ckpt.id, convId);
+        const nextIds = new Set(availableCheckpointIds.value);
+        nextIds.add(ckpt.id);
+        availableCheckpointIds.value = nextIds;
+
+        void defaultCheckpointStore
+          .save({
+            conversationId: convId,
+            createdAt: ckpt.createdAt,
+            id: ckpt.id,
+            label: ckpt.label,
+            schema: ckpt.snapshot,
+          })
+          .catch((error) => {
+            console.warn('[ai-runtime] 持久化检查点失败:', error);
+          });
+
+        break;
+      }
+      case 'compaction_state': {
+        conv.compactionState = evt.state as AiCompactionState;
+        conv.updatedAt = Date.now();
+        persistConversations();
+
+        break;
+      }
+      case 'compaction_triggered': {
+        const savedSuffix =
+          evt.savedTokens > 0
+            ? `（释放约 ${formatCompactCount(evt.savedTokens)} tokens）`
+            : '';
+        showLiveNotice(
+          `已自动压缩 ${evt.droppedCount} 条历史消息${savedSuffix}`,
+        );
+
+        break;
+      }
+      case 'context_pressure': {
+        contextPressure.value = evt.pressure;
+
+        break;
+      }
       case 'error': {
         lastError.value = evt.message;
+
+        break;
+      }
+      case 'loop_nudge': {
+        showLiveNotice(evt.message, 6000);
 
         break;
       }
@@ -407,6 +578,11 @@ export function createAiRuntime(
 
         break;
       }
+      case 'queue_updated': {
+        queuedInputs.value = [...evt.items];
+
+        break;
+      }
       case 'reasoning_delta': {
         const msg = conv.messages.find((m) => m.id === evt.messageId);
         if (msg) msg.reasoningContent = (msg.reasoningContent ?? '') + evt.text;
@@ -417,12 +593,22 @@ export function createAiRuntime(
         traces.value = traceCollector.listTraces();
         audits.value = traceCollector.listAudits();
         conv.updatedAt = Date.now();
-        saveConversations(conversations.value);
+        persistConversations();
 
         break;
       }
       case 'run_paused': {
         pausedRun.value = { reason: evt.reason, summary: evt.summary };
+
+        break;
+      }
+      case 'skill_loaded': {
+        showLiveNotice(
+          evt.mode === 'pinned'
+            ? `已置顶技能：${evt.skillId}`
+            : `已加载技能：${evt.skillId}`,
+          3500,
+        );
 
         break;
       }
@@ -434,6 +620,13 @@ export function createAiRuntime(
       case 'text_delta': {
         const msg = conv.messages.find((m) => m.id === evt.messageId);
         if (msg) msg.content += evt.text;
+
+        break;
+      }
+      case 'verification_result': {
+        if (evt.warnings.length > 0) {
+          showLiveNotice(`自检提示：发现 ${evt.warnings.length} 项警告`, 6000);
+        }
 
         break;
       }
@@ -542,6 +735,40 @@ export function createAiRuntime(
     persistSettings();
   }
 
+  function getToolDisabledReason(tool: AiToolDefinition): null | string {
+    if (
+      tool.ownerSkillId &&
+      (disabledSkillIds.value.includes(tool.ownerSkillId) ||
+        !skillRegistry.isEnabled(tool.ownerSkillId))
+    ) {
+      return `技能「${tool.ownerSkillId}」已停用`;
+    }
+    if (disabledTools.value.includes(tool.name)) {
+      return '已手动停用';
+    }
+    return null;
+  }
+
+  function isToolEffectivelyEnabled(tool: AiToolDefinition): boolean {
+    if (disabledTools.value.includes(tool.name)) {
+      return false;
+    }
+    if (
+      tool.ownerSkillId &&
+      (disabledSkillIds.value.includes(tool.ownerSkillId) ||
+        !skillRegistry.isEnabled(tool.ownerSkillId))
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  const effectiveTools = computed<AiToolDefinition[]>(() => {
+    void disabledTools.value;
+    void disabledSkillIds.value;
+    return toolRegistry.list().filter((tool) => isToolEffectivelyEnabled(tool));
+  });
+
   function getSkills(): SkillDefinition[] {
     return skillRegistry.list();
   }
@@ -579,16 +806,27 @@ export function createAiRuntime(
     return skillRegistry.exportMarkdown(id);
   }
 
+  function resetConversationScopedState() {
+    harness.resetPlan();
+    harness.resetCompactionState();
+    harness.clearQueuedInputs();
+    queuedInputs.value = harness.getQueuedInputs();
+    contextPressure.value = null;
+    planSteps.value = [];
+    pausedRun.value = null;
+    lastError.value = null;
+    dismissLiveNotice();
+  }
+
   function createConversation() {
     stopRun();
     const conv = createEmptyConversation(settings.value.mode);
     conversations.value.unshift(conv);
     activeConversationId.value = conv.id;
     writeTabActiveConvId(conv.id);
-    planSteps.value = [];
-    pausedRun.value = null;
-    lastError.value = null;
-    saveConversations(conversations.value);
+    resetConversationScopedState();
+    hydrateCheckpointIds(conv.id);
+    persistConversations();
   }
 
   function switchConversation(id: string) {
@@ -598,13 +836,21 @@ export function createAiRuntime(
     writeTabActiveConvId(id);
     const conv = conversations.value.find((c) => c.id === id);
     if (conv) settings.value.mode = conv.mode;
-    planSteps.value = [];
-    pausedRun.value = null;
-    lastError.value = null;
+    resetConversationScopedState();
+    hydrateCheckpointIds(id);
   }
 
   function deleteConversation(id: string) {
-    if (activeConversationId.value === id) stopRun();
+    const deletedActive = activeConversationId.value === id;
+    if (deletedActive) stopRun();
+    for (const [ckptId, ownerConvId] of sessionCheckpointConvMap.entries()) {
+      if (ownerConvId === id) {
+        sessionCheckpointConvMap.delete(ckptId);
+      }
+    }
+    void defaultCheckpointStore.deleteByConversation(id).catch((error) => {
+      console.warn('[ai-runtime] 清理会话检查点失败:', error);
+    });
     conversations.value = conversations.value.filter((c) => c.id !== id);
     if (conversations.value.length === 0) {
       conversations.value.push(createEmptyConversation(settings.value.mode));
@@ -613,7 +859,11 @@ export function createAiRuntime(
       activeConversationId.value = conversations.value[0].id;
       writeTabActiveConvId(activeConversationId.value);
     }
-    saveConversations(conversations.value);
+    if (deletedActive) {
+      resetConversationScopedState();
+      hydrateCheckpointIds(activeConversationId.value);
+    }
+    persistConversations();
   }
 
   function resolveApproval(decision: ApprovalResponse, note?: string) {
@@ -630,6 +880,194 @@ export function createAiRuntime(
     if (decisionResolver) decisionResolver({ action: 'cancel', answers: {} });
   }
 
+  function steerMessage(
+    text: string,
+    attachments?: AiContextAttachment[],
+  ): AiQueuedInput | null {
+    const trimmed = text.trim();
+    if (!trimmed && (!attachments || attachments.length === 0)) return null;
+    const item = harness.steer(trimmed, attachments);
+    queuedInputs.value = harness.getQueuedInputs();
+    showLiveNotice('已加入插话队列，将在下一步前注入', 3000);
+    return item;
+  }
+
+  function followupMessage(
+    text: string,
+    attachments?: AiContextAttachment[],
+  ): AiQueuedInput | null {
+    const trimmed = text.trim();
+    if (!trimmed && (!attachments || attachments.length === 0)) return null;
+    const item = harness.followup(trimmed, attachments);
+    queuedInputs.value = harness.getQueuedInputs();
+    showLiveNotice('已加入排队列表，当前任务结束后自动执行', 3000);
+    return item;
+  }
+
+  function cancelQueuedMessage(id: string): boolean {
+    const ok = harness.cancelQueuedInput(id);
+    queuedInputs.value = harness.getQueuedInputs();
+    return ok;
+  }
+
+  async function compactConversation(): Promise<boolean> {
+    const conv = activeConversation.value;
+    if (!conv || conv.messages.length === 0) {
+      showLiveNotice('当前会话暂无可压缩的消息', 3000);
+      return false;
+    }
+
+    const provider = activeProvider.value;
+    let runtimeProvider: AiProviderConfig | undefined;
+    if (provider && !vault.isLocked()) {
+      try {
+        runtimeProvider = await resolveRuntimeProvider(provider);
+      } catch {
+        runtimeProvider = undefined;
+      }
+    }
+
+    const model = settings.value.activeModel || provider?.model;
+    const modelMeta = provider?.fetchedModels.find((m) => m.id === model);
+    const modelLimits = model
+      ? resolveModelLimits(model, modelMeta?.capabilities)
+      : undefined;
+    const activeSkillIds = (conv.activeSkillIds ?? []).map((s) => s.skillId);
+    const prevNotice = liveNotice.value;
+
+    const res = await harness.compactNow(conv.messages.slice(), {
+      activeSkillIds,
+      ...(conv.compactionState
+        ? { compactionState: conv.compactionState }
+        : {}),
+      compactionsCount:
+        contextPressure.value?.compactions ?? (conv.compactionState ? 1 : 0),
+      ...(model ? { model } : {}),
+      ...(modelLimits ? { modelLimits } : {}),
+      ...(runtimeProvider ? { provider: runtimeProvider } : {}),
+    });
+
+    if (res.compactionState) {
+      conv.compactionState = res.compactionState;
+      conv.updatedAt = Date.now();
+      persistConversations();
+    }
+
+    const latestPressure = harness.getContextPressure();
+    if (latestPressure) {
+      contextPressure.value = latestPressure;
+    }
+
+    if (res.compacted) {
+      const hasTokenDetail =
+        (typeof res.beforeTokens === 'number' &&
+          typeof res.afterTokens === 'number') ||
+        (typeof res.savedTokens === 'number' && res.savedTokens > 0);
+      const noticeUpdatedByEvent =
+        liveNotice.value !== prevNotice &&
+        Boolean(liveNotice.value?.includes('tokens'));
+      if (hasTokenDetail || !noticeUpdatedByEvent) {
+        const modeLabel = res.mode === 'llm' ? '智能摘要' : '确定性摘要';
+        const covered = res.compactionState?.coveredMessageCount ?? 0;
+        const details: string[] = [modeLabel];
+        if (
+          typeof res.beforeTokens === 'number' &&
+          typeof res.afterTokens === 'number'
+        ) {
+          details.push(
+            `${formatCompactCount(res.beforeTokens)} → ${formatCompactCount(res.afterTokens)} tokens`,
+          );
+        } else if (typeof res.savedTokens === 'number' && res.savedTokens > 0) {
+          details.push(`释放约 ${formatCompactCount(res.savedTokens)} tokens`);
+        }
+        if (typeof res.prunedCount === 'number' && res.prunedCount > 0) {
+          details.push(`裁剪 ${res.prunedCount} 条旧工具输出`);
+        } else if (covered > 0) {
+          details.push(`覆盖 ${covered} 条历史消息`);
+        }
+        showLiveNotice(`上下文已压缩（${details.join(' · ')}）`, 5000);
+      }
+      return true;
+    }
+
+    showLiveNotice('当前上下文较短，无需压缩', 3000);
+    return false;
+  }
+
+  async function executeSingleTurnChain(
+    conv: AiConversation,
+    provider: AiProviderConfig,
+    runtimeProvider: AiProviderConfig,
+    initialText: string,
+    contextAttachments?: AiContextAttachment[],
+    isResume = false,
+  ): Promise<AgentStopReason> {
+    if (conv.messages.length === 0) {
+      conv.title = initialText.slice(0, 22);
+    }
+
+    const maxAutoContinues = isResume ? 0 : 1;
+    let currentInput = initialText;
+    let currentIsResume = isResume;
+    let autoContinued = 0;
+    let lastStopReason: AgentStopReason = 'end_turn';
+
+    // 独立提取 @skill / /skills 引用 ID，绝不让 Skill 正文走 2000 字附件截断
+    const pinnedSkillIds = (contextAttachments ?? [])
+      .filter((a) => a.kind === 'skill')
+      .map((a) => a.id);
+    const sanitizedAttachments = contextAttachments?.map((a) =>
+      a.kind === 'skill' ? { ...a, content: '' } : a,
+    );
+
+    while (true) {
+      const historyBefore = conv.messages.slice();
+      const result = await harness.runTurn({
+        compactionState: conv.compactionState,
+        contextAttachments: currentIsResume ? undefined : sanitizedAttachments,
+        initialActiveSkills: conv.activeSkillIds ?? [],
+        input: currentInput,
+        isResume: currentIsResume,
+        messages: historyBefore,
+        mode: settings.value.mode,
+        model: settings.value.activeModel || provider.model,
+        onActiveSkillsChange: (nextSkills) => {
+          conv.activeSkillIds = nextSkills;
+        },
+        pinnedSkillIds: currentIsResume ? undefined : pinnedSkillIds,
+        provider: runtimeProvider,
+        thinkingEnabled: Boolean(settings.value.thinkingEnabled),
+      });
+
+      if (result.compactionState) {
+        conv.compactionState = result.compactionState;
+        conv.updatedAt = Date.now();
+        persistConversations();
+      }
+      if (result.contextPressure) {
+        contextPressure.value = result.contextPressure;
+      }
+      lastStopReason = result.stopReason ?? 'end_turn';
+
+      const hasUnfinishedPlan = harness
+        .getPlan()
+        .some((s) => s.status === 'pending' || s.status === 'blocked');
+      const canAutoContinue =
+        autoContinued < maxAutoContinues &&
+        result.stopReason === 'budget_exhausted' &&
+        result.trace.toolCallCount > 0 &&
+        hasUnfinishedPlan;
+      if (!canAutoContinue) break;
+
+      autoContinued += 1;
+      pausedRun.value = null;
+      currentIsResume = true;
+      currentInput = `[自动续跑 ${autoContinued}/${maxAutoContinues}] 上一段已达单段预算上限，请从当前画布状态与已有任务计划继续完成剩余步骤，不要重复已完成的改动。`;
+    }
+
+    return lastStopReason;
+  }
+
   async function sendMessage(
     text: string,
     contextAttachments?: AiContextAttachment[],
@@ -637,6 +1075,11 @@ export function createAiRuntime(
   ) {
     const trimmed = text.trim();
     if (!trimmed) return;
+    if (trimmed.toLowerCase() === '/compact') {
+      await compactConversation();
+      return;
+    }
+
     lastError.value = null;
     pausedRun.value = null;
 
@@ -660,56 +1103,53 @@ export function createAiRuntime(
       return;
     }
 
+    const startConvId = activeConversationId.value;
     const conv = activeConversation.value;
-    if (conv.messages.length === 0) {
-      conv.title = trimmed.slice(0, 22);
-    }
-
-    const maxAutoContinues = isResume ? 0 : 1;
-    let currentInput = trimmed;
-    let currentIsResume = isResume;
-    let autoContinued = 0;
-
-    // 独立提取 @skill / /skills 引用 ID，绝不让 Skill 正文走 2000 字附件截断
-    const pinnedSkillIds = (contextAttachments ?? [])
-      .filter((a) => a.kind === 'skill')
-      .map((a) => a.id);
-    const sanitizedAttachments = contextAttachments?.map((a) =>
-      a.kind === 'skill' ? { ...a, content: '' } : a,
+    let stopReason = await executeSingleTurnChain(
+      conv,
+      provider,
+      runtimeProvider,
+      trimmed,
+      contextAttachments,
+      isResume,
     );
 
-    while (true) {
-      const historyBefore = conv.messages.slice();
-      const result = await harness.runTurn({
-        contextAttachments: currentIsResume ? undefined : sanitizedAttachments,
-        initialActiveSkills: conv.activeSkillIds ?? [],
-        input: currentInput,
-        isResume: currentIsResume,
-        messages: historyBefore,
-        mode: settings.value.mode,
-        model: settings.value.activeModel || provider.model,
-        onActiveSkillsChange: (nextSkills) => {
-          conv.activeSkillIds = nextSkills;
-        },
-        pinnedSkillIds: currentIsResume ? undefined : pinnedSkillIds,
-        provider: runtimeProvider,
-        thinkingEnabled: Boolean(settings.value.thinkingEnabled),
-      });
+    // 正常结束后自动消费排队中的 follow-up 输入（按顺序逐条执行）
+    while (
+      stopReason === 'end_turn' &&
+      activeConversationId.value === startConvId &&
+      !pendingApproval.value &&
+      !pendingDecision.value &&
+      !pausedRun.value &&
+      !lastError.value
+    ) {
+      const followups = harness.drainFollowupInputs();
+      queuedInputs.value = harness.getQueuedInputs();
+      if (followups.length === 0) break;
 
-      const hasUnfinishedPlan = harness
-        .getPlan()
-        .some((s) => s.status === 'pending' || s.status === 'blocked');
-      const canAutoContinue =
-        autoContinued < maxAutoContinues &&
-        result.stopReason === 'budget_exhausted' &&
-        result.trace.toolCallCount > 0 &&
-        hasUnfinishedPlan;
-      if (!canAutoContinue) break;
-
-      autoContinued += 1;
-      pausedRun.value = null;
-      currentIsResume = true;
-      currentInput = `[自动续跑 ${autoContinued}/${maxAutoContinues}] 上一段已达单段预算上限，请从当前画布状态与已有任务计划继续完成剩余步骤，不要重复已完成的改动。`;
+      for (const item of followups) {
+        if (
+          activeConversationId.value !== startConvId ||
+          pendingApproval.value ||
+          pendingDecision.value ||
+          pausedRun.value ||
+          lastError.value
+        ) {
+          break;
+        }
+        const latestProvider = activeProvider.value ?? provider;
+        const latestRuntimeProvider =
+          await resolveRuntimeProvider(latestProvider);
+        stopReason = await executeSingleTurnChain(
+          activeConversation.value,
+          latestProvider,
+          latestRuntimeProvider,
+          item.content,
+          item.attachments,
+          false,
+        );
+        if (stopReason !== 'end_turn') break;
+      }
     }
   }
 
@@ -722,18 +1162,46 @@ export function createAiRuntime(
     );
   }
 
+  async function compactAndResume() {
+    if (!pausedRun.value) return;
+    await compactConversation();
+    await resumeRun();
+  }
+
   function dismissPausedRun() {
     pausedRun.value = null;
   }
 
-  function restoreCheckpoint(checkpointId: string): boolean {
+  async function restoreCheckpoint(checkpointId: string): Promise<boolean> {
     const restored = checkpoints.restore(checkpointId, (snapshot, label) => {
       host.importSchema(snapshot, {
         historyLabel: label,
         immediateHistory: true,
       });
     });
-    return Boolean(restored);
+    if (restored) {
+      return true;
+    }
+    try {
+      const persisted = await defaultCheckpointStore.get(checkpointId);
+      if (!persisted) {
+        if (availableCheckpointIds.value.has(checkpointId)) {
+          const nextIds = new Set(availableCheckpointIds.value);
+          nextIds.delete(checkpointId);
+          availableCheckpointIds.value = nextIds;
+        }
+        showLiveNotice('该快照已过期或已被清理，无法回滚', 4000);
+        return false;
+      }
+      host.importSchema(deepClone(persisted.schema), {
+        historyLabel: `回滚至检查点: ${persisted.label}`,
+        immediateHistory: true,
+      });
+      return true;
+    } catch (error) {
+      console.warn('[ai-runtime] 读取持久化检查点失败:', error);
+      return false;
+    }
   }
 
   function findPatchMessage(messageId: string): CanonicalMessage | undefined {
@@ -766,7 +1234,7 @@ export function createAiRuntime(
       appliedAt: Date.now(),
       status: 'applied',
     } satisfies AiSchemaPatchProposal;
-    saveConversations(conversations.value);
+    persistConversations();
   }
 
   function rejectPatchProposal(messageId: string) {
@@ -781,7 +1249,7 @@ export function createAiRuntime(
     }
     previewRollbackMap.delete(messageId);
     msg.patch = { ...msg.patch, status: 'rejected' };
-    saveConversations(conversations.value);
+    persistConversations();
   }
 
   function clearAuditsAndTraces() {
@@ -978,13 +1446,18 @@ export function createAiRuntime(
     addMcpServer,
     applyPatchProposal,
     audits,
+    availableCheckpointIds,
+    cancelQueuedMessage,
     checkpoints,
     clearAuditsAndTraces,
     closeDrawer: () => {
       isOpen.value = false;
     },
     closeNodeCopilot,
+    compactAndResume,
+    compactConversation,
     connectMcpServer,
+    contextPressure,
     conversations,
     createConversation,
     deleteConversation,
@@ -993,15 +1466,22 @@ export function createAiRuntime(
     disabledTools,
     disconnectMcpServer,
     discoverModelsForProvider,
+    dismissLiveNotice,
     dismissPausedRun,
+    dismissStorageWarning,
+    effectiveTools,
     exportSkillMarkdown,
+    followupMessage,
     getSkills,
+    getToolDisabledReason,
     harnessStatus,
     importSkillMarkdown,
     isOpen,
     isSkillEnabled,
+    isToolEffectivelyEnabled,
     knowledgeBase,
     lastError,
+    liveNotice,
     mcpStates,
     nodeCopilotBusy,
     nodeCopilotError,
@@ -1018,6 +1498,7 @@ export function createAiRuntime(
     planSteps,
     previewNodeCopilot,
     previewPatchProposal,
+    queuedInputs,
     rejectNodeCopilot,
     rejectPatchProposal,
     removeMcpServer,
@@ -1037,7 +1518,9 @@ export function createAiRuntime(
     setToolEnabled,
     skillRegistry,
     skills,
+    steerMessage,
     stopRun,
+    storageWarning,
     switchConversation,
     toggleDrawer: () => {
       isOpen.value = !isOpen.value;

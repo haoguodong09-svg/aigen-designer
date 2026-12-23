@@ -20,6 +20,7 @@ import AiTurnSteps from './components/AiTurnSteps.vue';
 import { groupMessagesIntoTurns } from './turnGrouper';
 
 const props = defineProps<{
+  availableCheckpointIds?: Set<string>;
   isBusy?: boolean;
   messages: CanonicalMessage[];
   pausedRun?: null | { reason: AgentStopReason; summary: string };
@@ -29,6 +30,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'applyPatch', messageId: string): void;
+  (e: 'compactAndResume'): void;
   (e: 'dismissPaused'): void;
   (e: 'previewPatch', messageId: string): void;
   (e: 'rejectPatch', messageId: string): void;
@@ -37,6 +39,11 @@ const emit = defineEmits<{
   (e: 'restoreCheckpoint', checkpointId: string): void;
   (e: 'resumeRun'): void;
 }>();
+
+function isCheckpointAvailable(checkpointId: string): boolean {
+  if (!props.availableCheckpointIds) return true;
+  return props.availableCheckpointIds.has(checkpointId);
+}
 
 const PAUSE_TITLES: Record<AgentStopReason, string> = {
   aborted: '已中止执行',
@@ -251,11 +258,26 @@ async function copyMessageText(text: string, id: string) {
             v-if="turn.checkpointId"
             type="button"
             class="ai-action-chip"
-            title="将画布还原到此轮修改前"
-            @click="emit('restoreCheckpoint', turn.checkpointId)"
+            :class="{
+              'is-disabled': !isCheckpointAvailable(turn.checkpointId),
+            }"
+            :disabled="!isCheckpointAvailable(turn.checkpointId)"
+            :title="
+              isCheckpointAvailable(turn.checkpointId)
+                ? '将画布还原到此轮修改前'
+                : '快照已过期'
+            "
+            @click="
+              isCheckpointAvailable(turn.checkpointId) &&
+              emit('restoreCheckpoint', turn.checkpointId)
+            "
           >
             <AiIcon name="undo-2" :size="13" />
-            <span>回滚至修改前</span>
+            <span>{{
+              isCheckpointAvailable(turn.checkpointId)
+                ? '回滚至修改前'
+                : '快照已过期'
+            }}</span>
           </button>
         </div>
       </article>
@@ -398,9 +420,23 @@ async function copyMessageText(text: string, id: string) {
         <strong>{{ PAUSE_TITLES[pausedRun.reason] }}</strong>
       </div>
       <div class="ai-paused-card__desc">{{ pausedRun.summary }}</div>
+      <div
+        v-if="pausedRun.reason === 'budget_exhausted'"
+        class="ai-paused-card__hint"
+      >
+        执行预算按本段多轮累计未缓存消耗统计，与单次请求上下文窗口独立；可先压缩历史上下文再续跑。
+      </div>
       <div class="ai-paused-card__actions">
         <button type="button" class="btn-primary" @click="emit('resumeRun')">
           继续执行
+        </button>
+        <button
+          v-if="pausedRun.reason === 'budget_exhausted'"
+          type="button"
+          class="btn-ghost"
+          @click="emit('compactAndResume')"
+        >
+          压缩后继续
         </button>
         <button type="button" class="btn-ghost" @click="emit('dismissPaused')">
           忽略
@@ -530,9 +566,15 @@ async function copyMessageText(text: string, id: string) {
     color 0.14s var(--ai-ease);
 }
 
-.ai-action-chip:hover {
+.ai-action-chip:hover:not(:disabled) {
   background: var(--ai-surface-hover);
   color: var(--ai-text);
+}
+
+.ai-action-chip:disabled,
+.ai-action-chip.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .ai-thinking-indicator {
@@ -719,8 +761,15 @@ async function copyMessageText(text: string, id: string) {
 }
 
 .ai-paused-card__desc {
-  margin: 5px 0 9px;
+  margin: 5px 0 6px;
   color: var(--ai-text-secondary);
+  line-height: 1.45;
+}
+
+.ai-paused-card__hint {
+  margin: 0 0 9px;
+  font-size: 11px;
+  color: var(--ai-text-muted);
   line-height: 1.45;
 }
 

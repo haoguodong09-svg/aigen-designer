@@ -483,6 +483,7 @@ export type SlashActionPayload =
   | { mode: AiMode; type: 'set-mode' }
   | { model: string; providerId?: string; type: 'set-model' }
   | { prompt: string; submit?: boolean; type: 'insert-prompt' }
+  | { type: 'compact-context' }
   | { type: 'new-conversation' }
   | { type: 'open-subview'; view: 'history' | 'settings' | 'tools' | 'trace' }
   | { type: 'preview-page' }
@@ -671,6 +672,15 @@ export function buildSlashCommands(
       keywords: ['new', 'clear', '新建', '新会话', '重置'],
       payload: { type: 'new-conversation' } satisfies SlashActionPayload,
       title: '新建会话',
+    },
+    {
+      description: '将当前会话历史压缩为紧凑摘要以释放窗口空间',
+      icon: 'minimize-2',
+      iconTone: 'amber',
+      id: 'cmd:compact',
+      keywords: ['compact', 'compress', 'summarize', '压缩', '摘要', '上下文'],
+      payload: { type: 'compact-context' } satisfies SlashActionPayload,
+      title: '压缩上下文',
     },
     {
       description: '检查节点结构、变量、联动与可用组件',

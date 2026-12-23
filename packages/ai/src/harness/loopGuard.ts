@@ -28,12 +28,44 @@ export function resolveLoopBudget(
   };
 }
 
+function stripTrailingZeros(value: string): string {
+  return value.includes('.') ? value.replace(/\.?0+$/, '') : value;
+}
+
+/**
+ * 紧凑数量格式化（如 `1024000 -> "1.02M"`，`90000 -> "90K"`，`999 -> "999"`）
+ */
+export function formatCompactCount(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  const abs = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (abs >= 1_000_000) {
+    const val = abs / 1_000_000;
+    const formatted = val >= 10 ? val.toFixed(1) : val.toFixed(2);
+    return `${sign}${stripTrailingZeros(formatted)}M`;
+  }
+  if (abs >= 1000) {
+    const val = abs / 1000;
+    const formatted =
+      abs >= 10_000 && Number.isInteger(val) ? String(val) : val.toFixed(1);
+    return `${sign}${stripTrailingZeros(formatted)}K`;
+  }
+  return String(Math.round(n));
+}
+
+export type LoopNudgeReason =
+  | 'approaching_budget'
+  | 'approaching_token_budget'
+  | 'approaching_tool_budget'
+  | 'repeat_call'
+  | 'repeat_error';
+
 export type LoopGuardDecision =
   | { action: 'continue' }
   | {
       action: 'nudge';
       message: string;
-      reason: 'approaching_budget' | 'repeat_call' | 'repeat_error';
+      reason: LoopNudgeReason;
     }
   | {
       action: 'pause';
@@ -60,6 +92,8 @@ export class LoopGuard {
   private readonly repeatCounts = new Map<string, number>();
   private readonly repeatInterventions = new Map<string, number>();
   private softBudgetNotified = false;
+  private softTokenBudgetNotified = false;
+  private softToolBudgetNotified = false;
   private stallCount = 0;
   private readonly startedAt: number;
 
@@ -108,7 +142,7 @@ export class LoopGuard {
     if (state.totalTokens >= this.budget.maxTotalTokens) {
       return {
         action: 'pause',
-        message: `已达到本段 Token 预算上限（已消耗 ${state.totalTokens}/${this.budget.maxTotalTokens} · 已执行 ${state.turnCount}/${this.budget.maxTurns} 轮 · 工具调用 ${state.toolCallCount}/${this.budget.maxToolCalls} 次 · 已耗时 ${Math.round(elapsedMs / 1000)}/${Math.round(this.budget.maxWallClockMs / 1000)} 秒）`,
+        message: `本段累计未缓存 Token 消耗 ${formatCompactCount(state.totalTokens)} / ${formatCompactCount(this.budget.maxTotalTokens)}（多轮累计，非单次上下文窗口上限）（已执行 ${state.turnCount}/${this.budget.maxTurns} 轮 · 工具调用 ${state.toolCallCount}/${this.budget.maxToolCalls} 次 · 已耗时 ${Math.round(elapsedMs / 1000)}/${Math.round(this.budget.maxWallClockMs / 1000)} 秒）`,
         stopReason: 'budget_exhausted',
       };
     }
@@ -117,6 +151,39 @@ export class LoopGuard {
         action: 'pause',
         message: `已达到本段最大执行时长上限（已执行 ${state.turnCount}/${this.budget.maxTurns} 轮 · 工具调用 ${state.toolCallCount}/${this.budget.maxToolCalls} 次 · 已耗时 ${Math.round(elapsedMs / 1000)}/${Math.round(this.budget.maxWallClockMs / 1000)} 秒）`,
         stopReason: 'budget_exhausted',
+      };
+    }
+
+    if (
+      !this.softTokenBudgetNotified &&
+      this.budget.maxTotalTokens > 0 &&
+      state.totalTokens >= this.budget.maxTotalTokens * 0.85
+    ) {
+      this.softTokenBudgetNotified = true;
+      this.recoveryNudges += 1;
+      const pct = Math.round(
+        (state.totalTokens / this.budget.maxTotalTokens) * 100,
+      );
+      return {
+        action: 'nudge',
+        message: `本段累计未缓存 Token 消耗已达 ${formatCompactCount(state.totalTokens)} / ${formatCompactCount(this.budget.maxTotalTokens)}（约 ${pct}%，多轮累计而非单次上下文窗口上限）。请优先收束当前正在执行的步骤，调用 update_plan 如实更新进度，并基于工具返回的 totalNodes/totalVars/totalMethods/totalRules 汇总已完成内容与后续待办。`,
+        reason: 'approaching_token_budget',
+      };
+    }
+    if (
+      !this.softToolBudgetNotified &&
+      this.budget.maxToolCalls > 0 &&
+      state.toolCallCount >= this.budget.maxToolCalls * 0.85
+    ) {
+      this.softToolBudgetNotified = true;
+      this.recoveryNudges += 1;
+      const pct = Math.round(
+        (state.toolCallCount / this.budget.maxToolCalls) * 100,
+      );
+      return {
+        action: 'nudge',
+        message: `本段工具调用已达 ${state.toolCallCount} / ${this.budget.maxToolCalls} 次（约 ${pct}%）。请优先改用批量工具并收束当前步骤，调用 update_plan 如实更新进度，并基于工具返回的 totalNodes/totalVars/totalMethods/totalRules 汇总已完成内容与后续待办。`,
+        reason: 'approaching_tool_budget',
       };
     }
 
@@ -246,6 +313,13 @@ export class LoopGuard {
   resetRepeatCounts(): void {
     this.repeatCounts.clear();
     this.repeatInterventions.clear();
+  }
+
+  /**
+   * 用户主动插话纠偏时重置连续停滞计数
+   */
+  resetStallCount(): void {
+    this.stallCount = 0;
   }
 }
 

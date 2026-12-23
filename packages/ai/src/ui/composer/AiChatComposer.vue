@@ -61,10 +61,19 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: 'compactContext'): void;
   (e: 'createConversation'): void;
+  (
+    e: 'followup',
+    payload: { attachments: AiContextAttachment[]; text: string },
+  ): void;
   (e: 'openSubview', view: 'history' | 'settings' | 'tools' | 'trace'): void;
   (e: 'previewPage'): void;
   (e: 'send', text: string, attachments: AiContextAttachment[]): void;
+  (
+    e: 'steer',
+    payload: { attachments: AiContextAttachment[]; text: string },
+  ): void;
   (e: 'stop'): void;
   (e: 'undoCanvas'): void;
   (e: 'updateMode', mode: AiMode): void;
@@ -267,11 +276,11 @@ const menuFooterHint = computed(() => {
   return undefined;
 });
 
-const canSend = computed(
-  () =>
-    !props.isBusy &&
-    (Boolean(inputText.value.trim()) || attachments.value.length > 0),
+const hasDraft = computed(
+  () => Boolean(inputText.value.trim()) || attachments.value.length > 0,
 );
+
+const canSend = computed(() => !props.isBusy && hasDraft.value);
 
 function adjustTextareaHeight(animate = true) {
   const el = textareaRef.value;
@@ -438,6 +447,11 @@ function executeSlashPayload(payload: SlashActionPayload) {
       consumeTriggerRange('');
       return;
     }
+    case 'compact-context': {
+      consumeTriggerRange('');
+      emit('compactContext');
+      return;
+    }
     case 'insert-prompt': {
       if (payload.submit) {
         consumeTriggerRange('');
@@ -567,8 +581,11 @@ function handleSelectCategory(cat: 'all' | AiContextRefKind) {
   void nextTick(() => textareaRef.value?.focus());
 }
 
-function handleSend() {
-  if (!canSend.value) return;
+function consumeDraftPayload(): null | {
+  attachments: AiContextAttachment[];
+  text: string;
+} {
+  if (!hasDraft.value) return null;
   const text = inputText.value.trim();
   const payloadText =
     text ||
@@ -579,7 +596,47 @@ function handleSend() {
   isExpanded.value = false;
   closeMenu();
   void nextTick(() => adjustTextareaHeight());
-  emit('send', payloadText, sentAttachments);
+  return { attachments: sentAttachments, text: payloadText };
+}
+
+function handleSend() {
+  if (!canSend.value) return;
+  const payload = consumeDraftPayload();
+  if (!payload) return;
+  if (
+    payload.text.toLowerCase() === '/compact' &&
+    payload.attachments.length === 0
+  ) {
+    emit('compactContext');
+    return;
+  }
+  emit('send', payload.text, payload.attachments);
+}
+
+function handleSteer() {
+  const payload = consumeDraftPayload();
+  if (!payload) return;
+  if (
+    payload.text.toLowerCase() === '/compact' &&
+    payload.attachments.length === 0
+  ) {
+    emit('compactContext');
+    return;
+  }
+  emit('steer', payload);
+}
+
+function handleFollowup() {
+  const payload = consumeDraftPayload();
+  if (!payload) return;
+  if (
+    payload.text.toLowerCase() === '/compact' &&
+    payload.attachments.length === 0
+  ) {
+    emit('compactContext');
+    return;
+  }
+  emit('followup', payload);
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -642,6 +699,10 @@ function handleKeydown(event: KeyboardEvent) {
 
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
+    if (props.isBusy) {
+      if (hasDraft.value) handleFollowup();
+      return;
+    }
     handleSend();
   }
 }
@@ -799,7 +860,10 @@ defineExpose({
       ></textarea>
 
       <!-- 底部控制栏（+ / 模式 / 模型 / 思考 / 密钥状态 / 圆形发送） -->
-      <div class="ai-composer__bar">
+      <div
+        class="ai-composer__bar"
+        :class="{ 'has-busy-actions': isBusy && hasDraft }"
+      >
         <div class="ai-composer__controls">
           <button
             type="button"
@@ -885,16 +949,37 @@ defineExpose({
             <AiIcon :name="vaultLocked ? 'lock' : 'shield-check'" :size="13" />
           </button>
 
-          <button
-            v-if="isBusy"
-            type="button"
-            class="ai-send-circle is-stop"
-            title="停止生成"
-            aria-label="停止生成"
-            @click="emit('stop')"
-          >
-            <AiIcon name="square" :size="11" />
-          </button>
+          <template v-if="isBusy">
+            <div v-if="hasDraft" class="ai-busy-actions">
+              <button
+                type="button"
+                class="ai-queue-btn is-steer"
+                title="插话：在下一步执行前立即注入"
+                aria-label="插话"
+                @click="handleSteer"
+              >
+                插话
+              </button>
+              <button
+                type="button"
+                class="ai-queue-btn is-followup"
+                title="排队：当前任务完成后自动执行"
+                aria-label="排队"
+                @click="handleFollowup"
+              >
+                排队
+              </button>
+            </div>
+            <button
+              type="button"
+              class="ai-send-circle is-stop"
+              title="停止生成"
+              aria-label="停止生成"
+              @click="emit('stop')"
+            >
+              <AiIcon name="square" :size="11" />
+            </button>
+          </template>
           <button
             v-else
             type="button"
@@ -914,7 +999,11 @@ defineExpose({
       class="ai-composer__hint"
       :class="{ 'is-hidden': hasActiveMenu || isExpanded }"
     >
-      输入 @ 引用画布 · / 执行指令 · Enter 发送
+      {{
+        isBusy && hasDraft
+          ? '运行中：插话注入下一步 · 排队（Enter）完成后执行'
+          : '输入 @ 引用画布 · / 执行指令 · Enter 发送'
+      }}
     </div>
   </div>
 </template>
@@ -1107,6 +1196,56 @@ defineExpose({
   justify-content: space-between;
   gap: 6px;
   padding-top: 2px;
+}
+
+.ai-composer__bar.has-busy-actions {
+  flex-wrap: wrap;
+}
+
+.ai-busy-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ai-queue-btn {
+  height: 24px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-family: var(--ai-font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.14s var(--ai-ease),
+    border-color 0.14s var(--ai-ease),
+    color 0.14s var(--ai-ease);
+}
+
+.ai-queue-btn.is-steer {
+  border: 1px solid var(--ai-primary-border);
+  background: var(--ai-primary-soft);
+  color: var(--ai-primary);
+}
+
+.ai-queue-btn.is-steer:hover {
+  background: color-mix(in oklch, var(--ai-primary) 16%, transparent);
+}
+
+.ai-queue-btn.is-followup {
+  border: 1px solid var(--ai-border);
+  background: var(--ai-surface-subtle);
+  color: var(--ai-text-secondary);
+}
+
+.ai-queue-btn.is-followup:hover {
+  border-color: var(--ai-border-strong);
+  color: var(--ai-text);
 }
 
 .ai-composer__controls {

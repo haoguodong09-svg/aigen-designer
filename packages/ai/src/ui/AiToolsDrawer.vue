@@ -3,6 +3,7 @@ import type { SkillDefinition } from '@aigen-designer/types';
 
 import type { AiRuntimeController } from '../runtime';
 import type { SkillStoreOperationResult } from '../skills/types';
+import type { AiToolDefinition } from '../tools/toolRegistry';
 
 import { computed, ref } from 'vue';
 
@@ -72,13 +73,19 @@ const riskLabels: Record<string, string> = {
   write: '写入',
 };
 
+const allTools = computed(() => props.runtime.toolRegistry.list());
+const totalToolCount = computed(() => allTools.value.length);
+const enabledToolCount = computed(
+  () =>
+    allTools.value.filter((tool) =>
+      props.runtime.isToolEffectivelyEnabled(tool),
+    ).length,
+);
+
 const groupedTools = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
-  const map = new Map<
-    string,
-    ReturnType<AiRuntimeController['toolRegistry']['list']>
-  >();
-  for (const tool of props.runtime.toolRegistry.list()) {
+  const map = new Map<string, AiToolDefinition[]>();
+  for (const tool of allTools.value) {
     if (
       kw &&
       !tool.name.toLowerCase().includes(kw) &&
@@ -93,8 +100,14 @@ const groupedTools = computed(() => {
   return Array.from(map.entries());
 });
 
-function isToolEnabled(name: string) {
-  return !props.runtime.disabledTools.value.includes(name);
+function getSkillDisabledReason(tool: AiToolDefinition): null | string {
+  const reason = props.runtime.getToolDisabledReason(tool);
+  if (!reason || reason === '已手动停用') return null;
+  return reason;
+}
+
+function isSkillDisabledTool(tool: AiToolDefinition): boolean {
+  return Boolean(getSkillDisabledReason(tool));
 }
 
 async function handleAddMcp() {
@@ -118,11 +131,13 @@ async function handleAddMcp() {
 
 <template>
   <div class="ai-subview">
-    <AiSubViewHeader
-      title="工具与外部 MCP"
-      :count="runtime.toolRegistry.list().length"
-      @back="emit('close')"
-    />
+    <AiSubViewHeader title="工具与外部 MCP" @back="emit('close')">
+      <template #actions>
+        <span class="tools-count-badge" data-testid="tools-header-count">
+          {{ enabledToolCount }}/{{ totalToolCount }}
+        </span>
+      </template>
+    </AiSubViewHeader>
 
     <div class="ai-tabs" role="tablist">
       <button
@@ -132,7 +147,7 @@ async function handleAddMcp() {
         :class="{ active: tab === 'builtin' }"
         @click="tab = 'builtin'"
       >
-        内置工具
+        内置工具（{{ enabledToolCount }}/{{ totalToolCount }}）
       </button>
       <button
         type="button"
@@ -173,19 +188,32 @@ async function handleAddMcp() {
           <div class="tool-group__title">
             {{ domainLabels[domain] || domain }}
           </div>
-          <div v-for="tool in tools" :key="tool.name" class="tool-row">
+          <div
+            v-for="tool in tools"
+            :key="tool.name"
+            class="tool-row"
+            :class="{ 'is-skill-disabled': isSkillDisabledTool(tool) }"
+          >
             <div class="tool-row__info">
               <div class="tool-row__top">
                 <code>{{ tool.name }}</code>
                 <span class="risk-tag" :class="`is-${tool.riskLevel}`">
                   {{ riskLabels[tool.riskLevel] }}
                 </span>
+                <span
+                  v-if="getSkillDisabledReason(tool)"
+                  class="skill-disabled-tag"
+                >
+                  {{ getSkillDisabledReason(tool) }}
+                </span>
               </div>
               <div class="tool-row__desc">{{ tool.description }}</div>
             </div>
             <AiSwitch
               :aria-label="`切换 ${tool.name}`"
-              :model-value="isToolEnabled(tool.name)"
+              :disabled="isSkillDisabledTool(tool)"
+              :model-value="runtime.isToolEffectivelyEnabled(tool)"
+              :title="getSkillDisabledReason(tool) ?? undefined"
               @update:model-value="runtime.setToolEnabled(tool.name, $event)"
             />
           </div>
@@ -400,6 +428,32 @@ async function handleAddMcp() {
   border-radius: var(--ai-radius-md);
   background: var(--ai-surface-chrome);
   margin-bottom: 6px;
+}
+
+.tool-row.is-skill-disabled {
+  opacity: 0.78;
+}
+
+.tools-count-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 0 7px;
+  line-height: 18px;
+  border-radius: 999px;
+  background: var(--ai-surface-subtle);
+  color: var(--ai-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.skill-disabled-tag {
+  font-size: 10px;
+  padding: 0 5px;
+  line-height: 16px;
+  border-radius: var(--ai-radius-xs);
+  color: var(--ai-text-muted);
+  background: var(--ai-surface-subtle);
+  border: 1px solid var(--ai-border);
+  white-space: nowrap;
 }
 
 .tool-row__info {

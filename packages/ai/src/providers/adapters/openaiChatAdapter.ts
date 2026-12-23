@@ -17,8 +17,11 @@ import {
 import {
   applyMaxTokensToBody,
   fetchWithMaxTokensFallback,
+  isContextOverflowError,
   resolveModelLimits,
   resolveRequestMaxTokens,
+  resolveSafeMaxOutputTokens,
+  setCachedEffectiveMaxTokens,
 } from '../modelLimits';
 import {
   buildProviderFetchRequest,
@@ -157,7 +160,10 @@ export const openaiChatAdapter: ProviderAdapter = {
       request.model,
       modelMeta?.capabilities,
     );
-    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const desiredMaxTokens = resolveSafeMaxOutputTokens({
+      contextWindow: modelLimits.contextWindow,
+      maxOutputTokens: request.maxTokens ?? modelLimits.maxOutputTokens,
+    });
     const effectiveMaxTokens = resolveRequestMaxTokens(
       request.provider.id,
       request.model,
@@ -218,13 +224,18 @@ export const openaiChatAdapter: ProviderAdapter = {
         errPreview.includes('bad key') ||
         errPreview.includes('unauthorized') ||
         errPreview.includes('authentication');
+      const isOverflow = isContextOverflowError(errPreview);
       const isGenericParamError =
         !isAuthError &&
+        !isOverflow &&
         (errPreview.includes('invalid request parameters') ||
-          errPreview.includes('invalid_request_error'));
+          errPreview.includes('invalid_request_error') ||
+          errPreview.includes('stream_options'));
       if (isGenericParamError) {
-        // 恢复档 1：仅在实际存在可剥离字段时才重试，剥离 thinking / reasoning_content / stream_options
-        let strippedSomething = 'thinking' in body || 'stream_options' in body;
+        // 恢复档 1：剥离 thinking / reasoning_content，保留 stream_options（仅在明确报错提及 stream_options 时剥离）
+        const shouldStripStreamOptions =
+          errPreview.includes('stream_options') && 'stream_options' in body;
+        let strippedSomething = 'thinking' in body || shouldStripStreamOptions;
         const sanitizedMsgs = Array.isArray(body.messages)
           ? (body.messages as Array<Record<string, unknown>>).map((m) => {
               if (m && 'reasoning_content' in m) {
@@ -241,7 +252,9 @@ export const openaiChatAdapter: ProviderAdapter = {
         };
         if (strippedSomething) {
           delete recoveryBody1.thinking;
-          delete recoveryBody1.stream_options;
+          if (shouldStripStreamOptions) {
+            delete recoveryBody1.stream_options;
+          }
           res = await fetch(url, {
             body: JSON.stringify(recoveryBody1),
             headers,
@@ -252,16 +265,17 @@ export const openaiChatAdapter: ProviderAdapter = {
           recoveryBody1 = body;
         }
 
-        // 恢复档 2：若仍为 400，降档 max_tokens 至安全上限 8192（规避 prompt + max_tokens > contextWindow）
+        // 恢复档 2：若仍为 400，降档 max_tokens 至安全上限 8192，成功后写入缓存避免后续轮次重复 400
         if (
           !res.ok &&
           res.status === 400 &&
           typeof recoveryBody1.max_tokens === 'number' &&
           recoveryBody1.max_tokens > 8192
         ) {
+          const fallbackCap = 8192;
           const recoveryBody2: Record<string, unknown> = {
             ...recoveryBody1,
-            max_tokens: 8192,
+            max_tokens: fallbackCap,
           };
           res = await fetch(url, {
             body: JSON.stringify(recoveryBody2),
@@ -269,6 +283,13 @@ export const openaiChatAdapter: ProviderAdapter = {
             method: 'POST',
             signal: request.signal,
           });
+          if (res.ok) {
+            setCachedEffectiveMaxTokens(
+              request.provider.id,
+              request.model,
+              fallbackCap,
+            );
+          }
         }
       }
     }

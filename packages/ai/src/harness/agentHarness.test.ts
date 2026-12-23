@@ -6,6 +6,8 @@ import type {
 
 import type { ProviderAdapter, ProviderStreamEvent } from '../providers/types';
 import type { DesignerHostBridge } from '../tools/builtinTools';
+import type { AiToolDefinition } from '../tools/toolRegistry';
+import type { HarnessEvent } from './types';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -53,7 +55,10 @@ function setupHarness(
   options?: {
     budget?: import('@aigen-designer/types').AgentLoopBudget;
     confirmPolicy?: 'ask-destructive' | 'ask-writes' | 'auto-session';
+    enableLlmCompaction?: boolean;
+    extraTools?: AiToolDefinition[];
     initialActiveSkills?: import('@aigen-designer/types').SkillActivation[];
+    maxConsecutiveErrors?: number;
     maxToolRounds?: number;
     onActiveSkillsChange?: (
       skills: import('@aigen-designer/types').SkillActivation[],
@@ -78,6 +83,7 @@ function setupHarness(
       signal: AbortSignal,
     ) => Promise<import('@aigen-designer/types').UserDecisionResponse>;
     skillRegistry?: SkillRegistry;
+    toolTimeoutMs?: number;
   },
 ) {
   const pageSchema: PageSchema = {
@@ -109,6 +115,9 @@ function setupHarness(
   if (options?.skillRegistry) {
     toolRegistry.registerAll(createSkillTools());
   }
+  if (options?.extraTools) {
+    toolRegistry.registerAll(options.extraTools);
+  }
   const providerRegistry = new ProviderAdapterRegistry();
   providerRegistry.register(adapter);
   const checkpoints = new CheckpointManager();
@@ -119,6 +128,7 @@ function setupHarness(
   const harness = new AgentHarness({
     budget: options?.budget,
     checkpoints,
+    enableLlmCompaction: options?.enableLlmCompaction,
     getComponentConfig: bridge.getComponentConfig,
     getOverview: () => ({
       canvasMode: 'desktop',
@@ -133,6 +143,7 @@ function setupHarness(
     getSelectedNode: () => bridge.state.selectedNode,
     initialActiveSkills: options?.initialActiveSkills,
     knowledgeBase,
+    maxConsecutiveErrors: options?.maxConsecutiveErrors,
     maxToolRounds: options?.maxToolRounds,
     onActiveSkillsChange: options?.onActiveSkillsChange,
     permissions,
@@ -142,6 +153,7 @@ function setupHarness(
     requestUserInput: options?.requestUserInput,
     skillRegistry: options?.skillRegistry,
     toolRegistry,
+    toolTimeoutMs: options?.toolTimeoutMs,
     traceCollector,
   });
 
@@ -397,8 +409,11 @@ describe('agentHarness', () => {
     expect(first.trace.status).toBe('paused');
     expect(first.trace.stopReason).toBe('budget_exhausted');
     expect(harness.getPlan()[0].status).toBe('blocked');
-    // 验证软预算提醒注入了 system prompt 且未污染消息历史
-    expect(adapter.capturedRequests[0][0].content).toContain('本段仅剩');
+    // 验证软预算提醒注入了尾部临时 user 上下文，系统前缀保持稳定且未污染消息历史
+    const req0 = adapter.capturedRequests[0];
+    expect(req0[0].content).not.toContain('本段仅剩');
+    expect(req0[req0.length - 1].role).toBe('user');
+    expect(req0[req0.length - 1].content).toContain('本段仅剩');
     expect(first.messages.some((m) => m.content.includes('本段仅剩'))).toBe(
       false,
     );
@@ -979,5 +994,970 @@ describe('agentHarness', () => {
     expect(summaryMsg?.content).toContain('manual-only-enabled');
     expect(summaryMsg?.content).not.toContain('disabled-after-load');
     expect(summaryMsg?.content).not.toContain('form-validation');
+  });
+
+  it('resetPlan() 清空 planSteps 并发出 plan_updated([]) 事件', async () => {
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: {
+            arguments: JSON.stringify({
+              steps: [{ id: 's1', status: 'in_progress', title: '步骤一' }],
+            }),
+            id: 'up_1',
+            name: 'update_plan',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '完成', type: 'text_delta' }, { type: 'done' }],
+    ]);
+    const events: HarnessEvent[] = [];
+    const { harness, provider } = setupHarness(adapter);
+    harness.subscribe((evt) => events.push(evt));
+
+    await harness.runTurn({
+      input: '创建计划',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+    expect(harness.getPlan()).toHaveLength(1);
+
+    harness.resetPlan();
+    expect(harness.getPlan()).toEqual([]);
+    const planEvents = events.filter((e) => e.type === 'plan_updated');
+    expect(planEvents.at(-1)).toEqual({ steps: [], type: 'plan_updated' });
+  });
+
+  it('serialCalls 触发 pauseDecision 后立即中断，不再执行后续写/删工具并补齐 skipped 配对', async () => {
+    const executed: string[] = [];
+    const failWrite: AiToolDefinition = {
+      description: '模拟失败的写工具',
+      domain: 'canvas',
+      execute: async () => {
+        executed.push('fail_write');
+        return { error: 'boom', ok: false };
+      },
+      name: 'fail_write',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'write',
+    };
+    const trailingWrite: AiToolDefinition = {
+      description: '绝不应在暂停后执行',
+      domain: 'canvas',
+      execute: async () => {
+        executed.push('trailing_write');
+        return { data: { ok: true }, mutated: true, ok: true };
+      },
+      name: 'trailing_write',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'write',
+    };
+
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'fw_1', name: 'fail_write' },
+          type: 'tool_call',
+        },
+        {
+          toolCall: { arguments: '{}', id: 'tw_1', name: 'trailing_write' },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '已暂停收束', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { harness, provider } = setupHarness(adapter, {
+      budget: { maxConsecutiveErrors: 1 },
+      extraTools: [failWrite, trailingWrite],
+    });
+
+    const res = await harness.runTurn({
+      input: '连续写操作暂停测试',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(res.trace.status).toBe('paused');
+    expect(res.trace.stopReason).toBe('stalled');
+    expect(executed).toEqual(['fail_write']);
+    const skippedMsg = res.messages.find((m) => m.toolCallId === 'tw_1');
+    expect(skippedMsg?.role).toBe('tool');
+    expect(skippedMsg?.content).toContain('skipped');
+  });
+
+  it('连续分批保持 write-then-read 顺序屏障且只读批次并发受限于 8', async () => {
+    const timeline: string[] = [];
+    let inFlight = 0;
+    let peakInFlight = 0;
+
+    const barrierWrite: AiToolDefinition = {
+      description: '写屏障工具',
+      domain: 'canvas',
+      execute: async () => {
+        timeline.push('write_start');
+        await new Promise((r) => setTimeout(r, 15));
+        timeline.push('write_end');
+        return { data: { written: true }, mutated: true, ok: true };
+      },
+      name: 'barrier_write',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'write',
+    };
+    const slowRead: AiToolDefinition = {
+      description: '慢只读工具',
+      domain: 'canvas',
+      execute: async (args) => {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        timeline.push(`read_start_${args.idx}`);
+        await new Promise((r) => setTimeout(r, 20));
+        inFlight -= 1;
+        return { data: { idx: args.idx }, ok: true };
+      },
+      name: 'slow_read',
+      parameters: {
+        properties: { idx: { type: 'number' } },
+        type: 'object',
+      },
+      riskLevel: 'read',
+    };
+
+    const readCalls = Array.from({ length: 12 }, (_, idx) => ({
+      toolCall: {
+        arguments: JSON.stringify({ idx }),
+        id: `sr_${idx}`,
+        name: 'slow_read',
+      },
+      type: 'tool_call' as const,
+    }));
+
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'bw_1', name: 'barrier_write' },
+          type: 'tool_call',
+        },
+        ...readCalls,
+        { type: 'done' },
+      ],
+      () => [
+        { delta: '顺序与并发测试完成', type: 'text_delta' },
+        { type: 'done' },
+      ],
+    ]);
+
+    const { harness, provider } = setupHarness(adapter, {
+      extraTools: [barrierWrite, slowRead],
+    });
+
+    const res = await harness.runTurn({
+      input: '写后读并发上限测试',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(res.trace.stopReason).toBe('end_turn');
+    expect(timeline.indexOf('write_end')).toBeLessThan(
+      timeline.indexOf('read_start_0'),
+    );
+    expect(peakInFlight).toBeLessThanOrEqual(8);
+    expect(peakInFlight).toBeGreaterThan(1);
+    const toolMsgs = res.messages.filter((m) => m.role === 'tool');
+    expect(toolMsgs[0].toolCallId).toBe('bw_1');
+    expect(toolMsgs).toHaveLength(13);
+  });
+
+  it('runWithTimeout 创建并中止子 AbortController 使慢工具收到信号取消', async () => {
+    let signalAborted = false;
+    const hangingTool: AiToolDefinition = {
+      description: '挂起工具',
+      domain: 'canvas',
+      execute: async (_args, ctx) =>
+        new Promise((resolve) => {
+          ctx.signal?.addEventListener(
+            'abort',
+            () => {
+              signalAborted = true;
+              resolve({ error: 'aborted by timeout', ok: false });
+            },
+            { once: true },
+          );
+        }),
+      name: 'hanging_tool',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'read',
+    };
+
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'ht_1', name: 'hanging_tool' },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '超时已处理', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { harness, provider, traceCollector } = setupHarness(adapter, {
+      extraTools: [hangingTool],
+      toolTimeoutMs: 40,
+    });
+
+    const res = await harness.runTurn({
+      input: '超时中止测试',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(signalAborted).toBe(true);
+    expect(traceCollector.listAudits()[0].status).toBe('timeout');
+    expect(res.trace.stopReason).toBe('end_turn');
+  });
+
+  it('verificationFeedback 注入一次后立即清除，不泄漏到后续无关轮次', async () => {
+    const adapter = createMockAdapter([
+      // Turn 1: 添加按钮（将触发一次写后自检，因为空按钮可能无警告则手动构造一个含坏引用的写工具）
+      () => [
+        {
+          toolCall: {
+            arguments: '{"type":"button","targetId":"root","label":"坏按钮"}',
+            id: 'bad_1',
+            name: 'inject_bad_node',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 2: 无工具 -> 触发自检警告并注入 verificationFeedback
+      () => [
+        { delta: '尝试回复前先自检', type: 'text_delta' },
+        { type: 'done' },
+      ],
+      // Turn 3: 看到警告后修复
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'fix_node_1', name: 'fix_bad_node' },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 4: 再次无工具 -> 此时不应残留上一轮的 verificationFeedback
+      () => [{ delta: '已修复完成', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    let pageRef: null | PageSchema = null;
+    const injectBad: AiToolDefinition = {
+      description: '写入带重复 ID 节点的坏 schema',
+      domain: 'canvas',
+      execute: async (_args, ctx) => {
+        pageRef = ctx.getPageSchema();
+        pageRef.schemas[0].children = [
+          { id: 'dup', label: 'A', props: {}, type: 'button' },
+          { id: 'dup', label: 'B', props: {}, type: 'button' },
+        ];
+        return { data: { injected: true }, mutated: true, ok: true };
+      },
+      name: 'inject_bad_node',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'write',
+    };
+    const fixBad: AiToolDefinition = {
+      description: '修复重复 ID',
+      domain: 'canvas',
+      execute: async () => {
+        if (pageRef?.schemas[0].children?.[1]) {
+          pageRef.schemas[0].children[1].id = 'dup_2';
+        }
+        return { data: { fixed: true }, mutated: true, ok: true };
+      },
+      name: 'fix_bad_node',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'write',
+    };
+
+    const { harness, provider } = setupHarness(adapter, {
+      extraTools: [injectBad, fixBad],
+    });
+
+    await harness.runTurn({
+      input: '写入并自检修复',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    // Turn 3 (capturedRequests[2]) 的尾部临时上下文应包含自检警告；system 保持稳定；Turn 4 (capturedRequests[3]) 不应再包含
+    const req2 = adapter.capturedRequests[2];
+    const req3 = adapter.capturedRequests[3];
+    expect(req2[0].content).not.toContain('自检发现');
+    expect(req2[req2.length - 1].role).toBe('user');
+    expect(req2[req2.length - 1].content).toContain('dup');
+    expect(req3[0].content).not.toContain('自检发现');
+    expect(req3[req3.length - 1].content).not.toContain('自检发现');
+  });
+
+  it('同回合多个 nudge 累加注入 system prompt 而不互相覆盖', async () => {
+    const failTool: AiToolDefinition = {
+      description: '报错工具',
+      domain: 'canvas',
+      execute: async () => ({ error: 'err', ok: false }),
+      name: 'always_fail',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'write',
+    };
+
+    const adapter = createMockAdapter([
+      // Turn 1: 首次调用 always_fail（触发 error nudge）
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'af_1', name: 'always_fail' },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 2: maxTurns=3，剩余 1 轮触发 approaching_budget nudge；同轮重复调用 always_fail 会产生 repeat_call nudge
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'af_2', name: 'always_fail' },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 3: 同一轮 system prompt 应同时包含 error nudge 或 approaching_budget + repeat_call
+      () => [{ delta: '结束', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { harness, provider } = setupHarness(adapter, {
+      budget: {
+        maxConsecutiveErrors: 5,
+        maxRepeatInterventions: 2,
+        maxTurns: 4,
+        softWrapUpTurnsLeft: 2,
+      },
+      extraTools: [failTool],
+    });
+
+    // 手动先让 Turn 1 报错、Turn 2 同时触发 repeat_call 与 approaching_budget
+    const events: HarnessEvent[] = [];
+    harness.subscribe((e) => events.push(e));
+    await harness.runTurn({
+      input: '多 nudge 累加测试',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    const req2 = adapter.capturedRequests[2];
+    const turn3Tail = req2[req2.length - 1].content;
+    expect(req2[0].content).not.toContain('本段仅剩');
+    expect(turn3Tail).toContain('本段仅剩');
+    expect(turn3Tail).toContain('完全相同的参数');
+  });
+
+  it('cONTEXT_WINDOW_EXCEEDED 触发一次强压并重试一次，再次溢出则报错不死循环', async () => {
+    let callCount = 0;
+    const adapter: ProviderAdapter = {
+      protocol: 'openai-chat',
+      async *streamChat() {
+        callCount += 1;
+        if (callCount === 1) {
+          throw new Error(
+            'HTTP 400: maximum context length exceeded (context_length_exceeded)',
+          );
+        }
+        yield { delta: '强压后重试成功', type: 'text_delta' };
+        yield { type: 'done' };
+      },
+      listModels: async () => [],
+    };
+
+    const events: HarnessEvent[] = [];
+    const { harness, provider } = setupHarness(adapter);
+    harness.subscribe((e) => events.push(e));
+
+    const history: CanonicalMessage[] = Array.from({ length: 8 }, (_, i) => ({
+      content:
+        i % 2 === 0
+          ? `用户长消息_${i}_${'x'.repeat(200)}`
+          : `助手回复_${i}_${'y'.repeat(200)}`,
+      createdAt: i + 1,
+      id: `m_${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+    }));
+
+    const res = await harness.runTurn({
+      input: '触发溢出恢复',
+      messages: history,
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(callCount).toBe(2);
+    expect(res.trace.status).toBe('completed');
+    expect(res.trace.compactions).toBe(1);
+    expect(events.some((e) => e.type === 'compaction_triggered')).toBe(true);
+    expect(events.some((e) => e.type === 'compaction_state')).toBe(true);
+    expect(res.compactionState).toBeDefined();
+    expect(res.messages.some((m) => m.content.includes('强压后重试成功'))).toBe(
+      true,
+    );
+
+    // 持续溢出：最多重试 1 次后失败
+    let failCount = 0;
+    const alwaysOverflowAdapter: ProviderAdapter = {
+      protocol: 'openai-chat',
+      async *streamChat() {
+        failCount += 1;
+        throw new Error('HTTP 400: context_length_exceeded');
+        yield { content: '', type: 'text' } as StreamChunk;
+      },
+      listModels: async () => [],
+    };
+    const failing = setupHarness(alwaysOverflowAdapter);
+    const failRes = await failing.harness.runTurn({
+      input: '持续溢出测试',
+      messages: history,
+      mode: 'agent',
+      model: 'mock-model',
+      provider: failing.provider,
+    });
+    expect(failCount).toBe(2);
+    expect(failRes.trace.status).toBe('failed');
+  });
+
+  it('瞬态 429 错误在无可见输出前按 backoff 自动重试成功', async () => {
+    let attempts = 0;
+    const adapter: ProviderAdapter = {
+      protocol: 'openai-chat',
+      async *streamChat() {
+        attempts += 1;
+        if (attempts <= 2) {
+          const err = Object.assign(new Error('HTTP 429: rate limit'), {
+            retryAfterMs: 10,
+            status: 429,
+          });
+          throw err;
+        }
+        yield { delta: '重试后成功', type: 'text_delta' };
+        yield { type: 'done' };
+      },
+      listModels: async () => [],
+    };
+
+    const { harness, provider } = setupHarness(adapter);
+    const res = await harness.runTurn({
+      input: '测试 429 重试',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(attempts).toBe(3);
+    expect(res.trace.status).toBe('completed');
+    expect(res.messages.some((m) => m.content.includes('重试后成功'))).toBe(
+      true,
+    );
+  });
+
+  it('steer/followup 双队列：steer 下一步注入并重置重复计数，followup 独立管理与取消', async () => {
+    const adapter = createMockAdapter([
+      // Turn 1: 执行只读工具，并在工具执行期间插入 steer
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'st_1', name: 'steer_hook' },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 2: 应看到用户 steer 消息
+      () => [
+        { delta: '已按插话方向调整', type: 'text_delta' },
+        { type: 'done' },
+      ],
+    ]);
+
+    let harnessRef: AgentHarness | null = null;
+    const steerHook: AiToolDefinition = {
+      description: '在执行期间注入 steer',
+      domain: 'canvas',
+      execute: async () => {
+        harnessRef?.steer('请改为使用卡片布局');
+        return { data: { ok: true }, ok: true };
+      },
+      name: 'steer_hook',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'read',
+    };
+
+    const events: HarnessEvent[] = [];
+    const { harness, provider } = setupHarness(adapter, {
+      extraTools: [steerHook],
+    });
+    harnessRef = harness;
+    harness.subscribe((e) => events.push(e));
+
+    const f1 = harness.followup('结束后补充页脚');
+    const f2 = harness.followup('稍后取消我');
+    expect(harness.getQueuedInputs()).toHaveLength(2);
+    expect(harness.cancelQueuedInput(f2.id)).toBe(true);
+    expect(harness.cancelQueuedInput('nonexistent')).toBe(false);
+    expect(harness.getQueuedInputs().map((i) => i.id)).toEqual([f1.id]);
+
+    const res = await harness.runTurn({
+      input: '初始请求',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(res.trace.status).toBe('completed');
+    expect(
+      res.messages.some(
+        (m) => m.role === 'user' && m.content === '请改为使用卡片布局',
+      ),
+    ).toBe(true);
+    expect(
+      adapter.capturedRequests[1].some((m) =>
+        m.content.includes('请改为使用卡片布局'),
+      ),
+    ).toBe(true);
+    // followup 不应在当前 turn 中被消费
+    const drained = harness.drainFollowupInputs();
+    expect(drained.map((i) => i.id)).toEqual([f1.id]);
+    expect(harness.getQueuedInputs()).toEqual([]);
+    expect(events.some((e) => e.type === 'queue_updated')).toBe(true);
+  });
+
+  it('compactNow() 支持手动压缩、LLM 摘要模式及非破坏性 compactionState 投影', async () => {
+    const adapter = createMockAdapter([
+      // compactNow LLM summarizer call
+      () => [
+        {
+          delta:
+            '1. 用户目标与约束：搭建表单\n2. 已完成修改：无\n3. 关键决策：无\n4. 未解决校验问题：无\n5. 待办下一步：添加输入框\n6. 活跃技能：无',
+          type: 'text_delta',
+        },
+        { type: 'done' },
+      ],
+      // runTurn with projected compactionState
+      () => [{ delta: '续聊成功', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { harness, provider } = setupHarness(adapter);
+    const fullHistory: CanonicalMessage[] = Array.from(
+      { length: 10 },
+      (_, i) => ({
+        content:
+          i % 2 === 0
+            ? `需求消息_${i}_${'长内容'.repeat(60)}`
+            : `回复消息_${i}_${'细节描述'.repeat(60)}`,
+        createdAt: i + 1,
+        id: `hist_${i}`,
+        role: i % 2 === 0 ? 'user' : 'assistant',
+      }),
+    );
+    const origLength = fullHistory.length;
+
+    const compacted = await harness.compactNow(fullHistory, {
+      model: 'mock-model',
+      provider,
+    });
+    expect(compacted.compacted).toBe(true);
+    expect(compacted.mode).toBe('llm');
+    expect(compacted.compactionState).toBeDefined();
+    expect(harness.getLastCompactionState()?.id).toBe(
+      compacted.compactionState?.id,
+    );
+    expect(harness.getContextPressure()).toBeDefined();
+
+    // 使用 compactionState 运行下一轮：绝不修改 caller 的 fullHistory
+    const turn = await harness.runTurn({
+      compactionState: compacted.compactionState,
+      input: '继续添加输入框',
+      messages: fullHistory,
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+    expect(fullHistory).toHaveLength(origLength);
+    expect(turn.trace.status).toBe('completed');
+    expect(turn.compactionState?.id).toBe(compacted.compactionState?.id);
+    expect(
+      adapter.capturedRequests[1].some((m) =>
+        m.content.includes('用户目标与约束：搭建表单'),
+      ),
+    ).toBe(true);
+  });
+
+  it('压缩后 pinned 技能保留完整正文，loaded 技能降级为轻量摘要', async () => {
+    const pinnedBody = `PINNED_FULL_BODY_${'P'.repeat(200)}`;
+    const loadedBody = `LOADED_FULL_BODY_${'L'.repeat(200)}`;
+    const skillRegistry = new SkillRegistry({
+      builtinSkills: [],
+      hostSkills: [
+        {
+          body: pinnedBody,
+          id: 'pinned-skill',
+          manifest: { description: '固定技能', name: '固定技能' },
+          source: 'host',
+        },
+        {
+          body: loadedBody,
+          id: 'loaded-skill',
+          manifest: { description: '按需加载技能', name: '加载技能' },
+          source: 'host',
+        },
+      ],
+      store: new SkillStore({ storage: null }),
+    });
+
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: { arguments: '{}', id: 'ov_c', name: 'get_page_overview' },
+          type: 'tool_call',
+        },
+        {
+          type: 'usage',
+          usage: {
+            completionTokens: 10,
+            promptTokens: 99_000,
+            totalTokens: 99_010,
+          },
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '压缩后完成', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { harness, provider } = setupHarness(adapter, { skillRegistry });
+    const history: CanonicalMessage[] = Array.from({ length: 8 }, (_, i) => ({
+      content: `msg_${i}`,
+      createdAt: i + 1,
+      id: `cm_${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+    }));
+
+    const res = await harness.runTurn({
+      initialActiveSkills: [
+        { loadedAt: 1, mode: 'loaded', skillId: 'loaded-skill' },
+      ],
+      input: '触发压缩并检查技能降级',
+      messages: history,
+      mode: 'agent',
+      model: 'DeepSeek-V4.1-Flash-1214-Event',
+      pinnedSkillIds: ['pinned-skill'],
+      provider,
+    });
+
+    expect(res.trace.compactions).toBeGreaterThanOrEqual(1);
+    const req2Sys = adapter.capturedRequests[1][0].content;
+    expect(req2Sys).toContain(pinnedBody);
+    expect(req2Sys).not.toContain(loadedBody);
+    expect(req2Sys).toContain('loaded-skill');
+    expect(req2Sys).toContain('load_skill("loaded-skill")');
+  });
+
+  it('同长度 schema 变更通过 digest hash 被识别为进展而不误触发 stall', async () => {
+    let pageRef: null | PageSchema = null;
+    const sameLenWrite: AiToolDefinition = {
+      description: '同长度修改节点标签',
+      domain: 'canvas',
+      execute: async (args, ctx) => {
+        pageRef = ctx.getPageSchema();
+        pageRef.schemas[0].label = String(args.label);
+        return { data: { label: args.label }, mutated: false, ok: true };
+      },
+      name: 'same_len_write',
+      parameters: {
+        properties: { label: { type: 'string' } },
+        type: 'object',
+      },
+      riskLevel: 'read',
+    };
+
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: {
+            arguments: '{"label":"AA"}',
+            id: 'sl_1',
+            name: 'same_len_write',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [
+        {
+          toolCall: {
+            arguments: '{"label":"BB"}',
+            id: 'sl_2',
+            name: 'same_len_write',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '变更完成', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { harness, provider } = setupHarness(adapter, {
+      budget: { maxStallTurns: 1 },
+      extraTools: [sameLenWrite],
+    });
+
+    const res = await harness.runTurn({
+      input: '同长度变更',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+
+    expect(res.trace.status).toBe('completed');
+    expect(res.trace.stallCount).toBe(0);
+  });
+
+  it('p2-02: context_pressure 使用 windowRatio 作为 usageRatio 并暴露 budgetRatio/usableBudgetTokens/usedTokens', async () => {
+    const adapter = createMockAdapter([
+      () => [
+        {
+          type: 'usage',
+          usage: {
+            cachedTokens: 2000,
+            completionTokens: 50,
+            promptTokens: 10_000,
+            totalTokens: 10_050,
+          },
+        },
+        { delta: 'ok', type: 'text_delta' },
+        { type: 'done' },
+      ],
+    ]);
+    const { harness, provider } = setupHarness(adapter);
+    const res = await harness.runTurn({
+      input: '检查压力口径',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+    const pressure = res.contextPressure;
+    expect(pressure).toBeDefined();
+    if (!pressure) {
+      throw new Error('expected contextPressure to be defined');
+    }
+    expect(pressure.usedTokens).toBe(10_000);
+    expect(pressure.windowRatio).toBeCloseTo(
+      10_000 / pressure.contextWindow,
+      6,
+    );
+    expect(pressure.usageRatio).toBeCloseTo(pressure.windowRatio ?? 0, 6);
+    expect(pressure.usableBudgetTokens).toBeGreaterThan(0);
+    expect(pressure.budgetRatio).toBeCloseTo(
+      10_000 / (pressure.usableBudgetTokens ?? 1),
+      6,
+    );
+    expect(pressure.budgetRatio ?? 0).toBeGreaterThan(
+      pressure.windowRatio ?? 0,
+    );
+  });
+
+  it('p2-02: compactNow 剪枝超大最近工具输出、渐进式再次压缩、累计 count 与 resetCompactionState()', async () => {
+    const adapter = createMockAdapter([]);
+    const { harness } = setupHarness(adapter);
+    const hugeToolContent = JSON.stringify({
+      ok: true,
+      rows: Array.from({ length: 400 }, (_, i) => ({
+        desc: '非常长的工具输出明细文本用于测试压缩剪枝效果',
+        id: i,
+      })),
+    });
+    const history: CanonicalMessage[] = [
+      { content: '第1轮需求', createdAt: 1, id: 'u1', role: 'user' },
+      { content: '第1轮回复', createdAt: 2, id: 'a1', role: 'assistant' },
+      { content: '第2轮需求', createdAt: 3, id: 'u2', role: 'user' },
+      { content: '第2轮回复', createdAt: 4, id: 'a2', role: 'assistant' },
+      { content: '第3轮需求', createdAt: 5, id: 'u3', role: 'user' },
+      {
+        content: '',
+        createdAt: 6,
+        id: 'a3',
+        role: 'assistant',
+        toolCalls: [
+          { arguments: '{}', id: 'tc_big_1', name: 'get_page_overview' },
+        ],
+      },
+      {
+        content: hugeToolContent,
+        createdAt: 7,
+        id: 't3',
+        role: 'tool',
+        toolCallId: 'tc_big_1',
+        toolName: 'get_page_overview',
+      },
+      {
+        content: '第3轮完成',
+        createdAt: 8,
+        id: 'a3_done',
+        role: 'assistant',
+      },
+    ];
+
+    const first = await harness.compactNow(history, {
+      compactionsCount: 2,
+      modelLimits: {
+        contextWindow: 12_000,
+        maxOutputTokens: 2048,
+      },
+      useLlm: false,
+    });
+    expect(first.compacted).toBe(true);
+    expect(first.prunedCount).toBeGreaterThanOrEqual(1);
+    expect(first.beforeTokens).toBeGreaterThan(first.afterTokens ?? 0);
+    expect(first.savedTokens).toBe(
+      (first.beforeTokens ?? 0) - (first.afterTokens ?? 0),
+    );
+    expect(harness.getContextPressure()?.compactions).toBe(3);
+    expect(first.compactionState).toBeDefined();
+
+    const second = await harness.compactNow(history, {
+      compactionsCount: 3,
+      compactionState: first.compactionState,
+      modelLimits: {
+        contextWindow: 12_000,
+        maxOutputTokens: 2048,
+      },
+      useLlm: false,
+    });
+    expect(second.compacted).toBe(true);
+    expect(second.messages.length).toBeLessThanOrEqual(first.messages.length);
+    expect(harness.getContextPressure()?.compactions).toBe(4);
+
+    harness.resetCompactionState();
+    expect(harness.getLastCompactionState()).toBeUndefined();
+    expect(harness.getContextPressure()).toBeUndefined();
+  });
+
+  it('p2-01: 系统提示词前缀跨画布变更保持字节一致，易变快照仅追加在请求尾部临时消息中', async () => {
+    const adapter = createMockAdapter([
+      () => [
+        {
+          toolCall: {
+            arguments: JSON.stringify({
+              node: { label: '按钮1', type: 'button' },
+              position: 'in',
+              targetId: 'root',
+            }),
+            id: 'add_1',
+            name: 'add_node',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      () => [{ delta: '已添加按钮', type: 'text_delta' }, { type: 'done' }],
+    ]);
+    const { harness, provider } = setupHarness(adapter);
+    const res = await harness.runTurn({
+      input: '加一个按钮',
+      messages: [],
+      mode: 'agent',
+      model: 'mock-model',
+      provider,
+    });
+    expect(res.trace.status).toBe('completed');
+    const req1 = adapter.capturedRequests[0];
+    const req2 = adapter.capturedRequests[1];
+    expect(req1[0].role).toBe('system');
+    expect(req2[0].role).toBe('system');
+    // 系统前缀字节级完全一致（不含画布快照）
+    expect(req2[0].content).toBe(req1[0].content);
+    expect(req1[0].content).not.toContain('当前画布状态快照');
+    // 尾部临时 user 消息反映最新节点数量变化
+    expect(req1[req1.length - 1].content).toContain('节点总数: 1');
+    expect(req2[req2.length - 1].role).toBe('user');
+    expect(req2[req2.length - 1].content).toContain('节点总数: 2');
+    // 持久会话历史未被污染
+    expect(
+      res.messages.some((m) => m.content.includes('当前画布状态快照')),
+    ).toBe(false);
+  });
+
+  it('p3-03: 工具耗时使用 performance.now() 保留 1 位小数，被拒/跳过工具保持为 0', async () => {
+    let fakeNow = 100;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => {
+      const cur = fakeNow;
+      fakeNow += 12.36;
+      return cur;
+    });
+    try {
+      const adapter = createMockAdapter([
+        () => [
+          {
+            toolCall: {
+              arguments: '{}',
+              id: 'perf_ok',
+              name: 'get_page_overview',
+            },
+            type: 'tool_call',
+          },
+          {
+            toolCall: {
+              arguments: '{"name":"keepMe"}',
+              id: 'perf_deny',
+              name: 'delete_var',
+            },
+            type: 'tool_call',
+          },
+          { type: 'done' },
+        ],
+        () => [{ delta: '完成', type: 'text_delta' }, { type: 'done' }],
+      ]);
+      const { harness, provider, traceCollector } = setupHarness(adapter, {
+        requestApproval: async () => 'deny',
+      });
+      const res = await harness.runTurn({
+        input: '测试耗时精度',
+        messages: [],
+        mode: 'agent',
+        model: 'mock-model',
+        provider,
+      });
+      const okToolMsg = res.messages.find((m) => m.toolCallId === 'perf_ok');
+      const denyToolMsg = res.messages.find(
+        (m) => m.toolCallId === 'perf_deny',
+      );
+      expect(okToolMsg?.toolDurationMs).toBe(12.4);
+      expect(denyToolMsg?.toolDurationMs).toBe(0);
+      const audits = traceCollector.listAudits();
+      expect(audits.find((a) => a.toolCallId === 'perf_ok')?.durationMs).toBe(
+        12.4,
+      );
+      expect(audits.find((a) => a.toolCallId === 'perf_deny')?.durationMs).toBe(
+        0,
+      );
+    } finally {
+      perfSpy.mockRestore();
+    }
   });
 });

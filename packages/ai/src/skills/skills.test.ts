@@ -15,10 +15,11 @@ import {
   parseSkillMarkdown,
   serializeSkillMarkdown,
 } from './frontmatter';
-import { SkillRegistry } from './skillRegistry';
+import { filterEnabledSkillIds, SkillRegistry } from './skillRegistry';
 import { SkillStore } from './skillStore';
 import { createSkillTools } from './skillTools';
 import { MAX_SKILL_BODY_CHARS, SKILLS_STORAGE_KEY } from './types';
+import { createUiUxProMaxTools } from './uiUxProMax/tools';
 
 function createMemoryStorage(
   initial?: Record<string, string>,
@@ -567,6 +568,113 @@ describe('skillRegistry layers, safety guard & compaction budget', () => {
     expect(section).toContain('勿连续重复调用');
   });
 
+  it('keeps pinned full body and degrades loaded skills to summary after compaction', () => {
+    const store = new SkillStore({ storage: createMemoryStorage() });
+    const pinnedSkill: SkillDefinition = {
+      body: `PINNED_AFTER_COMPACT_BODY ${'甲'.repeat(60)}`,
+      id: 'pinned-compact',
+      manifest: { description: 'pinned desc', name: 'Pinned Compact' },
+      source: 'builtin',
+      summary: 'PINNED_COMPACT_SUMMARY',
+    };
+    const loadedSkill: SkillDefinition = {
+      body: `LOADED_AFTER_COMPACT_BODY ${'乙'.repeat(60)}`,
+      id: 'loaded-compact',
+      manifest: { description: 'loaded desc', name: 'Loaded Compact' },
+      source: 'builtin',
+      summary: 'LOADED_COMPACT_SUMMARY',
+    };
+    const manualLoadedSkill: SkillDefinition = {
+      body: `MANUAL_AFTER_COMPACT_BODY ${'丙'.repeat(60)}`,
+      id: 'manual-compact',
+      manifest: {
+        description: 'manual desc',
+        disableModelInvocation: true,
+        name: 'Manual Compact',
+      },
+      source: 'builtin',
+      summary: 'MANUAL_COMPACT_SUMMARY',
+    };
+
+    const registry = new SkillRegistry({
+      builtinSkills: [pinnedSkill, loadedSkill, manualLoadedSkill],
+      store,
+    });
+
+    const activations = [
+      { loadedAt: 100, mode: 'pinned' as const, skillId: 'pinned-compact' },
+      { loadedAt: 200, mode: 'loaded' as const, skillId: 'loaded-compact' },
+      { loadedAt: 300, mode: 'loaded' as const, skillId: 'manual-compact' },
+    ];
+
+    // 常规轮次（预算充足）：全部保留完整正文
+    const normalSection = registry.buildActiveSkillsSection(activations, {
+      afterCompaction: false,
+      budgetTokens: 5000,
+    });
+    expect(normalSection).toContain('PINNED_AFTER_COMPACT_BODY');
+    expect(normalSection).toContain('LOADED_AFTER_COMPACT_BODY');
+    expect(normalSection).toContain('MANUAL_AFTER_COMPACT_BODY');
+
+    // 压缩后：pinned 保留完整正文，loaded 即使预算充足也降级为摘要 + reload hint
+    const compactSection = registry.buildActiveSkillsSection(activations, {
+      afterCompaction: true,
+      budgetTokens: 5000,
+    });
+    expect(compactSection).toContain('PINNED_AFTER_COMPACT_BODY');
+    expect(compactSection).not.toContain('LOADED_AFTER_COMPACT_BODY');
+    expect(compactSection).toContain('LOADED_COMPACT_SUMMARY');
+    expect(compactSection).toContain('load_skill("loaded-compact")');
+    expect(compactSection).not.toContain('MANUAL_AFTER_COMPACT_BODY');
+    expect(compactSection).toContain('MANUAL_COMPACT_SUMMARY');
+    expect(compactSection).toContain('仅支持手动');
+  });
+
+  it('filters enabled skill IDs cleanly via helper and registry method', () => {
+    const store = new SkillStore({ storage: createMemoryStorage() });
+    const registry = new SkillRegistry({
+      builtinSkills: [
+        {
+          body: 'a',
+          id: 'skill-a',
+          manifest: { description: 'a', name: 'A' },
+          source: 'builtin',
+        },
+        {
+          body: 'b',
+          id: 'skill-b',
+          manifest: { description: 'b', name: 'B' },
+          source: 'builtin',
+        },
+        {
+          body: 'c',
+          id: 'skill-c',
+          manifest: { description: 'c', name: 'C' },
+          source: 'builtin',
+        },
+      ],
+      store,
+    });
+
+    registry.setEnabled('skill-b', false);
+
+    const input = [' skill-a ', 'skill-b', 'missing', 'skill-c', 'skill-a', ''];
+    expect(registry.filterEnabledSkillIds(input)).toEqual([
+      'skill-a',
+      'skill-c',
+    ]);
+    expect(filterEnabledSkillIds(input, registry)).toEqual([
+      'skill-a',
+      'skill-c',
+    ]);
+    expect(
+      filterEnabledSkillIds(
+        input,
+        (id) => id === 'skill-b' || id === 'skill-c',
+      ),
+    ).toEqual(['skill-b', 'skill-c']);
+  });
+
   it('imports and exports SKILL.md via registry', () => {
     const store = new SkillStore({ storage: createMemoryStorage() });
     const registry = new SkillRegistry({ builtinSkills: [], store });
@@ -678,6 +786,100 @@ describe('skillTools & ToolRegistry integration', () => {
     };
     expect(disabledRes.ok).toBe(false);
     expect(disabledRes.error).toContain('禁用');
+  });
+
+  it('hides and blocks ownerSkillId tools when their owning skill is disabled', () => {
+    const store = new SkillStore({ storage: createMemoryStorage() });
+    const skillRegistry = new SkillRegistry({
+      builtinSkills: BUILTIN_SKILLS,
+      store,
+    });
+
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.registerAll([
+      ...createSkillTools(),
+      ...createUiUxProMaxTools(),
+    ]);
+
+    // 未配置 resolver 时默认全部可用（向后兼容独立测试）
+    expect(toolRegistry.has('ui_ux_search')).toBe(true);
+    expect(toolRegistry.isToolAvailable('ui_ux_design_system')).toBe(true);
+    expect(toolRegistry.getEnabledTools('ask').map((t) => t.name)).toEqual([
+      'load_skill',
+      'read_skill_resource',
+      'ui_ux_search',
+      'ui_ux_design_system',
+    ]);
+
+    // 绑定技能启用解析器：启用时可见，禁用时隐藏并阻止
+    toolRegistry.setSkillEnabledResolver((id) => skillRegistry.isEnabled(id));
+    expect(toolRegistry.toProviderTools('agent').map((t) => t.name)).toContain(
+      'ui_ux_search',
+    );
+    expect(toolRegistry.toProviderTools('agent').map((t) => t.name)).toContain(
+      'ui_ux_design_system',
+    );
+
+    skillRegistry.setEnabled('ui-ux-pro-max', false);
+    expect(toolRegistry.has('ui_ux_search')).toBe(false);
+    expect(toolRegistry.isEnabled('ui_ux_design_system')).toBe(false);
+    expect(toolRegistry.isToolAvailable('ui_ux_search')).toBe(false);
+    expect(toolRegistry.getEnabledTools('agent').map((t) => t.name)).toEqual([
+      'load_skill',
+      'read_skill_resource',
+    ]);
+    expect(toolRegistry.toProviderTools('ask').map((t) => t.name)).toEqual([
+      'load_skill',
+      'read_skill_resource',
+    ]);
+
+    // 重新启用后恢复暴露
+    skillRegistry.setEnabled('ui-ux-pro-max', true);
+    expect(toolRegistry.has('ui_ux_search')).toBe(true);
+    expect(toolRegistry.isToolAvailable('ui_ux_design_system')).toBe(true);
+  });
+
+  it('links ui_ux tools to ui-ux-pro-max, calls onSkillLoaded, and guards read-only persist', async () => {
+    const store = new SkillStore({ storage: createMemoryStorage() });
+    const skillRegistry = new SkillRegistry({
+      builtinSkills: BUILTIN_SKILLS,
+      store,
+    });
+    const [searchTool, designSystemTool] = createUiUxProMaxTools();
+
+    expect(searchTool.ownerSkillId).toBe('ui-ux-pro-max');
+    expect(designSystemTool.ownerSkillId).toBe('ui-ux-pro-max');
+    expect(searchTool.riskLevel).toBe('read');
+    expect(designSystemTool.riskLevel).toBe('read');
+
+    const loadedIds: string[] = [];
+    const ctx = createMockToolContext(skillRegistry, (id) =>
+      loadedIds.push(id),
+    );
+
+    const searchRes = await searchTool.execute(
+      { maxResults: 2, query: 'minimalism dashboard' },
+      ctx,
+    );
+    expect(searchRes.ok).toBe(true);
+    expect(loadedIds).toEqual(['ui-ux-pro-max']);
+
+    const dsRes = (await designSystemTool.execute(
+      {
+        format: 'markdown',
+        persist: true,
+        projectName: 'GuardCheck',
+        query: 'SaaS analytics dashboard',
+      },
+      ctx,
+    )) as {
+      data?: { persistence: null; persistenceNotice?: string };
+      ok: boolean;
+    };
+    expect(dsRes.ok).toBe(true);
+    expect(dsRes.data?.persistence).toBeNull();
+    expect(dsRes.data?.persistenceNotice).toContain('localStorage');
+    expect(loadedIds).toEqual(['ui-ux-pro-max', 'ui-ux-pro-max']);
   });
 });
 

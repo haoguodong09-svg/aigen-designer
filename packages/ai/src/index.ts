@@ -36,6 +36,7 @@ export * from './skills/skillStore';
 export * from './skills/skillTools';
 export * from './skills/types';
 export * from './skills/uiUxProMax/index';
+export * from './storage/checkpointStore';
 export * from './storage/configStore';
 export * from './storage/conversationStore';
 export * from './tools/builtinTools';

@@ -16,6 +16,7 @@ import {
   fetchWithMaxTokensFallback,
   resolveModelLimits,
   resolveRequestMaxTokens,
+  resolveSafeMaxOutputTokens,
 } from '../modelLimits';
 import {
   buildProviderFetchRequest,
@@ -31,7 +32,13 @@ import {
 function toOllamaMessages(messages: CanonicalMessage[]) {
   return messages.map((msg) => {
     if (msg.role === 'tool') {
-      return { content: msg.content, role: 'tool' };
+      const toolMsg: Record<string, unknown> = {
+        content: msg.content,
+        role: 'tool',
+      };
+      if (msg.toolCallId) toolMsg.tool_call_id = msg.toolCallId;
+      if (msg.toolName) toolMsg.tool_name = msg.toolName;
+      return toolMsg;
     }
     if (msg.role === 'assistant' && msg.toolCalls?.length) {
       return {
@@ -48,6 +55,7 @@ function toOllamaMessages(messages: CanonicalMessage[]) {
             parsedArgs = {};
           }
           return {
+            ...(tc.id ? { id: tc.id } : {}),
             function: {
               arguments: parsedArgs,
               name: tc.name,
@@ -85,7 +93,10 @@ export const ollamaNativeAdapter: ProviderAdapter = {
       request.model,
       modelMeta?.capabilities,
     );
-    const desiredMaxTokens = request.maxTokens ?? modelLimits.maxOutputTokens;
+    const desiredMaxTokens = resolveSafeMaxOutputTokens({
+      contextWindow: modelLimits.contextWindow,
+      maxOutputTokens: request.maxTokens ?? modelLimits.maxOutputTokens,
+    });
     const effectiveMaxTokens = resolveRequestMaxTokens(
       request.provider.id,
       request.model,
@@ -100,8 +111,15 @@ export const ollamaNativeAdapter: ProviderAdapter = {
       request.thinkingEnabled === undefined
         ? false
         : applyThinkingControl(body, thinkingProfile, request.thinkingEnabled);
+    const options: Record<string, unknown> = {};
     if (request.temperature !== undefined) {
-      body.options = { temperature: request.temperature };
+      options.temperature = request.temperature;
+    }
+    if (modelLimits.contextWindow > 0) {
+      options.num_ctx = Math.floor(modelLimits.contextWindow);
+    }
+    if (Object.keys(options).length > 0) {
+      body.options = options;
     }
     applyMaxTokensToBody(body, 'ollama_num_predict', effectiveMaxTokens);
     if (request.tools && request.tools.length > 0) {

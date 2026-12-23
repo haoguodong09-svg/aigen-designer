@@ -32,6 +32,352 @@ export function getCachedEffectiveMaxTokens(
   return effectiveMaxTokensCache.get(cacheKey(providerId, modelId));
 }
 
+export function setCachedEffectiveMaxTokens(
+  providerId: string,
+  modelId: string,
+  maxTokens: null | number,
+): void {
+  const normalized =
+    maxTokens === null ? null : (normalizePositiveInt(maxTokens) ?? null);
+  effectiveMaxTokensCache.set(cacheKey(providerId, modelId), normalized);
+}
+
+export type ProviderErrorKind =
+  | 'auth'
+  | 'context_overflow'
+  | 'max_tokens'
+  | 'other'
+  | 'rate_limit'
+  | 'transient';
+
+export interface ClassifiedProviderError {
+  kind: ProviderErrorKind;
+  retryAfterMs?: number;
+  status?: number;
+}
+
+const CONTEXT_OVERFLOW_PATTERNS: RegExp[] = [
+  /context_length_exceeded/i,
+  /maximum context length/i,
+  /max(?:imum)? context (?:window|size|length)/i,
+  /context window.*(?:exceed|limit|too large|overflow)/i,
+  /prompt is too long/i,
+  /prompt too long/i,
+  /input length exceeds/i,
+  /input is too long/i,
+  /input token count.*exceed/i,
+  /token count exceeds/i,
+  /exceeds (?:the )?(?:maximum|max|model(?:'s)?|available) (?:number of )?(?:tokens|context)/i,
+  /request too large/i,
+  /too many tokens/i,
+  /reduce the length of the messages/i,
+  /exceeds the available context size/i,
+];
+
+const AUTH_ERROR_PATTERNS: RegExp[] = [
+  /invalid_api_key/i,
+  /api key/i,
+  /invalid key/i,
+  /bad key/i,
+  /unauthorized/i,
+  /authentication/i,
+  /permission denied/i,
+  /access denied/i,
+  /\bforbidden\b/i,
+];
+
+const RATE_LIMIT_PATTERNS: RegExp[] = [
+  /rate_limit/i,
+  /rate limit/i,
+  /too many requests/i,
+  /requests per minute/i,
+  /tokens per minute/i,
+  /quota exceeded/i,
+  /insufficient_quota/i,
+  /resource_exhausted/i,
+  /throttl/i,
+];
+
+const TRANSIENT_ERROR_PATTERNS: RegExp[] = [
+  /overloaded/i,
+  /service unavailable/i,
+  /bad gateway/i,
+  /gateway timeout/i,
+  /internal server error/i,
+  /upstream connect error/i,
+  /temporarily unavailable/i,
+  /stream interrupted/i,
+  /socket hang up/i,
+  /connection reset/i,
+  /network error/i,
+  /fetch failed/i,
+  /econnreset/i,
+  /econnrefused/i,
+  /etimedout/i,
+  /\bepipe\b/i,
+  /timed? out/i,
+  /timeout/i,
+  /\bterminated\b/i,
+];
+
+function getHeaderValue(headers: unknown, name: string): string | undefined {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const h = headers as Record<string, unknown> & {
+    get?: (k: string) => null | string;
+  };
+  if (typeof h.get === 'function') {
+    const val = h.get(name);
+    return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+  }
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(h)) {
+    if (
+      k.toLowerCase() === lower &&
+      (typeof v === 'string' || typeof v === 'number')
+    ) {
+      const str = String(v).trim();
+      if (str) return str;
+    }
+  }
+  return undefined;
+}
+
+function parseRetryAfterValue(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.round(raw * 1000);
+  }
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number.parseFloat(trimmed);
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.round(secs * 1000);
+    }
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return undefined;
+}
+
+function parseRetryAfterFromMessage(message: string): number | undefined {
+  const msMatch = message.match(
+    /(?:retry|try again)\s+(?:after|in)\s+(\d+(?:\.\d+)?)\s*(?:ms|milliseconds?)\b/i,
+  );
+  if (msMatch?.[1]) {
+    const val = Number.parseFloat(msMatch[1]);
+    if (Number.isFinite(val) && val >= 0) return Math.round(val);
+  }
+  const secMatch = message.match(
+    /(?:retry[\s-]*after[:\s]+|retry\s+in\s+|try again in\s+)(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)?\b/i,
+  );
+  if (secMatch?.[1]) {
+    const val = Number.parseFloat(secMatch[1]);
+    if (Number.isFinite(val) && val >= 0 && val <= 3600) {
+      return Math.round(val * 1000);
+    }
+  }
+  return undefined;
+}
+
+function extractErrorDetails(error: unknown): {
+  code?: string;
+  isAbort: boolean;
+  message: string;
+  retryAfterMs?: number;
+  status?: number;
+} {
+  if (typeof error === 'string') {
+    const statusMatch = error.match(/\bHTTP\s+(\d{3})\b/i);
+    return {
+      isAbort: false,
+      message: error,
+      retryAfterMs: parseRetryAfterFromMessage(error),
+      status: statusMatch?.[1]
+        ? Number.parseInt(statusMatch[1], 10)
+        : undefined,
+    };
+  }
+  if (!error || typeof error !== 'object') {
+    return { isAbort: false, message: String(error ?? '') };
+  }
+
+  const err = error as Record<string, any>;
+  const isAbort = err.name === 'AbortError' || err.code === 'ABORT_ERR';
+  const nestedError =
+    err.error && typeof err.error === 'object'
+      ? (err.error as Record<string, any>)
+      : undefined;
+  const cause =
+    err.cause && typeof err.cause === 'object'
+      ? (err.cause as Record<string, any>)
+      : undefined;
+
+  const messageParts = [
+    typeof err.message === 'string' ? err.message : '',
+    typeof nestedError?.message === 'string' ? nestedError.message : '',
+    typeof cause?.message === 'string' ? cause.message : '',
+  ].filter(Boolean);
+  const message = messageParts.join(' | ');
+
+  const rawCode = nestedError?.code ?? err.code ?? cause?.code;
+  const code = typeof rawCode === 'string' ? rawCode : undefined;
+
+  let status: number | undefined;
+  const candidateStatus = err.status ?? err.statusCode ?? err.response?.status;
+  if (
+    typeof candidateStatus === 'number' &&
+    Number.isInteger(candidateStatus) &&
+    candidateStatus >= 100 &&
+    candidateStatus <= 599
+  ) {
+    status = candidateStatus;
+  } else {
+    const statusMatch = message.match(/\bHTTP\s+(\d{3})\b/i);
+    if (statusMatch?.[1]) {
+      status = Number.parseInt(statusMatch[1], 10);
+    }
+  }
+
+  let retryAfterMs: number | undefined;
+  if (
+    typeof err.retryAfterMs === 'number' &&
+    Number.isFinite(err.retryAfterMs) &&
+    err.retryAfterMs >= 0
+  ) {
+    retryAfterMs = Math.round(err.retryAfterMs);
+  } else {
+    const headerVal =
+      getHeaderValue(err.headers, 'retry-after') ??
+      getHeaderValue(err.response?.headers, 'retry-after') ??
+      err.retryAfter;
+    retryAfterMs =
+      parseRetryAfterValue(headerVal) ?? parseRetryAfterFromMessage(message);
+  }
+
+  return { code, isAbort, message, retryAfterMs, status };
+}
+
+/**
+ * 规范化错误分类（覆盖 OpenAI / DeepSeek / Anthropic / Gemini / Ollama 常见错误与 Retry-After）
+ */
+export function classifyProviderError(error: unknown): ClassifiedProviderError {
+  const { code, isAbort, message, retryAfterMs, status } =
+    extractErrorDetails(error);
+  const result: ClassifiedProviderError = { kind: 'other' };
+  if (status !== undefined) result.status = status;
+  if (retryAfterMs !== undefined) result.retryAfterMs = retryAfterMs;
+
+  if (isAbort) {
+    return result;
+  }
+
+  const lowerCode = (code ?? '').toLowerCase();
+  const combined = `${code ?? ''} ${message}`;
+
+  // 1. Context overflow（优先判定，避免带 max_tokens 的超长提示词错误被误分类）
+  if (
+    lowerCode === 'context_length_exceeded' ||
+    CONTEXT_OVERFLOW_PATTERNS.some((re) => re.test(combined)) ||
+    (status === 413 && /token|prompt|context|message|large/i.test(combined))
+  ) {
+    result.kind = 'context_overflow';
+    return result;
+  }
+
+  // 2. Output max_tokens parameter error
+  if (
+    (status === 400 || status === 422 || status === undefined) &&
+    isMaxTokensParamError(status ?? 400, combined) &&
+    /invalid|range|at most|less than|too large|must be|unsupported|unknown|exceed|limit/i.test(
+      combined,
+    )
+  ) {
+    result.kind = 'max_tokens';
+    return result;
+  }
+
+  // 3. Rate limit (HTTP 429 / quota / RESOURCE_EXHAUSTED)
+  if (
+    status === 429 ||
+    lowerCode === 'rate_limit_exceeded' ||
+    lowerCode === 'rate_limit_error' ||
+    lowerCode === 'insufficient_quota' ||
+    lowerCode === 'resource_exhausted' ||
+    RATE_LIMIT_PATTERNS.some((re) => re.test(combined))
+  ) {
+    result.kind = 'rate_limit';
+    return result;
+  }
+
+  // 4. Auth / permission errors
+  if (
+    status === 401 ||
+    status === 403 ||
+    lowerCode === 'invalid_api_key' ||
+    lowerCode === 'authentication_error' ||
+    lowerCode === 'permission_denied' ||
+    AUTH_ERROR_PATTERNS.some((re) => re.test(combined))
+  ) {
+    result.kind = 'auth';
+    return result;
+  }
+
+  // 5. Transient upstream / network / timeout errors
+  if (
+    status === 408 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status === 529 ||
+    lowerCode === 'overloaded_error' ||
+    lowerCode === 'server_error' ||
+    lowerCode === 'econnreset' ||
+    lowerCode === 'etimedout' ||
+    lowerCode === 'econnrefused' ||
+    lowerCode === 'epipe' ||
+    lowerCode === 'und_err_socket' ||
+    lowerCode === 'und_err_connect_timeout' ||
+    TRANSIENT_ERROR_PATTERNS.some((re) => re.test(combined))
+  ) {
+    result.kind = 'transient';
+    return result;
+  }
+
+  return result;
+}
+
+export function isContextOverflowError(error: unknown): boolean {
+  return classifyProviderError(error).kind === 'context_overflow';
+}
+
+export function isRetryableProviderError(error: unknown): boolean {
+  const { kind } = classifyProviderError(error);
+  return kind === 'rate_limit' || kind === 'transient';
+}
+
+/**
+ * 统一安全输出上限计算（供 tokenBudget 与各协议适配器共享，避免预留与下发口径错位）
+ * - 始终 <= Math.floor(contextWindow * 0.5)
+ * - 对极小窗口保持 >= 256 的安全下限
+ */
+export function resolveSafeMaxOutputTokens(limits: {
+  contextWindow: number;
+  maxOutputTokens?: number;
+}): number {
+  const contextWindow = normalizePositiveInt(limits.contextWindow) ?? 64_000;
+  const halfWindowCap = Math.max(256, Math.floor(contextWindow * 0.5));
+  const explicitMax = normalizePositiveInt(limits.maxOutputTokens);
+  if (explicitMax !== undefined) {
+    return Math.max(256, Math.min(explicitMax, halfWindowCap));
+  }
+  const defaultCap = Math.min(8192, Math.floor(contextWindow * 0.25));
+  return Math.max(256, Math.min(defaultCap, halfWindowCap));
+}
+
 function normalizePositiveInt(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return undefined;
@@ -119,10 +465,10 @@ export function inferModelLimits(
     normalizePositiveInt(meta?.contextWindow) ?? defaultContext;
   const rawMaxOutput =
     normalizePositiveInt(meta?.maxOutputTokens) ?? defaultMaxOutput;
-  const maxOutputTokens = Math.min(
-    rawMaxOutput,
-    Math.max(1024, Math.floor(contextWindow * 0.5)),
-  );
+  const maxOutputTokens = resolveSafeMaxOutputTokens({
+    contextWindow,
+    maxOutputTokens: rawMaxOutput,
+  });
 
   return { contextWindow, maxOutputTokens };
 }

@@ -104,6 +104,23 @@ export function countSubtreeNodes(node?: ComponentSchema): number {
   return total;
 }
 
+export function getSchemaCounts(schema: PageSchema): {
+  totalMethods: number;
+  totalNodes: number;
+  totalRules: number;
+  totalVars: number;
+} {
+  return {
+    totalMethods: Object.keys(schema.methods ?? {}).length,
+    totalNodes: (schema.schemas ?? []).reduce(
+      (sum, node) => sum + countSubtreeNodes(node),
+      0,
+    ),
+    totalRules: (schema.reactiveRules ?? []).length,
+    totalVars: Object.keys(schema.vars ?? {}).length,
+  };
+}
+
 export function computePageOverview(
   bridge: DesignerHostBridge,
 ): PageContextOverview {
@@ -559,6 +576,7 @@ export function createBuiltinTools(
             id: newNode.id,
             label: newNode.label,
             type: newNode.type,
+            ...getSchemaCounts(bridge.pageSchema),
           },
           mutated: true,
           ok: true,
@@ -770,6 +788,7 @@ export function createBuiltinTools(
             position,
             results,
             targetId,
+            ...getSchemaCounts(bridge.pageSchema),
           },
           ...(addedCount === 0 ? { error: '批量插入全部失败' } : {}),
           mutated: addedCount > 0,
@@ -855,7 +874,11 @@ export function createBuiltinTools(
         }
         bridge.pushHistory('AI 修改组件属性', true);
         return {
-          data: { id: node.id, updatedKeys: Object.keys(updates) },
+          data: {
+            id: node.id,
+            updatedKeys: Object.keys(updates),
+            ...getSchemaCounts(bridge.pageSchema),
+          },
           mutated: true,
           ok: true,
         };
@@ -909,7 +932,12 @@ export function createBuiltinTools(
         }
         bridge.pushHistory('AI 移动组件', true);
         return {
-          data: { position, sourceId, targetId },
+          data: {
+            position,
+            sourceId,
+            targetId,
+            ...getSchemaCounts(bridge.pageSchema),
+          },
           mutated: true,
           ok: true,
         };
@@ -948,7 +976,11 @@ export function createBuiltinTools(
         }
         bridge.pushHistory('AI 删除组件', true);
         return {
-          data: { removedCount: countSubtreeNodes(removed), removedId: id },
+          data: {
+            removedCount: countSubtreeNodes(removed),
+            removedId: id,
+            ...getSchemaCounts(bridge.pageSchema),
+          },
           mutated: true,
           ok: true,
         };
@@ -1036,6 +1068,7 @@ export function createBuiltinTools(
             deletedIds,
             skipped,
             totalRemovedNodes: totalRemoved,
+            ...getSchemaCounts(bridge.pageSchema),
           },
           ...(deletedIds.length === 0 ? { error: '没有可删除的有效节点' } : {}),
           mutated: deletedIds.length > 0,
@@ -1128,7 +1161,10 @@ export function createBuiltinTools(
         }
 
         return {
-          data: summary,
+          data: {
+            ...summary,
+            ...getSchemaCounts(bridge.pageSchema),
+          },
           mutated: totalCleared > 0,
           ok: true,
         };
@@ -1258,8 +1294,8 @@ export function createBuiltinTools(
         return {
           data: {
             name,
-            totalVars: Object.keys(bridge.pageSchema.vars).length,
             value: coercedValue,
+            ...getSchemaCounts(bridge.pageSchema),
           },
           mutated: true,
           ok: true,
@@ -1336,8 +1372,8 @@ export function createBuiltinTools(
           data: {
             failedCount: rawItems.length - updatedCount,
             results,
-            totalVars: Object.keys(bridge.pageSchema.vars).length,
             updatedCount,
+            ...getSchemaCounts(bridge.pageSchema),
           },
           ...(updatedCount === 0 ? { error: '批量修改变量全部失败' } : {}),
           mutated: updatedCount > 0,
@@ -1385,7 +1421,11 @@ export function createBuiltinTools(
         bridge.applyVarsSchema?.(bridge.pageSchema.vars);
         bridge.pushHistory('AI 删除变量', true);
         return {
-          data: { deletedName: name, impactedRefs: refs },
+          data: {
+            deletedName: name,
+            impactedRefs: refs,
+            ...getSchemaCounts(bridge.pageSchema),
+          },
           mutated: true,
           ok: true,
         };
@@ -1449,7 +1489,7 @@ export function createBuiltinTools(
         return {
           data: {
             name,
-            totalMethods: Object.keys(bridge.pageSchema.methods).length,
+            ...getSchemaCounts(bridge.pageSchema),
           },
           mutated: true,
           ok: true,
@@ -1517,8 +1557,8 @@ export function createBuiltinTools(
           data: {
             failedCount: rawItems.length - updatedCount,
             results,
-            totalMethods: Object.keys(bridge.pageSchema.methods).length,
             updatedCount,
+            ...getSchemaCounts(bridge.pageSchema),
           },
           ...(updatedCount === 0 ? { error: '批量修改方法全部失败' } : {}),
           mutated: updatedCount > 0,
@@ -1565,7 +1605,14 @@ export function createBuiltinTools(
         delete bridge.pageSchema.methods[name];
         bridge.setPageMethods?.(bridge.pageSchema.methods, false);
         bridge.pushHistory('AI 删除页面 JS', true);
-        return { data: { deletedName: name }, mutated: true, ok: true };
+        return {
+          data: {
+            deletedName: name,
+            ...getSchemaCounts(bridge.pageSchema),
+          },
+          mutated: true,
+          ok: true,
+        };
       },
       name: 'delete_method',
       parameters: {
@@ -1623,7 +1670,11 @@ export function createBuiltinTools(
         bridge.evaluateAllRules?.();
         bridge.pushHistory('AI 配置联动规则', true);
         return {
-          data: { id: normalized.id, targetField: normalized.targetField },
+          data: {
+            id: normalized.id,
+            targetField: normalized.targetField,
+            ...getSchemaCounts(bridge.pageSchema),
+          },
           mutated: true,
           ok: true,
         };
@@ -1686,6 +1737,7 @@ export function createBuiltinTools(
             failedCount: rawRules.length - updatedCount,
             results,
             updatedCount,
+            ...getSchemaCounts(bridge.pageSchema),
           },
           ...(updatedCount === 0 ? { error: '批量配置联动规则全部失败' } : {}),
           mutated: updatedCount > 0,
@@ -1727,7 +1779,11 @@ export function createBuiltinTools(
         bridge.evaluateAllRules?.();
         bridge.pushHistory('AI 删除联动规则', true);
         return {
-          data: { deletedId: removed.id, targetField: removed.targetField },
+          data: {
+            deletedId: removed.id,
+            targetField: removed.targetField,
+            ...getSchemaCounts(bridge.pageSchema),
+          },
           mutated: true,
           ok: true,
         };

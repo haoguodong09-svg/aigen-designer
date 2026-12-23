@@ -87,16 +87,21 @@ function formatSearchResultMarkdown(result: SearchResult): string {
   return `${combined.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n\n... [output trimmed for context budget]`;
 }
 
+const UI_UX_SKILL_ID = 'ui-ux-pro-max';
+const READ_ONLY_PERSIST_NOTICE =
+  '只读工具 ui_ux_design_system 不会写入 localStorage；已按纯生成模式返回结果。如需持久化，请将设计系统输出交由用户在面板中确认保存。';
+
 /**
  * Create the 2 pure-browser, read-only UI/UX Pro Max tools (`ui_ux_search`, `ui_ux_design_system`).
- * Both use `domain: 'skill'` and `riskLevel: 'read'` so `ask` and `agent` modes run them without approval.
+ * Both use `domain: 'skill'`, `ownerSkillId: 'ui-ux-pro-max'`, and `riskLevel: 'read'`
+ * so `ask` and `agent` modes run them without approval and never mutate storage.
  */
 export function createUiUxProMaxTools(): AiToolDefinition[] {
   const searchTool: AiToolDefinition = {
     description:
       '检索内置 UI/UX Pro Max 真实设计知识库（BM25 检索引擎，支持 12 个域：style/color/chart/landing/product/ux/typography/icons/gsap/react/web/google-fonts，以及 23 个技术栈规范如 vue/html-tailwind/nuxt-ui/shadcn/react）。不指定 domain/stack 时自动识别域。',
     domain: 'skill',
-    execute: async (args) => {
+    execute: async (args, ctx) => {
       const query = typeof args.query === 'string' ? args.query.trim() : '';
       if (!query) {
         return { error: '参数 query 不能为空', ok: false };
@@ -149,6 +154,7 @@ export function createUiUxProMaxTools(): AiToolDefinition[] {
         }
         const res = await searchStack(query, stack as StackName, maxResults);
         if (res.error) return { error: res.error, ok: false };
+        ctx.onSkillLoaded?.(UI_UX_SKILL_ID);
         return {
           data: {
             count: res.count,
@@ -179,6 +185,7 @@ export function createUiUxProMaxTools(): AiToolDefinition[] {
           rtlLevel: rtlLevel as RtlLevel | undefined,
         });
         if (res.error) return { error: res.error, ok: false };
+        ctx.onSkillLoaded?.(UI_UX_SKILL_ID);
         return {
           data: {
             autoDetected: Boolean(res.autoDetected),
@@ -196,6 +203,7 @@ export function createUiUxProMaxTools(): AiToolDefinition[] {
       }
     },
     name: 'ui_ux_search',
+    ownerSkillId: UI_UX_SKILL_ID,
     parameters: {
       properties: {
         domain: {
@@ -234,9 +242,9 @@ export function createUiUxProMaxTools(): AiToolDefinition[] {
 
   const designSystemTool: AiToolDefinition = {
     description:
-      '运行 UI/UX Pro Max 设计系统生成器：聚合产品、视觉风格、配色、版式、排版、推理规则与动效建议，输出完整设计系统（markdown/css/dtcg/ascii），支持 variance/motion/density 1–10 调节旋钮及浏览器 localStorage Master/页面覆盖持久化。',
+      '运行 UI/UX Pro Max 只读设计系统生成器：聚合产品、视觉风格、配色、版式、排版、推理规则与动效建议，输出完整设计系统（markdown/css/dtcg/ascii），支持 variance/motion/density 1–10 调节旋钮。该工具为纯只读，不会静默写入浏览器 localStorage。',
     domain: 'skill',
-    execute: async (args) => {
+    execute: async (args, ctx) => {
       const query = typeof args.query === 'string' ? args.query.trim() : '';
       if (!query) {
         return { error: '参数 query 不能为空', ok: false };
@@ -259,7 +267,7 @@ export function createUiUxProMaxTools(): AiToolDefinition[] {
         typeof args.page === 'string' && args.page.trim()
           ? args.page.trim()
           : undefined;
-      const persist = args.persist === true;
+      const requestedPersist = args.persist === true;
       const variance =
         typeof args.variance === 'number' ? args.variance : undefined;
       const motion = typeof args.motion === 'number' ? args.motion : undefined;
@@ -267,15 +275,18 @@ export function createUiUxProMaxTools(): AiToolDefinition[] {
         typeof args.density === 'number' ? args.density : undefined;
 
       try {
+        // 安全保障：riskLevel='read' 工具禁止静默写入 localStorage
         const result = await generateDesignSystem(query, {
           density,
           format: rawFormat as DesignSystemFormat,
           motion,
           page,
-          persist,
+          persist: false,
           projectName,
           variance,
         });
+
+        ctx.onSkillLoaded?.(UI_UX_SKILL_ID);
 
         const outputText =
           result.text.length <= MAX_TOOL_OUTPUT_CHARS
@@ -288,7 +299,10 @@ export function createUiUxProMaxTools(): AiToolDefinition[] {
             colorMode: result.designSystem.colorMode,
             format: rawFormat,
             output: outputText,
-            persistence: result.persistence,
+            persistence: null,
+            ...(requestedPersist
+              ? { persistenceNotice: READ_ONLY_PERSIST_NOTICE }
+              : {}),
             projectName: result.designSystem.projectName,
             style: result.designSystem.style.name,
           },
@@ -302,6 +316,7 @@ export function createUiUxProMaxTools(): AiToolDefinition[] {
       }
     },
     name: 'ui_ux_design_system',
+    ownerSkillId: UI_UX_SKILL_ID,
     parameters: {
       properties: {
         density: {
@@ -318,12 +333,12 @@ export function createUiUxProMaxTools(): AiToolDefinition[] {
           type: 'number',
         },
         page: {
-          description: '可选页面名，配合 persist=true 写入页面级覆盖规则',
+          description: '可选页面名（仅用于生成参考上下文，只读工具不执行写入）',
           type: 'string',
         },
         persist: {
           description:
-            '是否将生成的 Master/页面覆盖写入浏览器 localStorage（默认 false）',
+            '只读工具已禁用静默写入 localStorage；传入 true 仅返回提示并保持只读生成',
           type: 'boolean',
         },
         projectName: {

@@ -245,4 +245,73 @@ describe('aiChatComposer', () => {
       expect.stringContaining('表格分页'),
     ]);
   });
+
+  it('emits steer and followup actions when busy with non-empty text while keeping stop button accessible', async () => {
+    const wrapper = createWrapper({ isBusy: true });
+    const textarea = wrapper.find('textarea');
+
+    expect(wrapper.find('button[aria-label="停止生成"]').exists()).toBe(true);
+    expect(wrapper.find('.ai-busy-actions').exists()).toBe(false);
+
+    await textarea.setValue('补充一个校验条件');
+    await nextTick();
+
+    const steerBtn = wrapper.find('button[aria-label="插话"]');
+    const followupBtn = wrapper.find('button[aria-label="排队"]');
+    expect(steerBtn.exists()).toBe(true);
+    expect(followupBtn.exists()).toBe(true);
+    expect(wrapper.find('button[aria-label="停止生成"]').exists()).toBe(true);
+
+    await steerBtn.trigger('click');
+    expect(wrapper.emitted('steer')).toEqual([
+      [{ attachments: [], text: '补充一个校验条件' }],
+    ]);
+    expect(textarea.element.value).toBe('');
+
+    await textarea.setValue('结束后帮我检查配色');
+    await nextTick();
+    await wrapper.find('button[aria-label="排队"]').trigger('click');
+    expect(wrapper.emitted('followup')).toEqual([
+      [{ attachments: [], text: '结束后帮我检查配色' }],
+    ]);
+    expect(textarea.element.value).toBe('');
+  });
+
+  it('queues followup on Enter while busy instead of dropping input', async () => {
+    const wrapper = createWrapper({ isBusy: true });
+    const textarea = wrapper.find('textarea');
+
+    await textarea.setValue('下一轮再改按钮文案');
+    await textarea.trigger('keydown', { key: 'Enter' });
+    await nextTick();
+
+    expect(wrapper.emitted('send')).toBeUndefined();
+    expect(wrapper.emitted('followup')).toEqual([
+      [{ attachments: [], text: '下一轮再改按钮文案' }],
+    ]);
+    expect(textarea.element.value).toBe('');
+  });
+
+  it('emits compactContext from /compact slash command and direct input', async () => {
+    const wrapper = createWrapper();
+    const textarea = wrapper.find('textarea');
+
+    await textarea.setValue('/compact');
+    textarea.element.setSelectionRange(8, 8);
+    await textarea.trigger('input');
+    await nextTick();
+    await textarea.trigger('keydown', { key: 'Enter' });
+    await nextTick();
+
+    expect(wrapper.emitted('compactContext')).toHaveLength(1);
+    expect(wrapper.emitted('send')).toBeUndefined();
+
+    // 直接在文本末尾回车发送 /compact 同样触发 compactContext
+    await textarea.setValue('/compact');
+    await textarea.trigger('keydown', { key: 'Enter' });
+    await nextTick();
+
+    expect(wrapper.emitted('compactContext')).toHaveLength(2);
+    expect(wrapper.emitted('send')).toBeUndefined();
+  });
 });

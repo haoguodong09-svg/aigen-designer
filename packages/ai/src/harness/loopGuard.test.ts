@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DEFAULT_AGENT_LOOP_BUDGET,
+  formatCompactCount,
   LoopGuard,
   reconcilePlanSteps,
 } from './loopGuard';
@@ -73,7 +74,8 @@ describe('loopGuard', () => {
     });
     expect(hitTokens.action).toBe('pause');
     if (hitTokens.action === 'pause') {
-      expect(hitTokens.message).toContain('1000/1000');
+      expect(hitTokens.message).toContain('1K / 1K');
+      expect(hitTokens.message).toContain('多轮累计，非单次上下文窗口上限');
       expect(hitTokens.message).toContain('已执行 2/5 轮');
       expect(hitTokens.message).toContain('工具调用 2/10 次');
     }
@@ -172,5 +174,85 @@ describe('loopGuard', () => {
     expect(next[1].status).toBe('blocked');
     expect(next[1].note).toContain('预算上限');
     expect(next[2].status).toBe('pending');
+  });
+
+  it('formats compact counts and fires one-shot 85% soft nudges for tokens and tool calls', () => {
+    expect(formatCompactCount(1_024_000)).toBe('1.02M');
+    expect(formatCompactCount(10_000_000)).toBe('10M');
+    expect(formatCompactCount(100_000)).toBe('100K');
+    expect(formatCompactCount(90_000)).toBe('90K');
+    expect(formatCompactCount(1000)).toBe('1K');
+    expect(formatCompactCount(1500)).toBe('1.5K');
+    expect(formatCompactCount(999)).toBe('999');
+
+    const guard = new LoopGuard({
+      budget: {
+        maxToolCalls: 100,
+        maxTotalTokens: 1_024_000,
+        maxTurns: 48,
+        maxWallClockMs: 420_000,
+        softWrapUpTurnsLeft: 2,
+      },
+      now: 0,
+    });
+
+    const tokenNudge = guard.checkPreTurnBudget({
+      now: 10_000,
+      toolCallCount: 10,
+      totalTokens: 880_000,
+      turnCount: 5,
+    });
+    expect(tokenNudge.action).toBe('nudge');
+    if (tokenNudge.action === 'nudge') {
+      expect(tokenNudge.reason).toBe('approaching_token_budget');
+      expect(tokenNudge.message).toContain('880K / 1.02M');
+      expect(tokenNudge.message).toContain('多轮累计');
+    }
+
+    // 同一阈值不再重复触发 token 提醒
+    expect(
+      guard.checkPreTurnBudget({
+        now: 10_000,
+        toolCallCount: 10,
+        totalTokens: 900_000,
+        turnCount: 6,
+      }),
+    ).toEqual({ action: 'continue' });
+
+    const toolNudge = guard.checkPreTurnBudget({
+      now: 10_000,
+      toolCallCount: 85,
+      totalTokens: 900_000,
+      turnCount: 7,
+    });
+    expect(toolNudge.action).toBe('nudge');
+    if (toolNudge.action === 'nudge') {
+      expect(toolNudge.reason).toBe('approaching_tool_budget');
+      expect(toolNudge.message).toContain('85 / 100');
+    }
+
+    // 同一阈值不再重复触发 tool 提醒
+    expect(
+      guard.checkPreTurnBudget({
+        now: 10_000,
+        toolCallCount: 86,
+        totalTokens: 900_000,
+        turnCount: 8,
+      }),
+    ).toEqual({ action: 'continue' });
+
+    const hardToken = guard.checkPreTurnBudget({
+      now: 10_000,
+      toolCallCount: 86,
+      totalTokens: 1_024_000,
+      turnCount: 9,
+    });
+    expect(hardToken.action).toBe('pause');
+    if (hardToken.action === 'pause') {
+      expect(hardToken.stopReason).toBe('budget_exhausted');
+      expect(hardToken.message).toContain(
+        '本段累计未缓存 Token 消耗 1.02M / 1.02M（多轮累计，非单次上下文窗口上限）',
+      );
+    }
   });
 });

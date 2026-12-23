@@ -45,6 +45,8 @@ export interface AiToolDefinition {
     ctx: AiToolExecutionContext,
   ) => AiToolResult | Promise<AiToolResult>;
   name: string;
+  /** 若为某领域技能专属工具，声明所属 Skill ID；技能禁用时自动隐藏并阻止调用 */
+  ownerSkillId?: string;
   parameters: Record<string, unknown>;
   riskLevel: AiToolRiskLevel;
   summarizeImpact?: (
@@ -53,12 +55,22 @@ export interface AiToolDefinition {
   ) => ToolImpactSummary;
 }
 
+export interface ToolRegistryOptions {
+  /** 可选技能启用状态判定函数；未设置时默认 ownerSkillId 均视为可用 */
+  isSkillEnabled?: (skillId: string) => boolean;
+}
+
 /**
  * 统一工具注册表（兼容内置工具与外部 MCP 工具动态挂载）
  */
 export class ToolRegistry {
   private readonly disabledTools = new Set<string>();
+  private skillEnabledResolver?: (skillId: string) => boolean;
   private readonly tools = new Map<string, AiToolDefinition>();
+
+  constructor(options: ToolRegistryOptions = {}) {
+    this.skillEnabledResolver = options.isSkillEnabled;
+  }
 
   get(name: string): AiToolDefinition | undefined {
     return this.tools.get(name);
@@ -68,8 +80,28 @@ export class ToolRegistry {
     return Array.from(this.disabledTools);
   }
 
+  /**
+   * 获取当前可用工具列表（可选按模式过滤：ask 仅 read，schema-patch 为空）
+   */
+  getEnabledTools(mode?: AiMode): AiToolDefinition[] {
+    if (mode === 'schema-patch') return [];
+    return this.list()
+      .filter((tool) => this.isEnabled(tool.name))
+      .filter((tool) => (mode === 'ask' ? tool.riskLevel === 'read' : true));
+  }
+
+  has(name: string): boolean {
+    return this.isEnabled(name);
+  }
+
   isEnabled(name: string): boolean {
-    return this.tools.has(name) && !this.disabledTools.has(name);
+    const tool = this.tools.get(name);
+    if (!tool || this.disabledTools.has(name)) return false;
+    return this.isOwnerSkillEnabled(tool);
+  }
+
+  isToolAvailable(name: string): boolean {
+    return this.isEnabled(name);
   }
 
   list(): AiToolDefinition[] {
@@ -101,19 +133,21 @@ export class ToolRegistry {
     }
   }
 
+  setSkillEnabledResolver(
+    fn: ((skillId: string) => boolean) | undefined,
+  ): void {
+    this.skillEnabledResolver = fn;
+  }
+
   /**
    * 导出当前模式下可提供给模型的工具定义（ask 模式仅暴露 read 工具）
    */
   toProviderTools(mode: AiMode): CanonicalToolDefinition[] {
-    if (mode === 'schema-patch') return [];
-    return this.list()
-      .filter((tool) => this.isEnabled(tool.name))
-      .filter((tool) => (mode === 'ask' ? tool.riskLevel === 'read' : true))
-      .map((tool) => ({
-        description: tool.description,
-        name: tool.name,
-        parameters: tool.parameters,
-      }));
+    return this.getEnabledTools(mode).map((tool) => ({
+      description: tool.description,
+      name: tool.name,
+      parameters: tool.parameters,
+    }));
   }
 
   unregister(name: string): void {
@@ -161,5 +195,10 @@ export class ToolRegistry {
       }
     }
     return null;
+  }
+
+  private isOwnerSkillEnabled(tool: AiToolDefinition): boolean {
+    if (!tool.ownerSkillId || !this.skillEnabledResolver) return true;
+    return this.skillEnabledResolver(tool.ownerSkillId);
   }
 }

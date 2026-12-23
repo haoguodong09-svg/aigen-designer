@@ -7,6 +7,8 @@ export const REACTIVE_LINKAGE_SKILL: SkillDefinition = {
     '1. **联动规则 `reactiveRules` 结构**：',
     '   - `condition` 必须为 `{ logic: "AND" | "OR", items: [{ field, operator, value? }] }`（`field` 支持表单字段或 `vars.xxx` 页面变量，不要传扁平对象）。',
     '   - `effects` / `elseEffects` 必须为普通对象，合法键仅限：`hidden`、`disabled`、`readonly`、`required`、`computedValue`、`options`（**严禁传数组或 `visible`**）。',
+    '   - **多效果规则推荐显式声明 `elseEffects`**：对于同时包含多个效果的规则（尤其含 `computedValue` / `options` 或 `disabled: true` 等非自动回退键），务必显式写出 `elseEffects`，避免条件翻转后状态残留或歧义。',
+    '   - **严格命名表单作用域**：命名表单（如 `query_form`、`edit_form`）内的联动规则仅在该表单自身作用域求值，不会跨表单泄漏；若多表单存在重名字段或需跨表单引用，请显式使用 `forms.<formName>.<field>`（如 `forms.query_form.status`）语法。',
     '   - 目标 `targetField` 填写目标输入字段 `field` 或节点真实 `id`（先确认存在，避免悬挂规则）。',
     '   - 极简示例：',
     '     ```json',
@@ -58,5 +60,5 @@ export const REACTIVE_LINKAGE_SKILL: SkillDefinition = {
   },
   source: 'builtin',
   summary:
-    '- `condition` 须为 `{ logic: "AND"|"OR", items: [{ field, operator, value? }] }`\n- `effects`/`elseEffects` 为对象（仅限 `hidden/disabled/readonly/required/computedValue/options`，禁数组/`visible`）\n- 动态绑定用 `{ type: "JSExpression", value: "vars.xxx" }`，禁 `{{ }}` 与 `state.xxx`',
+    '- `condition` 须为 `{ logic: "AND"|"OR", items: [{ field, operator, value? }] }`\n- `effects`/`elseEffects` 为对象（仅限 `hidden/disabled/readonly/required/computedValue/options`，禁数组/`visible`）；多效果规则推荐显式 `elseEffects`\n- 命名表单联动严格作用域隔离，跨表单/重名字段显式使用 `forms.<formName>.<field>`\n- 动态绑定用 `{ type: "JSExpression", value: "vars.xxx" }`，禁 `{{ }}` 与 `state.xxx`',
 };

@@ -584,10 +584,10 @@ describe('provider adapters', () => {
       JSON.parse(firstAsst.tool_calls[0].function.arguments),
     ).not.toThrow();
 
-    // 第二次恢复请求已剥离 thinking 与 stream_options 并成功
+    // 第二次恢复请求已剥离 thinking，但保留 stream_options 并成功
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     const secondBody = JSON.parse(String(fetchSpy.mock.calls[1][1]?.body));
     expect(secondBody.thinking).toBeUndefined();
-    expect(secondBody.stream_options).toBeUndefined();
+    expect(secondBody.stream_options).toEqual({ include_usage: true });
   });
 });

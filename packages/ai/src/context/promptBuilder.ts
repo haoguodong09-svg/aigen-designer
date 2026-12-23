@@ -16,9 +16,18 @@ export interface BuildPromptInput {
   dataDictionary?: AiAssistantOptions['dataDictionary'];
   knowledgeBase: ComponentKnowledgeBase;
   mode: AiMode;
+  /** 为 true 时省略易变块（画布快照/计划/自检反馈/调度提醒），保持系统前缀字节级稳定以命中 Prompt Cache */
+  omitVolatileBlocks?: boolean;
   overview: PageContextOverview;
   pageSchema?: PageSchema;
   skillCatalog?: string;
+  transientDirective?: string;
+  verificationFeedback?: string[];
+}
+
+export interface EphemeralTurnContextInput {
+  currentPlan?: HarnessPlanStep[];
+  overview: PageContextOverview;
   transientDirective?: string;
   verificationFeedback?: string[];
 }
@@ -62,6 +71,57 @@ function formatDataDictionary(
   return `\n## 业务数据字典\n${sections.join('\n')}\n`;
 }
 
+function formatWorkspaceBlock(overview: PageContextOverview): string {
+  return [
+    '## 当前画布状态快照',
+    `- 画布模式: ${overview.canvasMode}`,
+    `- 节点总数: ${overview.nodeCount}`,
+    `- 选中节点: ${overview.selectedNode ? `${overview.selectedNode.type}#${overview.selectedNode.id} (${overview.selectedNode.label ?? ''})` : '无'}`,
+    `- 状态变量 (${overview.varNames.length}): ${overview.varNames.slice(0, 20).join(', ') || '无'}`,
+    `- 页面方法 (${overview.methodNames.length}): ${overview.methodNames.slice(0, 20).join(', ') || '无'}`,
+    `- 联动规则数: ${overview.reactiveRuleCount}，CSS 长度: ${overview.cssLength}`,
+  ].join('\n');
+}
+
+function formatPlanBlock(currentPlan?: HarnessPlanStep[]): string {
+  return currentPlan && currentPlan.length > 0
+    ? `\n## 当前任务计划\n${currentPlan
+        .map((s) => `- [${s.status}] ${s.title}${s.note ? ` (${s.note})` : ''}`)
+        .join('\n')}\n`
+    : '';
+}
+
+function formatVerifyBlock(verificationFeedback?: string[]): string {
+  return verificationFeedback && verificationFeedback.length > 0
+    ? `\n## 上一步写后自检发现的待修复问题\n${verificationFeedback
+        .map((w) => `- ${w}`)
+        .join('\n')}\n请优先修正上述问题。\n`
+    : '';
+}
+
+function formatDirectiveBlock(transientDirective?: string): string {
+  return transientDirective ? `## 当前轮次调度提醒\n${transientDirective}` : '';
+}
+
+/**
+ * 构造每轮易变的尾部上下文块（画布快照、任务计划、自检反馈、调度提醒）。
+ * 搭配 `buildSystemPrompt({ ..., omitVolatileBlocks: true })` 追加在消息尾部，
+ * 可保持系统提示词前缀字节级稳定以最大化 Prompt Cache 命中率。
+ */
+export function buildEphemeralTurnContext(
+  input: EphemeralTurnContextInput,
+): string {
+  return [
+    formatWorkspaceBlock(input.overview),
+    formatPlanBlock(input.currentPlan),
+    formatVerifyBlock(input.verificationFeedback),
+    formatDirectiveBlock(input.transientDirective),
+  ]
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 /**
  * 分层 System Prompt 组装器（所有模式强绑定注入，彻底解决 TinyEngine chat-prompt 断链问题）
  */
@@ -73,6 +133,7 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     dataDictionary,
     knowledgeBase,
     mode,
+    omitVolatileBlocks = false,
     overview,
     pageSchema,
     skillCatalog,
@@ -84,9 +145,9 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
   const attachmentsBlock = formatContextAttachments(contextAttachments);
   const skillCatalogBlock = skillCatalog?.trim() ?? '';
   const activeSkillsBlock = activeSkillsPrompt?.trim() ?? '';
-  const directiveBlock = transientDirective
-    ? `## 当前轮次调度提醒\n${transientDirective}`
-    : '';
+  const directiveBlock = omitVolatileBlocks
+    ? ''
+    : formatDirectiveBlock(transientDirective);
 
   const schemaContract = [
     '## aigen-designer Schema 核心底线',
@@ -103,31 +164,13 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
 
   const toolSchemaContract = `${schemaContract}\n${toolSkillDirective}`;
 
-  const workspaceBlock = [
-    '## 当前画布状态快照',
-    `- 画布模式: ${overview.canvasMode}`,
-    `- 节点总数: ${overview.nodeCount}`,
-    `- 选中节点: ${overview.selectedNode ? `${overview.selectedNode.type}#${overview.selectedNode.id} (${overview.selectedNode.label ?? ''})` : '无'}`,
-    `- 状态变量 (${overview.varNames.length}): ${overview.varNames.slice(0, 20).join(', ') || '无'}`,
-    `- 页面方法 (${overview.methodNames.length}): ${overview.methodNames.slice(0, 20).join(', ') || '无'}`,
-    `- 联动规则数: ${overview.reactiveRuleCount}，CSS 长度: ${overview.cssLength}`,
-  ].join('\n');
-
-  const planBlock =
-    currentPlan && currentPlan.length > 0
-      ? `\n## 当前任务计划\n${currentPlan
-          .map(
-            (s) => `- [${s.status}] ${s.title}${s.note ? ` (${s.note})` : ''}`,
-          )
-          .join('\n')}\n`
-      : '';
-
-  const verifyBlock =
-    verificationFeedback && verificationFeedback.length > 0
-      ? `\n## 上一步写后自检发现的待修复问题\n${verificationFeedback
-          .map((w) => `- ${w}`)
-          .join('\n')}\n请优先修正上述问题。\n`
-      : '';
+  const workspaceBlock = omitVolatileBlocks
+    ? ''
+    : formatWorkspaceBlock(overview);
+  const planBlock = omitVolatileBlocks ? '' : formatPlanBlock(currentPlan);
+  const verifyBlock = omitVolatileBlocks
+    ? ''
+    : formatVerifyBlock(verificationFeedback);
 
   if (mode === 'schema-patch') {
     const schemaJson = pageSchema ? JSON.stringify(pageSchema) : '{}';
@@ -153,6 +196,7 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     return [
       '你是 aigen-designer 低代码设计器只读问答助手。当前处于只读模式（ask），你只能读取并分析页面与组件信息，不得声称已修改画布。',
       '如需实际修改，请建议用户切换至 Agent 模式。',
+      '所有面向用户的正文说明与分析结论必须严格匹配用户的输入语言（用户输入中文时全程使用简体中文；除代码、ID、工具名与字段名外不得夹杂英文叙述）。',
       toolSchemaContract,
       skillCatalogBlock,
       activeSkillsBlock,
@@ -176,7 +220,8 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     '4. **先查再改 / 非空画布整页替换**：添加或修改节点前先确认父节点 ID 与组件属性/插槽/约束；**替换非空画布时优先调用 `reset_canvas_content`（单次确认、级联清空旧节点/变量/方法/规则）或先调用 `get_reactive_rules` + `get_vars` + `get_methods` 获取精确 ID 后再使用 `batch_delete_nodes` / 删除工具，严禁靠猜测 ID 删除联动规则**。',
     '5. **需要用户决策时必须调用 `ask_user`**：遇到互斥方案（如「直接删除替换」vs「隐藏保留」）、关键取舍或缺失业务默认值时，**禁止只用纯文本输出 `1. ... 2. ...` 并停下等待用户重打字**，必须调用 `ask_user` 弹出可点击选项与手动自定义输入的决策面板（最优方案标 `recommended: true`，默认保留 `allowCustom: true`）；收到结果后在同一回合直接按用户选择或手动输入继续执行。',
     '6. 若某个写/删操作被用户拒绝，立刻尊重用户决定；若拒绝结果中包含 `note`（用户填写的替代指令），直接按 `note` 改道执行，不要反复重试被拒操作。',
-    '7. 每次批量修改结束后简明汇总改动内容及可验证点；统计变量数与方法数时必须严格引用工具返回的 `totalVars` / `totalMethods` 精确值，勿自行估算。',
+    '7. 每次批量修改结束后简明汇总改动内容及可验证点；统计节点数、变量数、方法数与联动规则数时必须严格引用工具返回的 `totalNodes` / `totalVars` / `totalMethods` / `totalRules` 精确值，勿自行估算。',
+    '8. **输出语言匹配**：所有面向用户的正文说明、进度播报与最终总结必须严格匹配用户的输入语言（用户输入中文时全程使用简体中文；除代码、ID、工具名与字段名外不得夹杂英文叙述）。',
     toolSchemaContract,
     skillCatalogBlock,
     activeSkillsBlock,

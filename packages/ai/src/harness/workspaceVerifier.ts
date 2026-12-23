@@ -156,6 +156,10 @@ export function verifyWorkspaceSchemaIssues(
   const seenIds = new Set<string>();
   const nameToIds = new Map<string, string[]>();
   const fields = new Set<string>();
+  const formFieldOwners = new Map<
+    string,
+    Array<{ formId: string; formName?: string }>
+  >();
   const modalNodes: ComponentSchema[] = [];
   const paginationChangeMethods = new Set<string>();
   let hasAigenReadyHook = false;
@@ -571,6 +575,38 @@ export function verifyWorkspaceSchemaIssues(
       modalNodes.push(node);
     }
 
+    // 收集表单自有字段用于多表单重名字段检测（跳过嵌套 form/subform）
+    if (node.type === 'form' && node.id && Array.isArray(node.children)) {
+      const ownerFormId = node.id;
+      const rawFormName =
+        typeof node.props?.name === 'string' && node.props.name.trim()
+          ? node.props.name.trim()
+          : undefined;
+      const seenInForm = new Set<string>();
+      const collectOwnFields = (list: ComponentSchema[]) => {
+        for (const ch of list) {
+          if (!ch) continue;
+          if (ch.type === 'form' || ch.type === 'subform') continue;
+          if (typeof ch.field === 'string' && ch.field.trim()) {
+            const fname = ch.field.trim();
+            if (!seenInForm.has(fname)) {
+              seenInForm.add(fname);
+              const owners = formFieldOwners.get(fname) ?? [];
+              owners.push({ formId: ownerFormId, formName: rawFormName });
+              formFieldOwners.set(fname, owners);
+            }
+          }
+          if (Array.isArray(ch.children)) collectOwnFields(ch.children);
+          if (ch.slots && typeof ch.slots === 'object') {
+            for (const slotList of Object.values(ch.slots)) {
+              if (Array.isArray(slotList)) collectOwnFields(slotList);
+            }
+          }
+        }
+      };
+      collectOwnFields(node.children);
+    }
+
     // 收集查询区 inline form 及其字段，用于检测 query form 与 vars 过滤状态断裂（V7-P1-01）
     if (
       node.type === 'form' &&
@@ -688,6 +724,39 @@ export function verifyWorkspaceSchemaIssues(
         if (!VALID_REACTIVE_EFFECT_KEYS.has(effKey)) {
           pushIssue(
             `联动规则 ${rule.id} 的 ${key} 包含非法键 "${effKey}"（请使用 hidden/disabled/readonly/required/computedValue/options）`,
+            'reactive-linkage',
+          );
+        }
+      }
+    }
+    const effectsObj =
+      rawRule.effects &&
+      typeof rawRule.effects === 'object' &&
+      !Array.isArray(rawRule.effects)
+        ? (rawRule.effects as Record<string, unknown>)
+        : undefined;
+    const elseEffectsObj =
+      rawRule.elseEffects &&
+      typeof rawRule.elseEffects === 'object' &&
+      !Array.isArray(rawRule.elseEffects)
+        ? (rawRule.elseEffects as Record<string, unknown>)
+        : undefined;
+    if (effectsObj) {
+      const effectKeys = Object.keys(effectsObj);
+      if (effectKeys.length >= 2) {
+        const missingElseKeys = effectKeys.filter((k) => {
+          if (elseEffectsObj && k in elseEffectsObj) return false;
+          const v = effectsObj[k];
+          const isAutoReversible =
+            (k === 'hidden' && v === false) ||
+            (k === 'disabled' && v === false) ||
+            (k === 'readonly' && v === false) ||
+            (k === 'required' && v === true);
+          return !isAutoReversible;
+        });
+        if (missingElseKeys.length > 0) {
+          pushIssue(
+            `多效果联动规则 ${rule.id} 的 effects 含非自动回退键（${missingElseKeys.join(', ')}）但未显式声明对应 elseEffects，条件不成立时可能无法按预期恢复，建议补充 elseEffects`,
             'reactive-linkage',
           );
         }
@@ -1011,6 +1080,72 @@ export function verifyWorkspaceSchemaIssues(
       '检测到 initPage 方法与非空 vars.allData、空初值 vars.tableData，但未绑定 root.on.aigenReady（首屏预览不会自动执行 initPage），请在根节点配置 on.aigenReady: [{ type: "custom", methodName: "initPage" }]',
       'table-pagination',
     );
+  }
+
+  // 语义契约 11：多表单重名 field 软提醒（建议使用 forms.<name>.<field> 避免歧义）
+  for (const [fieldName, owners] of formFieldOwners.entries()) {
+    if (owners.length >= 2) {
+      const ownerDesc = owners
+        .map((o) =>
+          o.formName ? `${o.formName}(#${o.formId})` : `#${o.formId}`,
+        )
+        .join(' / ');
+      pushIssue(
+        `检测到多个表单存在重名字段 "${fieldName}"（${ownerDesc}），跨表单条件或联动请显式使用 forms.<formName>.${fieldName} 语法以避免歧义`,
+        'reactive-linkage',
+      );
+    }
+  }
+
+  // 语义契约 12：新增/编辑弹窗含表单但缺少 resetData()/replaceData()
+  const hasModalCrudMethod = [...methodNames].some((n) =>
+    /openCreate|closeModal|submitForm/i.test(n),
+  );
+  if (hasModalCrudMethod) {
+    const hasFormResetOrReplace = /\.(?:resetData|replaceData)\s*\(/.test(
+      allMethodCode,
+    );
+    const hasFormInModal = (node: ComponentSchema): boolean => {
+      if (node.type === 'form') return true;
+      if (Array.isArray(node.children) && node.children.some(hasFormInModal)) {
+        return true;
+      }
+      if (node.slots && typeof node.slots === 'object') {
+        for (const list of Object.values(node.slots)) {
+          if (Array.isArray(list) && list.some(hasFormInModal)) return true;
+        }
+      }
+      return false;
+    };
+    if (!hasFormResetOrReplace) {
+      for (const modal of modalNodes) {
+        if (hasFormInModal(modal)) {
+          pushIssue(
+            `弹窗 modal#${modal.id ?? '?'} 内包含表单且页面存在新增/编辑流程方法（openCreate/closeModal/submitForm），但未调用 form.resetData() 或 form.replaceData()，会导致隐藏/残留字段串脏数据`,
+            'modal-detail-ui',
+          );
+        }
+      }
+    }
+  }
+
+  // 语义契约 13：删除方法直接修改表格/数组数据但未调用 $confirm 二次确认
+  for (const [mName, def] of Object.entries(methodsMap)) {
+    if (!def || def.type !== 'JSFunction' || typeof def.value !== 'string') {
+      continue;
+    }
+    if (!/^(?:batch)?(?:remove|delete)/i.test(mName)) continue;
+    const mutatesTableData =
+      /\.splice\s*\(|\.filter\s*\(|\bthis\.vars\.\w*(?:data|list|rows|items|records|table)\w*\s*=|\bthis\.setVar\s*\(/i.test(
+        def.value,
+      );
+    const usesConfirm = /\$confirm\s*\(/.test(def.value);
+    if (mutatesTableData && !usesConfirm) {
+      pushIssue(
+        `删除方法 ${mName} 直接修改了列表/表格数据但未调用 await this.$confirm({ title, content, danger: true }) 进行删除二次确认`,
+        'page-methods-vars',
+      );
+    }
   }
 
   return issues.slice(0, 12);

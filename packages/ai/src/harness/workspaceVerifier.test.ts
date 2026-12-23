@@ -1050,4 +1050,214 @@ describe('verifyWorkspaceSchema', () => {
     ).toBe(true);
     expect(issues.some((i) => i.message.includes('cell_status'))).toBe(false);
   });
+
+  it('检测新增/编辑弹窗表单缺失 resetData()/replaceData()', () => {
+    const baseSchema: PageSchema = {
+      methods: {
+        closeModal: {
+          type: 'JSFunction',
+          value: 'function closeModal() { this.find("edit_modal").close(); }',
+        },
+        openCreate: {
+          type: 'JSFunction',
+          value: 'function openCreate() { this.find("edit_modal").open(); }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              children: [
+                {
+                  children: [
+                    { field: 'name', id: 'f_name', input: true, type: 'input' },
+                  ],
+                  id: 'edit_form',
+                  props: { name: 'editForm' },
+                  type: 'form',
+                },
+              ],
+              id: 'edit_modal',
+              label: '新增工单',
+              type: 'modal',
+            },
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+
+    const badIssues = verifyWorkspaceSchemaIssues(baseSchema, noopConfig);
+    expect(
+      badIssues.some(
+        (i) =>
+          i.message.includes('edit_modal') &&
+          i.message.includes('resetData()') &&
+          i.recommendedSkill === 'modal-detail-ui',
+      ),
+    ).toBe(true);
+
+    const fixedSchema: PageSchema = {
+      ...baseSchema,
+      methods: {
+        ...baseSchema.methods,
+        openCreate: {
+          type: 'JSFunction',
+          value:
+            'function openCreate() { this.find("edit_form").resetData(); this.find("edit_modal").open(); }',
+        },
+      },
+    };
+    const fixedIssues = verifyWorkspaceSchemaIssues(fixedSchema, noopConfig);
+    expect(fixedIssues.some((i) => i.message.includes('resetData()'))).toBe(
+      false,
+    );
+  });
+
+  it('检测多表单重名 field 并提示使用 forms.<formName>.<field>', () => {
+    const schema = {
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              children: [
+                {
+                  field: 'status',
+                  id: 'q_status',
+                  input: true,
+                  type: 'select',
+                },
+              ],
+              id: 'query_form',
+              props: { name: 'queryForm' },
+              type: 'form',
+            },
+            {
+              children: [
+                {
+                  field: 'status',
+                  id: 'e_status',
+                  input: true,
+                  type: 'select',
+                },
+              ],
+              id: 'edit_form',
+              props: { name: 'editForm' },
+              type: 'form',
+            },
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('status') &&
+          i.message.includes('forms.<formName>.status') &&
+          i.recommendedSkill === 'reactive-linkage',
+      ),
+    ).toBe(true);
+  });
+
+  it('检测多效果 reactiveRules 在非自动回退键上缺失显式 elseEffects', () => {
+    const schema = {
+      methods: {},
+      reactiveRules: [
+        {
+          condition: {
+            logic: 'AND',
+            items: [{ field: 'vip', operator: '==', value: 'yes' }],
+          },
+          effects: { computedValue: 100, hidden: false },
+          id: 'r_ambiguous',
+          targetField: 'discount',
+        },
+        {
+          condition: {
+            logic: 'AND',
+            items: [{ field: 'vip', operator: '==', value: 'yes' }],
+          },
+          effects: { hidden: false, required: true },
+          id: 'r_auto_ok',
+          targetField: 'discount',
+        },
+        {
+          condition: {
+            logic: 'AND',
+            items: [{ field: 'vip', operator: '==', value: 'yes' }],
+          },
+          effects: { computedValue: 100, hidden: false },
+          elseEffects: { computedValue: 0, hidden: true },
+          id: 'r_explicit_ok',
+          targetField: 'discount',
+        },
+      ],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            { field: 'vip', id: 'f_vip', input: true, type: 'select' },
+            {
+              field: 'discount',
+              id: 'f_discount',
+              input: true,
+              type: 'number',
+            },
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('r_ambiguous') &&
+          i.message.includes('computedValue') &&
+          i.recommendedSkill === 'reactive-linkage',
+      ),
+    ).toBe(true);
+    expect(issues.some((i) => i.message.includes('r_auto_ok'))).toBe(false);
+    expect(issues.some((i) => i.message.includes('r_explicit_ok'))).toBe(false);
+  });
+
+  it('检测 remove*/delete* 方法修改表格数据但未调用 $confirm', () => {
+    const schema = {
+      methods: {
+        batchDeleteRows: {
+          type: 'JSFunction',
+          value:
+            'function batchDeleteRows() { this.vars.allData = this.vars.allData.filter((r) => !this.vars.selectedRowKeys.includes(r.id)); }',
+        },
+        removeRowSafe: {
+          type: 'JSFunction',
+          value:
+            'async function removeRowSafe(row) { const ok = await this.$confirm({ title: "确认删除", danger: true }); if (!ok) return; this.vars.allData = this.vars.allData.filter((r) => r.id !== row.id); }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [{ id: 'root', type: 'page', children: [] }],
+      vars: { allData: [], selectedRowKeys: [] },
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('batchDeleteRows') &&
+          i.message.includes('$confirm') &&
+          i.recommendedSkill === 'page-methods-vars',
+      ),
+    ).toBe(true);
+    expect(issues.some((i) => i.message.includes('removeRowSafe'))).toBe(false);
+  });
 });
