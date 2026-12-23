@@ -7,7 +7,6 @@ export async function ignores(): Promise<Linter.Config[]> {
         '**/node_modules',
         '**/dist',
         '**/docs',
-        '**/__test__',
         '**/dist-*',
         '**/*-dist',
         '**/.husky',

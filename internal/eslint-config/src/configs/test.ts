@@ -12,6 +12,7 @@ export async function test(): Promise<Linter.Config[]> {
   return [
     {
       files: [
+        `**/__test__/**/*.?([cm])[jt]s?(x)`,
         `**/__tests__/**/*.?([cm])[jt]s?(x)`,
         `**/*.spec.?([cm])[jt]s?(x)`,
         `**/*.test.?([cm])[jt]s?(x)`,
@@ -28,6 +29,7 @@ export async function test(): Promise<Linter.Config[]> {
         },
       },
       rules: {
+        '@typescript-eslint/no-explicit-any': 'off',
         'no-console': 'off',
         'node/prefer-global/process': 'off',
         'test/consistent-test-it': [
@@ -38,7 +40,7 @@ export async function test(): Promise<Linter.Config[]> {
         'test/no-import-node-test': 'error',
         'test/no-only-tests': 'error',
         'test/prefer-hooks-in-order': 'error',
-        'test/prefer-lowercase-title': 'error',
+        'test/prefer-lowercase-title': 'off',
       },
     },
   ];
