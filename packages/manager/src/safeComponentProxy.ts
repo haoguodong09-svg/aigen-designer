@@ -1,6 +1,31 @@
+import type { ComponentSchema } from '@aigen-designer/types';
+
+import { findSchemaById } from '@aigen-designer/utils';
+
+export interface SafeProxyPageManager {
+  enqueuePendingOperation?: (
+    componentId: string,
+    op: { args: unknown[]; methodName: string; timestamp: number },
+  ) => void;
+  findInstance?: (
+    query: string,
+    by?: string,
+    scopeName?: string,
+  ) => null | undefined | { exposed?: null | Record<string, unknown> };
+  forms?: { value?: Record<string, Record<string, unknown>> };
+  pageSchema?: { schemas?: ComponentSchema[] };
+  replaceFormData?: (data: Record<string, unknown>, formName?: string) => void;
+  resetFormData?: (formName?: string) => void;
+  setFormData?: (
+    data: Record<string, unknown>,
+    formName?: string,
+    options?: { replace?: boolean },
+  ) => void;
+}
+
 export interface SafeProxyOptions {
   componentId: string;
-  pageManager: any;
+  pageManager: SafeProxyPageManager;
   scopeName?: string;
 }
 
@@ -19,15 +44,32 @@ export const SAFE_GETTER_DEFAULTS: Record<string, () => unknown> = {
 };
 
 /**
+ * 解析未挂载表单节点对应的 formName，以便安全代理直通 pageManager.forms 响应式存储
+ */
+function resolveUnmountedFormName(
+  componentId: string,
+  pageManager: SafeProxyPageManager,
+): null | string {
+  const schemas = pageManager?.pageSchema?.schemas;
+  if (!Array.isArray(schemas) || schemas.length === 0) return null;
+  const schema = findSchemaById(schemas, componentId);
+  if (!schema || schema.type !== 'form') return null;
+  const rawName = schema.props?.name ?? schema.name;
+  return typeof rawName === 'string' && rawName.trim()
+    ? rawName.trim()
+    : 'default';
+}
+
+/**
  * 创建生命周期受控的组件安全代理
  * - 拦截 Promise Thenable 与 Symbol 探测，杜绝死锁挂起
  * - 区分 Getter 类型安全中立回退与命令式 Action 状态，规避 TypeError
- * - 未挂载状态支持操作待决排队与安全回放
+ * - 未挂载状态支持操作待决排队与安全回放；未挂载表单直通 pageManager 响应式数据存储
  */
 export function createSafeComponentProxy(options: SafeProxyOptions) {
   const { componentId, pageManager, scopeName = 'default' } = options;
 
-  return new Proxy({} as any, {
+  return new Proxy({} as Record<string, unknown>, {
     get(_target, propKey: string | symbol) {
       // 1. 拦截 Promise Thenable 与 Symbol 属性，根绝死锁挂起
       if (propKey === 'then' || typeof propKey === 'symbol') {
@@ -52,7 +94,21 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
         return exposedItem;
       }
 
-      // 3. 实例未挂载或方法未暴露时的安全降级处理
+      // 3. 未挂载表单节点：同步读写 pageManager 表单 store，避免打开弹窗瞬间 getData() 返回 Promise/空对象
+      const unmountedFormName = liveInstance
+        ? null
+        : resolveUnmountedFormName(componentId, pageManager);
+
+      if (
+        unmountedFormName !== null &&
+        (stringKey === 'getData' || stringKey === 'getFormData')
+      ) {
+        return () =>
+          (pageManager.forms?.value?.[unmountedFormName] as
+            | Record<string, unknown>
+            | undefined) ?? {};
+      }
+
       // 策略 A: 若为查询型 Getter 方法，返回类型安全的中立值，防止下游 TypeError
       if (stringKey in SAFE_GETTER_DEFAULTS) {
         return async () => SAFE_GETTER_DEFAULTS[stringKey]();
@@ -62,6 +118,7 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
       const QUEUEABLE_COMMANDS = [
         'setValue',
         'setData',
+        'replaceData',
         'resetData',
         'clearValidate',
         'setFormData',
@@ -70,6 +127,34 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
       ];
       if (!liveInstance && QUEUEABLE_COMMANDS.includes(stringKey)) {
         return async (...args: unknown[]) => {
+          // 未挂载表单立即同步写入 store，确保紧随其后的 getData()/计算方法同步可见，再入队回放校验同步
+          if (unmountedFormName !== null) {
+            if (
+              stringKey === 'setData' &&
+              args[0] &&
+              typeof args[0] === 'object' &&
+              typeof pageManager.setFormData === 'function'
+            ) {
+              pageManager.setFormData(
+                args[0] as Record<string, unknown>,
+                unmountedFormName,
+                args[1] as undefined | { replace?: boolean },
+              );
+            } else if (
+              stringKey === 'replaceData' &&
+              typeof pageManager.replaceFormData === 'function'
+            ) {
+              pageManager.replaceFormData(
+                (args[0] as Record<string, unknown>) ?? {},
+                unmountedFormName,
+              );
+            } else if (
+              stringKey === 'resetData' &&
+              typeof pageManager.resetFormData === 'function'
+            ) {
+              pageManager.resetFormData(unmountedFormName);
+            }
+          }
           console.warn(
             `[Aigen Proxy]: Component '${componentId}' unmounted (v-if). Enqueuing operation '${stringKey}' for replay.`,
           );

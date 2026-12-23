@@ -12,20 +12,39 @@ import {
 } from '@aigen-designer/utils';
 
 export interface ActionExecutionOptions {
-  formulaEngine?: any;
-  funcs?: any;
+  formulaEngine?: {
+    calculate: (
+      expression: string,
+      context?: Record<string, unknown>,
+    ) => unknown;
+  };
+  funcs?: { value: Record<string, (...args: never[]) => unknown> };
   getFormData?: () => Record<string, unknown>;
-  pageEventBus?: any;
-  pageManager?: any;
-  pluginManager?: any;
-  vars?: any;
+  pageEventBus?: { emit?: (event: string, ...args: unknown[]) => unknown };
+  pageManager?: {
+    find?: (id: string, queryField?: string, scopeName?: string) => unknown;
+    request?: (
+      url: string,
+      options: {
+        body?: unknown;
+        headers?: Record<string, string>;
+        method?: string;
+      },
+    ) => Promise<unknown>;
+  };
+  pluginManager?: {
+    publicMethods?: {
+      methodsMap?: Record<string, { handler?: (...args: never[]) => unknown }>;
+    };
+  };
+  vars?: { value?: Record<string, unknown> };
 }
 
 function isPromise(val: unknown): val is Promise<unknown> {
   return (
     val !== null &&
     typeof val === 'object' &&
-    typeof (val as any).then === 'function'
+    typeof (val as { then?: unknown }).then === 'function'
   );
 }
 
@@ -364,7 +383,9 @@ export class ActionExecutionEngine {
           return undefined;
         }
 
-        const method = component[action.methodName];
+        const method = (component as Record<string, unknown>)[
+          action.methodName
+        ];
         if (typeof method !== 'function') {
           console.warn(
             `[Aigen：组件${targetId}]不存在函数方法 '${action.methodName}'`,
@@ -372,13 +393,13 @@ export class ActionExecutionEngine {
           return undefined;
         }
 
-        return method(...args);
+        return (method as (...methodArgs: unknown[]) => unknown)(...args);
       }
 
       case 'custom': {
         const customFunc = this.options.funcs?.value?.[action.methodName];
         if (typeof customFunc === 'function') {
-          return customFunc(...args);
+          return (customFunc as (...fnArgs: unknown[]) => unknown)(...args);
         }
         console.warn(`[Aigen：自定义函数(${action.methodName})]未定义`);
         return undefined;
@@ -429,7 +450,9 @@ export class ActionExecutionEngine {
             action.methodName
           ];
         if (typeof publicMethod?.handler === 'function') {
-          return publicMethod.handler(...args);
+          return (publicMethod.handler as (...fnArgs: unknown[]) => unknown)(
+            ...args,
+          );
         }
         console.warn(`[Aigen：公共函数(${action.methodName})]未注册`);
         return undefined;
@@ -485,8 +508,17 @@ export class ActionExecutionEngine {
             text?: unknown;
           })
         : undefined;
+    const eventArgs = maybeRowCtx ? fallbackArgs.slice(0, -1) : fallbackArgs;
+    const jsEventPayload =
+      eventArgs.length > 0
+        ? eventArgs[0]
+        : Array.isArray(_ctx.triggerEvent)
+          ? _ctx.triggerEvent[0]
+          : _ctx.triggerEvent;
     const bindingCtx = {
       ...createPropBindingScope({
+        $event: jsEventPayload,
+        event: jsEventPayload,
         formData: (formulaContext.formData as Record<string, unknown>) ?? {},
         funcs: this.options.funcs?.value ?? {},
         record: maybeRowCtx?.record,
@@ -519,10 +551,12 @@ export class ActionExecutionEngine {
             `[Aigen Action]: 表格插槽动作(${action.methodName || action.type})传入了裸字符串 "${trimmed}"，已按行作用域自动解析；建议改为 { "type": "JSExpression", "value": "${trimmed}" }`,
           );
           if (!match[2]) return rootVal;
-          let cur: any = rootVal;
+          let cur: unknown = rootVal;
           for (const seg of match[2].split('.')) {
-            if (cur === null || cur === undefined) return undefined;
-            cur = cur[seg];
+            if (cur === null || cur === undefined || typeof cur !== 'object') {
+              return undefined;
+            }
+            cur = (cur as Record<string, unknown>)[seg];
           }
           return cur;
         }
