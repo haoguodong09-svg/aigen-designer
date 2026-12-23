@@ -379,17 +379,20 @@ export function createBuiltinTools(
       domain: 'plan',
       execute(args, ctx) {
         const rawSteps = Array.isArray(args.steps) ? args.steps : [];
-        const steps: HarnessPlanStep[] = rawSteps.map((s: any, idx) => ({
-          id: String(s?.id ?? `step_${idx + 1}`),
-          note: typeof s?.note === 'string' ? s.note : undefined,
-          status:
-            s?.status === 'in_progress' ||
-            s?.status === 'completed' ||
-            s?.status === 'blocked'
-              ? s.status
-              : 'pending',
-          title: String(s?.title ?? `步骤 ${idx + 1}`),
-        }));
+        const steps: HarnessPlanStep[] = rawSteps.map((raw, idx) => {
+          const s = (raw ?? {}) as Record<string, unknown>;
+          return {
+            id: String(s.id ?? `step_${idx + 1}`),
+            note: typeof s.note === 'string' ? s.note : undefined,
+            status:
+              s.status === 'in_progress' ||
+              s.status === 'completed' ||
+              s.status === 'blocked'
+                ? s.status
+                : 'pending',
+            title: String(s.title ?? `步骤 ${idx + 1}`),
+          };
+        });
         ctx.onUpdatePlan(steps);
         return { data: { count: steps.length, steps }, ok: true };
       },
@@ -808,7 +811,7 @@ export function createBuiltinTools(
           targetId: { description: '目标节点 ID，默认为 root', type: 'string' },
           items: {
             description:
-              '待插入的节点数组，每项可传 id/type/label/field/props/rules/on/children 或完整 node 对象',
+              '待插入的节点数组（建议单次控制在 6~10 个节点以内，复杂页面按区块分批插入以防输出截断），每项可传 id/type/label/field/props/rules/on/children 或完整 node 对象',
             type: 'array',
             items: {
               properties: {

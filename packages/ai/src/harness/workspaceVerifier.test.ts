@@ -37,11 +37,11 @@ describe('verifyWorkspaceSchema', () => {
                 type: 'datetime',
               },
               type: 'date',
-            } as any,
+            },
           ],
         },
       ],
-    } as PageSchema;
+    } as unknown as PageSchema;
 
     const warnings = verifyWorkspaceSchema(schema, noopConfig);
     expect(warnings.some((w) => w.includes('this.$form'))).toBe(true);
@@ -73,36 +73,36 @@ describe('verifyWorkspaceSchema', () => {
                 click: { methodName: 'validMethod', type: 'custom' },
               },
               type: 'button',
-            } as any,
+            },
             {
               id: 'btn_bad_type',
               on: {
                 click: [{ type: 'action', value: 'validMethod' }],
               },
               type: 'button',
-            } as any,
+            },
             {
               id: 'btn_missing_method',
               on: {
                 click: [{ methodName: 'noSuchMethod', type: 'custom' }],
               },
               type: 'button',
-            } as any,
+            },
             {
               id: 'leave_form',
               type: 'form',
-            } as any,
+            },
             {
               id: 'btn_ok',
               on: {
                 click: [{ methodName: 'validMethod', type: 'custom' }],
               },
               type: 'button',
-            } as any,
+            },
           ],
         },
       ],
-    } as PageSchema;
+    } as unknown as PageSchema;
 
     const warnings = verifyWorkspaceSchema(schema, noopConfig);
     expect(
@@ -144,14 +144,14 @@ describe('verifyWorkspaceSchema', () => {
                 text: '{{ state.leaveDuration }}',
               },
               type: 'text',
-            } as any,
+            },
           ],
         },
       ],
       vars: {
         leaveDuration: 0,
       },
-    } as PageSchema;
+    } as unknown as PageSchema;
 
     const warnings = verifyWorkspaceSchema(schema, noopConfig);
     expect(
@@ -271,7 +271,7 @@ describe('verifyWorkspaceSchema', () => {
           effects: [{ type: 'visible', value: true }],
           id: 'r_bad',
           targetField: 'taxNo',
-        } as any,
+        },
       ],
       schemas: [
         {
@@ -289,7 +289,7 @@ describe('verifyWorkspaceSchema', () => {
           ],
         },
       ],
-    } as PageSchema;
+    } as unknown as PageSchema;
 
     const warnings = verifyWorkspaceSchema(schema, noopConfig);
     expect(
@@ -723,20 +723,20 @@ describe('verifyWorkspaceSchema', () => {
           effects: [{ type: 'visible' }],
           id: 'r_invalid',
           targetField: 'missing_target',
-        } as any,
+        },
       ],
       schemas: [
         {
           id: 'root',
           type: 'page',
           children: [
-            { id: 'fi_1', type: 'form-item' } as any,
+            { id: 'fi_1', type: 'form-item' },
             {
               id: 't_1',
               props: { pagination: true, paginationConfig: { total: 20 } },
               type: 'table',
-            } as any,
-            { id: 'm_1', label: '模态框', props: {}, type: 'modal' } as any,
+            },
+            { id: 'm_1', label: '模态框', props: {}, type: 'modal' },
           ],
         },
       ],
@@ -1259,5 +1259,265 @@ describe('verifyWorkspaceSchema', () => {
       ),
     ).toBe(true);
     expect(issues.some((i) => i.message.includes('removeRowSafe'))).toBe(false);
+  });
+
+  it('检测表格插槽内可编辑输入控件缺失 props.value JSExpression 绑定（N2）', () => {
+    const schema = {
+      methods: {
+        onPriceChange: {
+          type: 'JSFunction',
+          value: 'function onPriceChange() {}',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'detail_table',
+              props: {
+                columns: [
+                  {
+                    customSlot: true,
+                    dataIndex: 'qty',
+                    slotName: 'cell_qty',
+                    title: '数量',
+                  },
+                  {
+                    customSlot: true,
+                    dataIndex: 'price',
+                    slotName: 'cell_price',
+                    title: '单价',
+                  },
+                ],
+              },
+              slots: {
+                cell_price: [
+                  {
+                    field: 'price',
+                    id: 'cell_price_input',
+                    input: true,
+                    on: {
+                      change: [{ methodName: 'onPriceChange', type: 'custom' }],
+                    },
+                    props: {
+                      value: { type: 'JSExpression', value: 'row.price' },
+                    },
+                    type: 'number',
+                  },
+                ],
+                cell_qty: [
+                  {
+                    field: 'qty',
+                    id: 'cell_qty_input',
+                    input: true,
+                    props: {},
+                    type: 'number',
+                  },
+                ],
+              },
+              type: 'table',
+            },
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    expect(
+      issues.some(
+        (i) =>
+          i.message.includes('cell_qty_input') &&
+          i.recommendedSkill === 'table-pagination',
+      ),
+    ).toBe(true);
+    expect(issues.some((i) => i.message.includes('cell_price_input'))).toBe(
+      false,
+    );
+  });
+
+  it('检测实时计算方法 recalcTax 未绑定到任何输入控件 on.change 事件（N1）', () => {
+    const baseSchema = {
+      methods: {
+        recalcTax: {
+          type: 'JSFunction',
+          value: 'function recalcTax() { this.vars.taxAmount = 100; }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              field: 'amount',
+              id: 'pf_amount',
+              input: true,
+              props: {},
+              type: 'number',
+            },
+          ],
+        },
+      ],
+      vars: { taxAmount: 0 },
+    } as unknown as PageSchema;
+
+    const badIssues = verifyWorkspaceSchemaIssues(baseSchema, noopConfig);
+    expect(
+      badIssues.some(
+        (i) =>
+          i.message.includes('recalcTax') &&
+          i.recommendedSkill === 'page-methods-vars',
+      ),
+    ).toBe(true);
+
+    const fixedSchema = {
+      ...baseSchema,
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              field: 'amount',
+              id: 'pf_amount',
+              input: true,
+              on: {
+                change: [{ methodName: 'recalcTax', type: 'custom' }],
+              },
+              props: {},
+              type: 'number',
+            },
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+
+    const fixedIssues = verifyWorkspaceSchemaIssues(fixedSchema, noopConfig);
+    expect(fixedIssues.some((i) => i.message.includes('recalcTax'))).toBe(
+      false,
+    );
+  });
+
+  it('检测表格插槽内可编辑输入控件已绑定受控值但缺少 on.change 回写事件（R2-02）', () => {
+    const missingWritebackSchema = {
+      methods: {
+        recalcDetailAmounts: {
+          type: 'JSFunction',
+          value: 'function recalcDetailAmounts() {}',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'detail_table',
+              props: {
+                columns: [
+                  {
+                    customSlot: true,
+                    dataIndex: 'itemName',
+                    slotName: 'cell_itemName',
+                    title: '物资名称',
+                  },
+                ],
+                dataSource: { type: 'JSExpression', value: 'vars.detailList' },
+              },
+              slots: {
+                cell_itemName: [
+                  {
+                    field: 'cell_itemName_input',
+                    id: 'cell_itemName_input',
+                    input: true,
+                    props: {
+                      value: { type: 'JSExpression', value: 'row.itemName' },
+                    },
+                    type: 'input',
+                  },
+                ],
+              },
+              type: 'table',
+            },
+          ],
+        },
+      ],
+      vars: { detailList: [] },
+    } as unknown as PageSchema;
+
+    const badIssues = verifyWorkspaceSchemaIssues(
+      missingWritebackSchema,
+      noopConfig,
+    );
+    expect(
+      badIssues.some(
+        (i) =>
+          i.message.includes('cell_itemName_input') &&
+          i.message.includes('on.change'),
+      ),
+    ).toBe(true);
+
+    const fixedSchema = {
+      ...missingWritebackSchema,
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'detail_table',
+              props: {
+                columns: [
+                  {
+                    customSlot: true,
+                    dataIndex: 'itemName',
+                    slotName: 'cell_itemName',
+                    title: '物资名称',
+                  },
+                ],
+                dataSource: { type: 'JSExpression', value: 'vars.detailList' },
+              },
+              slots: {
+                cell_itemName: [
+                  {
+                    field: 'cell_itemName_input',
+                    id: 'cell_itemName_input',
+                    input: true,
+                    on: {
+                      change: [
+                        {
+                          args: [
+                            { type: 'JSExpression', value: 'row.id' },
+                            'itemName',
+                            { type: 'JSExpression', value: '$event' },
+                          ],
+                          methodName: 'recalcDetailAmounts',
+                          type: 'custom',
+                        },
+                      ],
+                    },
+                    props: {
+                      value: { type: 'JSExpression', value: 'row.itemName' },
+                    },
+                    type: 'input',
+                  },
+                ],
+              },
+              type: 'table',
+            },
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+
+    const fixedIssues = verifyWorkspaceSchemaIssues(fixedSchema, noopConfig);
+    expect(
+      fixedIssues.some((i) => i.message.includes('cell_itemName_input')),
+    ).toBe(false);
   });
 });

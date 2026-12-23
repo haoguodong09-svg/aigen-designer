@@ -26,6 +26,8 @@ export const TABLE_PAGINATION_SKILL: SkillDefinition = {
     '9. **自定义列插槽存放位置（严禁放 `node.children`！）**：凡是 `columns` 中配置了 `customSlot: true` 与 `slotName`（如 `"cell_amount"`、`"cell_action"`）的列，其单元格节点**必须**放在 **`node.slots[slotName]`** 中（例如 `"slots": { "cell_amount": [...], "cell_action": [...] }`），**严禁**放进 `node.children`（Antd `table.vue` **不会**将 `table.children` 渲染进单元格，放错会导致整列空白）。',
     '',
     '10. **无标题布局 `card` 包装器**：`card` 组件默认会把 `label`（当未传 `props.title` 时）渲染为可见卡片标题；包裹 KPI 行、查询栏或表格且不需要可见卡片头的布局 `card`，**必须显式设置 `props.title: ""`**，并将页面级 H1 标题置于 KPI 行上方。',
+    '',
+    '11. **表格行内可编辑单元格插槽契约（含文本列）**：在 `table.slots[slotName]` 内放置**任意**可编辑输入控件（`input`/`number`/`select`/`date`/`switch`）时，**必须**同时满足：① `props.value: { "type": "JSExpression", "value": "row.<字段名>" }`（与 mock/DTO 键严格一致，严禁仅靠 `field` 导致回显为 0 或跨行串值）；② 绑定 `on.change` 传入 `[{ "type": "JSExpression", "value": "row.id" }, "<字段名>", { "type": "JSExpression", "value": "$event" }]` 写回列表变量并重算行金额与合计（方法内统一用 `const nextVal = rawVal && typeof rawVal === "object" && "target" in rawVal ? rawVal.target?.value : rawVal` 兼容 Antd `Input` 的 `Event` 与 `InputNumber` 的直传数值；金额使用 `Math.round(val * 100) / 100` 消除浮点尾差）。',
   ].join('\n'),
   id: 'table-pagination',
   keywords: [

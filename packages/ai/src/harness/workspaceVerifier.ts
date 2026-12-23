@@ -162,6 +162,7 @@ export function verifyWorkspaceSchemaIssues(
   >();
   const modalNodes: ComponentSchema[] = [];
   const paginationChangeMethods = new Set<string>();
+  const inputChangeBoundMethods = new Set<string>();
   let hasAigenReadyHook = false;
   const queryForms: Array<{
     fields: string[];
@@ -219,6 +220,12 @@ export function verifyWorkspaceSchemaIssues(
               pushIssue(
                 `节点 ${nodeLabel} 的 on.${eventName} 引用了不存在的方法: ${action.methodName}`,
               );
+            } else if (
+              eventName === 'change' ||
+              eventName === 'input' ||
+              eventName === 'blur'
+            ) {
+              inputChangeBoundMethods.add(action.methodName);
             }
           }
           // 语义契约 7：表格插槽动作误将行变量写成裸字符串（如 args: ["row"]）
@@ -382,6 +389,37 @@ export function verifyWorkspaceSchemaIssues(
         `表格插槽内 tag#${node.id ?? '?'} 的 label 仍为静态占位 "${node.label}"，请改为 JSExpression 绑定 row 字段值`,
         'modal-detail-ui',
       );
+    }
+
+    // 语义契约 1.2：表格插槽内可编辑输入控件必须通过 JSExpression 绑定 props.value/modelValue 到 row 字段，且非只读/非禁用控件必须绑定 on.change/on.input/on.blur 回写
+    if (
+      insideTableSlot &&
+      (node.type === 'number' ||
+        node.type === 'input' ||
+        node.type === 'select' ||
+        node.type === 'date' ||
+        node.type === 'switch')
+    ) {
+      const hasControlledValue =
+        isJSExpressionObj(node.props?.value) ||
+        isJSExpressionObj(node.props?.modelValue);
+      if (!hasControlledValue) {
+        pushIssue(
+          `表格插槽内可编辑控件 ${node.type}#${node.id ?? '?'} 未通过 JSExpression 绑定 props.value 到当前行字段（如 { type: "JSExpression", value: "row.qty" }），会导致编辑回显为 0 或跨行串值`,
+          'table-pagination',
+        );
+      } else if (!node.props?.readonly && !node.props?.disabled) {
+        const hasWritebackEvent =
+          (Array.isArray(node.on?.change) && node.on.change.length > 0) ||
+          (Array.isArray(node.on?.input) && node.on.input.length > 0) ||
+          (Array.isArray(node.on?.blur) && node.on.blur.length > 0);
+        if (!hasWritebackEvent) {
+          pushIssue(
+            `表格插槽内可编辑控件 ${node.type}#${node.id ?? '?'} 已绑定受控值但缺少 on.change 回写事件（如传入 row.id、字段名、$event 更新列表变量），会导致输入后立即回弹无法提交`,
+            'table-pagination',
+          );
+        }
+      }
     }
 
     // 语义契约 1.5：alert 提示文案缺失（空 message 且无 description，或仅放在 children 中）
@@ -1143,6 +1181,32 @@ export function verifyWorkspaceSchemaIssues(
     if (mutatesTableData && !usesConfirm) {
       pushIssue(
         `删除方法 ${mName} 直接修改了列表/表格数据但未调用 await this.$confirm({ title, content, danger: true }) 进行删除二次确认`,
+        'page-methods-vars',
+      );
+    }
+  }
+
+  // 语义契约 14：实时计算方法（recalc*/calc*）未绑定到任何输入控件的 change/input/blur 事件
+  for (const [mName, def] of Object.entries(methodsMap)) {
+    if (!def || def.type !== 'JSFunction' || typeof def.value !== 'string') {
+      continue;
+    }
+    if (!/^(?:re)?calc(?:Tax|Amount|Total|Price|Summary|Detail)/i.test(mName)) {
+      continue;
+    }
+    const calledByChangeBound =
+      inputChangeBoundMethods.has(mName) ||
+      [...inputChangeBoundMethods].some((boundName) => {
+        const boundDef = methodsMap[boundName];
+        return Boolean(
+          boundDef &&
+            typeof boundDef.value === 'string' &&
+            new RegExp(`\\bthis\\.${mName}\\s*\\(`).test(boundDef.value),
+        );
+      });
+    if (!calledByChangeBound) {
+      pushIssue(
+        `计算方法 ${mName} 未绑定到任何输入控件的 on.change/on.input 事件（仅在提交或初始化调用会导致填写时税额/合计不实时更新），请为相关金额/税率/数量/单价输入控件绑定 on.change`,
         'page-methods-vars',
       );
     }

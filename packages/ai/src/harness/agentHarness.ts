@@ -1238,6 +1238,7 @@ export class AgentHarness {
         };
         const toolCalls: CanonicalToolCall[] = [];
         let turnUsage: TokenUsage | undefined;
+        let turnFinishReason: string | undefined;
         let hasEmittedVisibleContent = false;
         let assistantAdded = false;
         let transientRetries = 0;
@@ -1266,6 +1267,10 @@ export class AgentHarness {
               tools,
             })) {
               switch (evt.type) {
+                case 'done': {
+                  turnFinishReason = evt.finishReason;
+                  break;
+                }
                 case 'reasoning_delta': {
                   hasEmittedVisibleContent = true;
                   ensureAssistantAdded();
@@ -1505,6 +1510,7 @@ export class AgentHarness {
                   tc,
                   toolOutputMaxChars,
                   trace,
+                  turnFinishReason,
                 });
                 resultsByCallId.set(tc.id, outcome);
                 if (!pauseReason && outcome.pauseDecision) {
@@ -1531,6 +1537,7 @@ export class AgentHarness {
               tc: batch.call,
               toolOutputMaxChars,
               trace,
+              turnFinishReason,
             });
             resultsByCallId.set(batch.call.id, outcome);
             if (outcome.pauseDecision) {
@@ -1974,6 +1981,7 @@ export class AgentHarness {
     tc: CanonicalToolCall;
     toolOutputMaxChars: number;
     trace: HarnessRunTrace;
+    turnFinishReason?: string;
   }): Promise<ToolCallExecutionOutcome> {
     const {
       assistantId,
@@ -1987,6 +1995,7 @@ export class AgentHarness {
       tc,
       toolOutputMaxChars,
       trace,
+      turnFinishReason,
     } = args;
 
     const canonicalArgStr = canonicalizeArgs(tc.arguments);
@@ -2051,15 +2060,33 @@ export class AgentHarness {
         ? (JSON.parse(tc.arguments) as Record<string, unknown>)
         : {};
     } catch {
-      const errText = `工具 ${tc.name} 参数 JSON 解析失败`;
+      const rawLen = tc.arguments?.length ?? 0;
+      const normalizedFinish = (turnFinishReason ?? '').toLowerCase();
+      const likelyTruncated =
+        normalizedFinish === 'length' ||
+        normalizedFinish === 'max_tokens' ||
+        (rawLen >= 1200 && !/[}\]]\s*$/.test(tc.arguments));
+      const chunkHint =
+        tc.name === 'batch_add_nodes'
+          ? '请将节点按区块拆分为多次调用（单次 batch_add_nodes 控制在 6~8 个节点以内，避免一次性写入超大嵌套树）'
+          : tc.name === 'batch_upsert_methods'
+            ? '请拆分为多次调用（单次 batch_upsert_methods 控制在 4~5 个方法以内）'
+            : '请缩小单次参数体积并拆分为多次小批量调用，切勿原样重发超大 JSON';
+      const errText = likelyTruncated
+        ? `工具 ${tc.name} 参数疑似因单轮输出上限被截断（已输出 ${rawLen} 字符，finishReason=${turnFinishReason || 'unknown'}），JSON 解析失败。${chunkHint}。`
+        : `工具 ${tc.name} 参数 JSON 解析失败（长度 ${rawLen} 字符），请检查 JSON 语法并适当缩小单次参数体积后重试。`;
       const errDecision = guard.recordToolError(`json:${tc.name}`);
+      const nudgeMessage =
+        errDecision.action === 'nudge'
+          ? errDecision.message
+          : likelyTruncated
+            ? `${tc.name} 上一次调用参数被截断。${chunkHint}。`
+            : undefined;
       return {
         errorSig: `json:${tc.name}`,
         madeProgress: false,
         mutated: false,
-        ...(errDecision.action === 'nudge'
-          ? { nudgeMessage: errDecision.message }
-          : {}),
+        ...(nudgeMessage ? { nudgeMessage } : {}),
         ...(errDecision.action === 'pause'
           ? {
               pauseDecision: {
@@ -2069,7 +2096,14 @@ export class AgentHarness {
             }
           : {}),
         toolMsg: {
-          content: JSON.stringify({ error: errText, ok: false }),
+          content: JSON.stringify({
+            argChars: rawLen,
+            error: errText,
+            ok: false,
+            ...(likelyTruncated
+              ? { recoveryHint: chunkHint, truncated: true }
+              : {}),
+          }),
           createdAt: Date.now(),
           id: `tool_${tc.id}`,
           role: 'tool',

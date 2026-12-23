@@ -98,7 +98,7 @@ function setupHarness(
     getComponentConfig: (type) =>
       type === 'button'
         ? {
-            component: {} as any,
+            component: {} as never,
             config: { attribute: [], event: [] },
             defaultSchema: { label: '按钮', props: {}, type: 'button' },
             groupName: '基础元素',
@@ -1425,7 +1425,7 @@ describe('agentHarness', () => {
       async *streamChat() {
         failCount += 1;
         throw new Error('HTTP 400: context_length_exceeded');
-        yield { content: '', type: 'text' } as StreamChunk;
+        yield { delta: '', type: 'text_delta' } as ProviderStreamEvent;
       },
       listModels: async () => [],
     };
