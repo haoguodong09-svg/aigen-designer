@@ -136,10 +136,13 @@ describe('antd modal 适配器设计态与运行态行为', () => {
       await nextTick();
       await new Promise((r) => setTimeout(r, 30));
       expect(document.body.querySelector('.ant-zoom-leave-active')).toBeNull();
-      expect(
-        (document.body.querySelector('.ant-modal-wrap') as HTMLElement | null)
-          ?.style.display,
-      ).toBe('none');
+      const closedWrap = document.body.querySelector(
+        '.ant-modal-wrap',
+      ) as HTMLElement | null;
+      // 默认 destroyOnClose: true 会直接卸载弹窗 DOM；未卸载时也必须处于 display: none
+      expect(closedWrap === null || closedWrap.style.display === 'none').toBe(
+        true,
+      );
 
       modalRef.value.open();
       await nextTick();

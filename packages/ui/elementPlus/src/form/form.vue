@@ -3,15 +3,20 @@ import type { ComponentSchema, FormDataModel } from '@aigen-designer/types';
 
 import { computed, nextTick, onMounted, ref, useAttrs } from 'vue';
 
-import { provideBuilderDisabled, useForm } from '@aigen-designer/hooks';
+import {
+  provideBuilderDisabled,
+  useForm,
+  usePageManager,
+} from '@aigen-designer/hooks';
 import { ElForm } from 'element-plus';
 
 interface FormInstance extends InstanceType<typeof ElForm> {
   getData?: () => FormDataModel;
   notifyFieldChange?: (field: string) => void;
   notifyFieldsChange?: (fields: string[]) => void;
+  replaceData?: (data: FormDataModel) => void;
   resetData: () => void;
-  setData?: (data: FormDataModel) => void;
+  setData?: (data: FormDataModel, opts?: { replace?: boolean }) => void;
 }
 
 defineOptions({
@@ -34,11 +39,15 @@ provideBuilderDisabled(computed(() => props.disabled));
 
 const form = ref<FormInstance | null>(null);
 let validationSeq = 0;
-const formName =
-  props.componentSchema?.props?.name ??
-  props.componentSchema?.name ??
-  ('default' as string);
-const { formData, formInstances } = useForm(formName);
+const reactiveFormName = computed(
+  () =>
+    props.componentSchema?.props?.name ??
+    props.componentSchema?.name ??
+    ('default' as string),
+);
+const formName = reactiveFormName.value;
+const pageManager = usePageManager();
+const { formData, formInstances } = useForm(reactiveFormName);
 
 /**
  * 获取表单数据
@@ -82,17 +91,53 @@ function notifyFieldChange(field: string) {
 }
 
 /**
+ * 清除校验状态
+ */
+function clearValidate(props?: string | string[]) {
+  if (typeof form.value?.clearValidate === 'function') {
+    form.value.clearValidate(props);
+  }
+}
+
+/**
  * 设置表单数据（对比实际变更键并同步校验状态）
  * @param data
+ * @param opts.replace 为 true 时先移除 data 中不存在的旧键（保持响应式对象引用不变）
  */
-function setData(data: FormDataModel) {
+function setData(data: FormDataModel, opts?: { replace?: boolean }) {
   if (!data || typeof data !== 'object') return;
+  const replace = opts?.replace === true;
   const changedKeys: string[] = [];
-  for (const key of Object.keys(data)) {
-    if (!Object.is(formData[key], data[key])) {
-      changedKeys.push(key);
+  if (replace) {
+    for (const key of Object.keys(formData)) {
+      if (!Object.prototype.hasOwnProperty.call(data, key)) {
+        changedKeys.push(key);
+      }
     }
-    formData[key] = data[key];
+    for (const key of Object.keys(data)) {
+      if (!Object.is(formData[key], data[key])) {
+        changedKeys.push(key);
+      }
+    }
+    if (typeof (pageManager as any)?.replaceFormData === 'function') {
+      (pageManager as any).replaceFormData(data, formName);
+    } else {
+      for (const key of Object.keys(formData)) {
+        if (!Object.prototype.hasOwnProperty.call(data, key)) {
+          delete formData[key];
+        }
+      }
+      for (const key of Object.keys(data)) {
+        formData[key] = data[key];
+      }
+    }
+  } else {
+    for (const key of Object.keys(data)) {
+      if (!Object.is(formData[key], data[key])) {
+        changedKeys.push(key);
+      }
+      formData[key] = data[key];
+    }
   }
   if (changedKeys.length > 0) {
     notifyFieldsChange(changedKeys);
@@ -100,10 +145,43 @@ function setData(data: FormDataModel) {
 }
 
 /**
- * 重置表单数据
+ * 全量替换表单数据（删除 data 中缺失的旧键，保持响应式对象引用）
+ */
+function replaceData(data: FormDataModel) {
+  setData(data ?? {}, { replace: true });
+}
+
+/**
+ * 原子重置表单数据至 schema 基线，并同步清除校验状态
  */
 function resetData() {
-  form.value?.resetFields();
+  validationSeq += 1;
+  // 先调用 UI 库 resetFields 清理内部状态，再以 schema 基线原子覆写 formData，
+  // 防止编辑态挂载时捕获的过期 initialValue 被 resetFields 回填覆盖基线。
+  if (typeof form.value?.resetFields === 'function') {
+    try {
+      form.value.resetFields();
+    } catch {
+      // 忽略动态卸载字段引起的 resetFields 异常
+    }
+  }
+  if (typeof (pageManager as any)?.resetFormData === 'function') {
+    (pageManager as any).resetFormData(formName);
+  } else {
+    const baseline =
+      typeof (pageManager as any)?.collectFormInitialData === 'function'
+        ? (pageManager as any).collectFormInitialData(formName)
+        : {};
+    for (const key of Object.keys(formData)) {
+      delete formData[key];
+    }
+    if (baseline && typeof baseline === 'object') {
+      for (const key of Object.keys(baseline)) {
+        formData[key] = baseline[key];
+      }
+    }
+  }
+  clearValidate();
 }
 
 /**
@@ -129,6 +207,7 @@ onMounted(async () => {
     formInstances.value[name] = form.value as any;
     form.value.getData = getData;
     form.value.setData = setData;
+    form.value.replaceData = replaceData;
     form.value.resetData = resetData;
     form.value.notifyFieldChange = notifyFieldChange;
     form.value.notifyFieldsChange = notifyFieldsChange;
@@ -164,10 +243,12 @@ const children = computed(() => {
 });
 
 defineExpose({
+  clearValidate,
   form,
   getData,
   notifyFieldChange,
   notifyFieldsChange,
+  replaceData,
   reset: resetData,
   resetData,
   setData,

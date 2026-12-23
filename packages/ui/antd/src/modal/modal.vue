@@ -15,6 +15,7 @@ const props = withDefaults(
     cancelText?: string;
     componentSchema?: ComponentSchema;
     defaultOpen?: boolean;
+    destroyOnClose?: boolean;
     fixedHeight?: boolean;
     footer?: boolean;
     hideConfirm?: boolean;
@@ -29,6 +30,7 @@ const props = withDefaults(
       type: 'modal',
     }),
     defaultOpen: false,
+    destroyOnClose: undefined,
     fixedHeight: true,
     footer: true,
     okText: '确定',
@@ -37,7 +39,13 @@ const props = withDefaults(
     width: undefined,
   },
 );
-const emits = defineEmits(['ok', 'close', 'update:modelValue', 'update:open']);
+const emits = defineEmits([
+  'ok',
+  'close',
+  'afterClose',
+  'update:modelValue',
+  'update:open',
+]);
 const versionArray = version.split('.');
 const firstNumber = Number.parseInt(versionArray[0]);
 
@@ -86,18 +94,48 @@ const designerDialogStyle = {
   width: 'auto',
 };
 
+const resolvedDestroyOnClose = computed(() => {
+  if (props.destroyOnClose !== undefined) {
+    return props.destroyOnClose;
+  }
+  const attrVal = attrs.destroyOnClose ?? attrs['destroy-on-close'];
+  if (typeof attrVal === 'boolean') {
+    return attrVal;
+  }
+  const schemaVal =
+    props.componentSchema?.props?.destroyOnClose ??
+    props.componentSchema?.props?.['destroy-on-close'];
+  if (typeof schemaVal === 'boolean') {
+    return schemaVal;
+  }
+  return true;
+});
+
 const getProps = computed<Record<string, any>>(() => {
   const {
+    afterClose: propAfterClose,
     'data-aigen-id': _dataId,
+    'destroy-on-close': _destroyKebab,
+    destroyOnClose: _destroyCamel,
     modelValue: _mv,
+    onAfterClose: _onAfterClose,
     open: _open,
     visible: _visible,
     ...restAttrs
   } = attrs as Record<string, any>;
 
+  const handleAfterClose = () => {
+    if (typeof propAfterClose === 'function') {
+      propAfterClose();
+    }
+    emits('afterClose');
+  };
+
   const baseProps: Record<string, any> = {
     ...restAttrs,
+    afterClose: handleAfterClose,
     confirmLoading: confirmLoading.value,
+    destroyOnClose: resolvedDestroyOnClose.value,
     footer: null,
     maskClosable: resolvedMaskClosable.value,
     'onUpdate:open': updateModelValue,

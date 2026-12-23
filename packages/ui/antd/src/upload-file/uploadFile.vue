@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import type { UploadFileLike } from '@aigen-designer/hooks';
 import type {
   UploadChangeParam,
   UploadFile,
@@ -7,16 +8,19 @@ import type {
 
 import { computed, nextTick, ref, useAttrs, watch } from 'vue';
 
+import { normalizeUploadModelValue } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import { getUUID } from '@aigen-designer/utils';
 import { Button, Form, message, Upload } from 'ant-design-vue';
 
 const props = withDefaults(
   defineProps<{
+    fileList?: UploadProps['fileList'];
     maxCount?: number;
-    modelValue?: string;
+    modelValue?: string | UploadFileLike[];
   }>(),
   {
+    fileList: undefined,
     maxCount: 99,
     modelValue: '',
   },
@@ -25,11 +29,11 @@ const props = withDefaults(
 const emits = defineEmits(['update:modelValue', 'change']);
 const formItemContext = Form.useInjectFormItemContext();
 const attrs = useAttrs();
-const fileList = ref<UploadProps['fileList']>([]);
+const innerFileList = ref<UploadProps['fileList']>([]);
 let urlString = '';
 
 watch(
-  () => fileList.value,
+  () => innerFileList.value,
   (list, oldList) => {
     const nextUrl = (list ?? [])
       .filter((file) => file.status === 'done' && file.url)
@@ -51,34 +55,41 @@ watch(
   },
   { deep: true },
 );
-// 处理传递进来的值
+// 处理传递进来的值（支持逗号分隔 URL 字符串、对象数组与 fallback fileList）
 watch(
-  () => props.modelValue,
-  (modelValue) => {
-    // urlString 等于 data 不进行处理
-    if (urlString === modelValue) return;
-
-    if (!modelValue) {
-      urlString = '';
-      fileList.value = [];
+  [() => props.modelValue, () => props.fileList],
+  ([modelValue, fallbackFileList]) => {
+    // 非空字符串且与内部 urlString 一致时不重复覆盖
+    if (
+      typeof modelValue === 'string' &&
+      modelValue.trim().length > 0 &&
+      urlString === modelValue
+    ) {
       return;
     }
 
-    if (modelValue && fileList.value) {
-      fileList.value = modelValue.split(',').map((url) => ({
-        name: url,
-        status: 'done',
-        uid: getUUID() as string,
-        url,
-      }));
-    }
+    const normalized = normalizeUploadModelValue(
+      modelValue,
+      fallbackFileList as undefined | UploadFileLike[],
+      {
+        defaultStatus: 'done',
+        getName: (url) => url,
+        makeUid: () => getUUID() as string,
+      },
+    ) as UploadProps['fileList'];
+
+    urlString = (normalized ?? [])
+      .filter((file) => file.status === 'done' && file.url)
+      .map((file) => file.url)
+      .join(',');
+    innerFileList.value = normalized;
   },
   { deep: true, immediate: true },
 );
 
 function handleUpdate(e: UploadProps['fileList']): void {
   nextTick(() => {
-    fileList.value = e;
+    innerFileList.value = e;
   });
 }
 
@@ -111,8 +122,14 @@ const handleChange = (info: UploadChangeParam): void => {
       info.file.response?.data ??
       info.file.url;
     if (!url || typeof url !== 'string') {
-      info.file.status = 'error';
-      message.error('上传失败：接口响应缺少文件地址（期望 data.url 或 data）');
+      // 仅当真实上传响应（response !== undefined）缺少地址时标记为 error；
+      // 预填的 status: 'done' 元数据条目保持 'done' 不被篡改。
+      if (info.file.response !== undefined) {
+        info.file.status = 'error';
+        message.error(
+          '上传失败：接口响应缺少文件地址（期望 data.url 或 data）',
+        );
+      }
       return;
     }
     info.file.url = url;
@@ -139,8 +156,10 @@ const beforeUpload = (): boolean | void => {
 const getUploadProps = computed<UploadProps>(() => {
   const {
     customRequest: attrCustomRequest,
+    fileList: _ignoredFileList,
     model: _ignoredModel,
     'onUpdate:modelValue': _ignoredUpdate,
+    'file-list': _ignoredFileListKebab,
     ...restAttrs
   } = attrs as Record<string, any>;
   const customRequest =
@@ -157,7 +176,7 @@ const getUploadProps = computed<UploadProps>(() => {
     },
     onChange: handleChange,
     onPreview: handlePreview,
-    'file-list': fileList.value,
+    'file-list': innerFileList.value,
     'onUpdate:file-list': handleUpdate,
   };
 });
@@ -177,7 +196,7 @@ function handlePreview(e: UploadFile): void {
     <Upload v-bind="getUploadProps">
       <Button
         class="flex items-center"
-        v-if="(fileList?.length ?? 0) < props.maxCount"
+        v-if="(innerFileList?.length ?? 0) < props.maxCount"
       >
         <span
           class="icon--aigen icon--aigen--cloud-upload-outlined text-lg"

@@ -11,6 +11,8 @@ export interface ConditionContext {
   event?: unknown[];
   /** 表单数据（formData 上下文） */
   formData?: Record<string, any>;
+  /** 具名表单数据映射（支持 forms.<formName>.<field> / <formName>.<field> 显式寻址） */
+  forms?: Record<string, unknown>;
   /** 页面状态变量（vars 上下文），条件求值支持显式 vars./$vars. 前缀及未命中 formData 时的回退读取 */
   vars?: Record<string, any>;
 }
@@ -126,8 +128,12 @@ function hasPath(obj: unknown, path: string): boolean {
 
 /**
  * 统一解析条件字段值：
- * - 显式前缀优先：$vars. / vars. -> context.vars；$formData. / formData. -> context.formData
- * - 无前缀：若路径存在于 context.formData（含空值/undefined）则优先返回表单字段，否则回退读取 context.vars
+ * - 显式前缀优先：$vars. / vars. -> context.vars；$formData. / formData. -> context.formData；
+ *   $forms. / forms. -> context.forms
+ * - 当 context.forms 存在且 field 形如 `<formName>.<field>`（<formName> 命中 context.forms 自有键）时，
+ *   优先从对应具名表单中读取
+ * - 无前缀：优先读取 context.formData；仅当 formData 取值 !== undefined 时遮蔽 context.vars，
+ *   避免 formData 中显式存在的 undefined 键误遮蔽 vars.*
  */
 function resolveConditionValue(
   field: string,
@@ -146,14 +152,39 @@ function resolveConditionValue(
   if (field.startsWith('formData.')) {
     return getValueByPath(context.formData ?? {}, field.slice(9));
   }
+  if (field.startsWith('$forms.')) {
+    return getValueByPath(context.forms ?? {}, field.slice(7));
+  }
+  if (field.startsWith('forms.')) {
+    return getValueByPath(context.forms ?? {}, field.slice(6));
+  }
+  if (context.forms && typeof context.forms === 'object') {
+    const dotIndex = field.indexOf('.');
+    if (dotIndex > 0) {
+      const formName = field.slice(0, dotIndex);
+      const subPath = field.slice(dotIndex + 1);
+      if (
+        subPath &&
+        Object.prototype.hasOwnProperty.call(context.forms, formName)
+      ) {
+        const namedForm = context.forms[formName];
+        if (namedForm && typeof namedForm === 'object') {
+          return getValueByPath(namedForm, subPath);
+        }
+      }
+    }
+  }
   if (context.formData !== undefined) {
     const formVal = getValueByPath(context.formData, field);
-    if (formVal !== undefined || hasPath(context.formData, field)) {
+    if (formVal !== undefined) {
       return formVal;
     }
   }
   if (context.vars && hasPath(context.vars, field)) {
-    return getValueByPath(context.vars, field);
+    const varVal = getValueByPath(context.vars, field);
+    if (varVal !== undefined) {
+      return varVal;
+    }
   }
   return undefined;
 }

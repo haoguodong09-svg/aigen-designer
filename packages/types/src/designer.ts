@@ -11,11 +11,33 @@ export interface TableMeta {
   tableRemark: string;
   tableType: string;
 }
+export interface DraftRecord {
+  baseSchemaHash: string;
+  previewSessionId?: string;
+  schema: PageSchema;
+  updatedAt: number;
+  version: 1;
+}
+
+export interface DraftStorageAdapter {
+  clear(key: string): void;
+  load(key: string): DraftRecord | null;
+  save(key: string, record: DraftRecord): boolean;
+}
+
 export interface DesignerProps {
+  /** 是否在存在未保存草稿变更时触发 beforeunload 提示（启用 draftKey 时默认为 true） */
+  beforeUnloadGuard?: boolean;
   canvasMode?: 'desktop' | 'mobile' | 'tablet';
   canvasPadding?: number | string;
   defaultSchema?: PageSchema;
   disabledZoom?: boolean;
+  /** 本地草稿持久化作用域键；传入后启用自动保存与恢复（默认不启用） */
+  draftKey?: string;
+  /** 草稿恢复模式：prompt（非阻塞恢复横幅，默认）或 silent（自动静默恢复） */
+  draftMode?: 'prompt' | 'silent';
+  /** 自定义草稿存储适配器；默认使用带 TTL 与配额淘汰的 localStorage 适配器 */
+  draftStorage?: DraftStorageAdapter;
   draggable?: boolean;
   formMode?: boolean;
   hiddenHeader?: boolean;

@@ -1,5 +1,6 @@
 import type {
   ComponentDerivedState,
+  ComponentSchema,
   PageSchema,
   ReactiveRule,
 } from '@aigen-designer/types';
@@ -73,35 +74,47 @@ export function createReactiveEngine(
   ];
 
   function getScopeKeys(targetField: string, scopeName = 'default'): string[] {
-    return [`${scopeName}:${targetField}`, targetField];
+    if (scopeName && scopeName !== 'default') {
+      // 具名表单严格作用域隔离：绝不写入裸 targetField 键，防止跨表单状态串扰
+      return [`${scopeName}:${targetField}`];
+    }
+    return [`default:${targetField}`, targetField];
   }
+
+  const REVERSE_BOOLEAN_DEFAULTS: Partial<
+    Record<keyof ComponentDerivedState, { fallback: boolean; when: boolean }>
+  > = {
+    disabled: { fallback: true, when: false },
+    hidden: { fallback: true, when: false },
+    readonly: { fallback: true, when: false },
+    required: { fallback: false, when: true },
+  };
 
   /**
    * 推断未命中条件时的反向默认效应（elseEffects）：
-   * 1. 优先使用规则显式声明的 rule.elseEffects；
-   * 2. 向后兼容存量已保存的单效应条件规则（仅含 hidden:false / disabled:false / readonly:false），
-   *    避免目标组件默认本就可见/可用/可编辑导致「选某项时显示/启用/可编辑」沦为空操作。
+   * 1. 支持多效应规则：对未在 rule.elseEffects 中显式声明的布尔切换键
+   *    （hidden / disabled / readonly / required）自动推断反向默认值
+   *    （如 { hidden: false, required: true } → { hidden: true, required: false }）；
+   * 2. rule.elseEffects 显式声明的键优先覆盖推断值。
    */
   function resolveFallbackEffects(
     rule: ReactiveRule,
   ): null | ReactiveRule['elseEffects'] {
     if (!rule.condition) return null;
-    if (rule.elseEffects) return rule.elseEffects;
-    const effectEntries = Object.entries(rule.effects ?? {}).filter(
-      ([, v]) => v !== undefined,
-    );
-    if (effectEntries.length !== 1) return null;
-    const [onlyKey, onlyValue] = effectEntries[0];
-    if (onlyKey === 'hidden' && onlyValue === false) {
-      return { hidden: true };
+    const inferred: NonNullable<ReactiveRule['elseEffects']> = {};
+    const effects = rule.effects ?? {};
+    for (const [key, spec] of Object.entries(REVERSE_BOOLEAN_DEFAULTS)) {
+      if (!spec) continue;
+      const typedKey = key as keyof typeof REVERSE_BOOLEAN_DEFAULTS;
+      if (effects[typedKey] === spec.when) {
+        (inferred as Record<string, unknown>)[typedKey] = spec.fallback;
+      }
     }
-    if (onlyKey === 'disabled' && onlyValue === false) {
-      return { disabled: true };
-    }
-    if (onlyKey === 'readonly' && onlyValue === false) {
-      return { readonly: true };
-    }
-    return null;
+    const merged: NonNullable<ReactiveRule['elseEffects']> = {
+      ...inferred,
+      ...rule.elseEffects,
+    };
+    return Object.keys(merged).length > 0 ? merged : null;
   }
 
   function resolveValue(value: any, context: Record<string, unknown>): any {
@@ -206,21 +219,108 @@ export function createReactiveEngine(
     try {
       const rules: ReactiveRule[] = pageSchema.reactiveRules ?? [];
       const enabledRules = rules.filter((r) => r && r.enabled !== false);
-      const formData = getFormDataSnapshot();
-      const context = {
-        $formData: formData,
-        $vars: varsRef?.value ?? {},
-        formData,
-        vars: varsRef?.value ?? {},
+      const mergedFormData = getFormDataSnapshot();
+      const allForms = (formsRef?.value ?? {}) as Record<string, unknown>;
+      const varsObj = (varsRef?.value ?? {}) as Record<string, unknown>;
+
+      // 单次遍历 pageSchema.schemas 构建目标节点所属表单索引（嵌套表单取最内层 form 名称）
+      const idOwners = new Map<string, Set<string>>();
+      const fieldOwners = new Map<string, Set<string>>();
+      const recordOwner = (
+        map: Map<string, Set<string>>,
+        key: unknown,
+        owner: string,
+      ) => {
+        if (typeof key !== 'string' || !key) return;
+        let owners = map.get(key);
+        if (!owners) {
+          owners = new Set();
+          map.set(key, owners);
+        }
+        owners.add(owner);
+      };
+      const collectNodeOwners = (
+        nodes: ComponentSchema[] | undefined,
+        currentOwner: string,
+      ) => {
+        if (!Array.isArray(nodes)) return;
+        for (const node of nodes) {
+          if (!node || typeof node !== 'object') continue;
+          recordOwner(idOwners, node.id, currentOwner);
+          recordOwner(fieldOwners, node.field, currentOwner);
+          const nextOwner =
+            node.type === 'form'
+              ? String(
+                  node.props?.name ??
+                    (node as { name?: unknown }).name ??
+                    'default',
+                ) || 'default'
+              : currentOwner;
+          if (Array.isArray(node.children)) {
+            collectNodeOwners(node.children, nextOwner);
+          }
+          if (node.slots && typeof node.slots === 'object') {
+            for (const slotNodes of Object.values(node.slots)) {
+              collectNodeOwners(slotNodes, nextOwner);
+            }
+          }
+        }
+      };
+      collectNodeOwners(pageSchema.schemas, 'default');
+
+      const resolveUnscopedOwner = (targetField: string): string => {
+        const idSet = idOwners.get(targetField);
+        if (idSet && idSet.size > 0) {
+          return idSet.size === 1
+            ? (idSet.values().next().value ?? 'default')
+            : 'default';
+        }
+        const fieldSet = fieldOwners.get(targetField);
+        if (fieldSet && fieldSet.size > 0) {
+          return fieldSet.size === 1
+            ? (fieldSet.values().next().value ?? 'default')
+            : 'default';
+        }
+        return 'default';
+      };
+
+      const buildRuleContext = (scopeName: string, mergeAllForms = false) => {
+        const isNamedScope = Boolean(scopeName && scopeName !== 'default');
+        const scopedFormData = isNamedScope
+          ? mergeAllForms
+            ? {
+                ...mergedFormData,
+                ...(allForms[scopeName] as Record<string, unknown>),
+              }
+            : ((allForms[scopeName] as Record<string, unknown>) ?? {})
+          : mergedFormData;
+        return {
+          $formData: scopedFormData,
+          $forms: allForms,
+          $vars: varsObj,
+          formData: scopedFormData,
+          forms: allForms,
+          vars: varsObj,
+        };
       };
 
       const desiredState = new Map<string, Partial<ComponentDerivedState>>();
       const evaluated = enabledRules.map((rule) => {
-        const scopeName = rule.scopeName || 'default';
+        const explicitScope = rule.scopeName || 'default';
+        const isExplicitNamed =
+          Boolean(explicitScope) && explicitScope !== 'default';
+        const scopeName = isExplicitNamed
+          ? explicitScope
+          : resolveUnscopedOwner(rule.targetField);
+        const ruleContext = buildRuleContext(
+          scopeName,
+          !isExplicitNamed && scopeName !== 'default',
+        );
         const isMatched = rule.condition
-          ? evaluateCondition(rule.condition, context)
+          ? evaluateCondition(rule.condition, ruleContext)
           : true;
         return {
+          context: ruleContext,
           isMatched,
           rule,
           scopeName,
@@ -231,12 +331,13 @@ export function createReactiveEngine(
       const writeDesiredEffects = (
         targetKeys: string[],
         effectsObj: ReactiveRule['effects'] | ReactiveRule['elseEffects'],
+        ruleContext: Record<string, unknown>,
       ) => {
         if (!effectsObj) return;
         for (const key of DERIVED_EFFECT_KEYS) {
           const rawVal = effectsObj[key];
           if (rawVal === undefined) continue;
-          const resolvedVal = resolveValue(rawVal, context);
+          const resolvedVal = resolveValue(rawVal, ruleContext);
           for (const tKey of targetKeys) {
             let bucket = desiredState.get(tKey);
             if (!bucket) {
@@ -253,14 +354,14 @@ export function createReactiveEngine(
         if (item.isMatched) continue;
         const fallback = resolveFallbackEffects(item.rule);
         if (fallback) {
-          writeDesiredEffects(item.targetKeys, fallback);
+          writeDesiredEffects(item.targetKeys, fallback, item.context);
         }
       }
 
       // Pass 2：再施加已命中条件规则的主效应（高优先级，覆盖同目标未命中规则的 elseEffects）
       for (const item of evaluated) {
         if (!item.isMatched) continue;
-        writeDesiredEffects(item.targetKeys, item.rule.effects);
+        writeDesiredEffects(item.targetKeys, item.rule.effects, item.context);
       }
 
       // 调和 reactiveStateMap：先清除已失效/被删除/被停用规则留下的旧键，再脏检查写入新值
@@ -322,16 +423,19 @@ export function createReactiveEngine(
           // 表达式赋值：以当前数据重算一次（公式 else 分支生效，如 IF(开关,'123','456') 失效时算出 '456'）
           applyComputedValue(
             currentEntry.rule,
-            context,
+            currentEntry.context,
             currentEntry.scopeName,
-            formData,
+            currentEntry.context.formData,
           );
         } else if (prevActivation.assignedOriginal) {
           // 常量赋值：撤销赋值，恢复写入前的原值（条件反转 / 规则停用或删除均对称恢复）
           const original = prevActivation.assignedOriginal;
+          const originalContext =
+            currentEntry?.context ?? buildRuleContext(original.scopeName);
+          const originalFormData = originalContext.formData;
           const currentVal = getValue
             ? getValue(original.targetField, original.scopeName)
-            : formData?.[original.targetField];
+            : originalFormData?.[original.targetField];
           if (!deepEqual(currentVal, original.value)) {
             if (setValue) {
               setValue(
@@ -339,8 +443,11 @@ export function createReactiveEngine(
                 original.value,
                 original.scopeName,
               );
-            } else if (formData && original.targetField in formData) {
-              formData[original.targetField] = original.value;
+            } else if (
+              originalFormData &&
+              original.targetField in originalFormData
+            ) {
+              originalFormData[original.targetField] = original.value;
             }
           }
         }
@@ -360,9 +467,9 @@ export function createReactiveEngine(
         activeComputedMap.set(item.rule.id, activation);
         applyComputedValue(
           item.rule,
-          context,
+          item.context,
           item.scopeName,
-          formData,
+          item.context.formData,
           activation,
         );
       }

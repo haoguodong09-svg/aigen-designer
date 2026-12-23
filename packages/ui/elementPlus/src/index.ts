@@ -8,6 +8,7 @@ import {
   ElCollapseItem,
   ElFormItem,
   ElMessage,
+  ElMessageBox,
 } from 'element-plus';
 
 import { ELEMENT_PLUS_COMPONENT_AI_METADATA } from './aiMetadata';
@@ -148,6 +149,32 @@ export function setupElementPlus(
     info: ElMessage.info,
     success: ElMessage.success,
     warning: ElMessage.warning,
+  };
+
+  // 注册全局确认弹窗（返回 Promise<boolean>）
+  pluginManager.global.$confirm = (
+    opts:
+      | string
+      | {
+          cancelText?: string;
+          content?: string;
+          danger?: boolean;
+          okText?: string;
+          title?: string;
+        },
+  ): Promise<boolean> => {
+    const options = typeof opts === 'string' ? { content: opts } : (opts ?? {});
+    return ElMessageBox.confirm(
+      options.content ?? '',
+      options.title ?? '提示',
+      {
+        cancelButtonText: options.cancelText ?? '取消',
+        confirmButtonText: options.okText ?? '确定',
+        type: options.danger ? 'warning' : 'info',
+      },
+    )
+      .then(() => true)
+      .catch(() => false);
   };
 
   // ui初始化完成。

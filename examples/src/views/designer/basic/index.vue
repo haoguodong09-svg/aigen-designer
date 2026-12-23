@@ -13,6 +13,10 @@ const previewUrl = computed(() => {
   const ui = (route.params.ui as string) || 'ant-designe-vue';
   return `/${ui}/preview`;
 });
+const draftKey = computed(() => {
+  const ui = (route.params.ui as string) || 'ant-designe-vue';
+  return route.path ? `aigen-designer:draft:${route.path}` : `${ui}:basic`;
+});
 /**
  * 点击保存按钮操作
  * @param e
@@ -25,6 +29,7 @@ function handleSubmit(e: PageSchema) {
 <template>
   <AigenDesigner
     ref="designerRef"
+    :draft-key="draftKey"
     :preview-url="previewUrl"
     title="AigenDesigner基础用法示例"
     @save="handleSubmit"

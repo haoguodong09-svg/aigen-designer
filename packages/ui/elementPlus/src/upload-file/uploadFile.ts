@@ -1,7 +1,11 @@
+import type { UploadFileLike } from '@aigen-designer/hooks';
 import type { UploadProps, UploadUserFile } from 'element-plus';
+
+import type { PropType } from 'vue';
 
 import { computed, defineComponent, h, ref, watch } from 'vue';
 
+import { normalizeUploadModelValue } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
 import { getFileNameByUrl } from '@aigen-designer/utils';
 import { ElButton, ElMessage, ElUpload } from 'element-plus';
@@ -9,9 +13,13 @@ import { ElButton, ElMessage, ElUpload } from 'element-plus';
 export default defineComponent({
   emits: ['update:modelValue', 'change'],
   props: {
+    fileList: {
+      default: undefined,
+      type: Array as PropType<UploadUserFile[]>,
+    },
     modelValue: {
       default: '',
-      type: String,
+      type: [String, Array] as PropType<string | UploadFileLike[]>,
     },
   },
   setup(props, { attrs, emit }) {
@@ -20,38 +28,59 @@ export default defineComponent({
     watch(
       () => fileList.value,
       (list) => {
-        urlString = (list ?? [])
-          .filter((file) => file.status === 'success' && file.url)
+        const nextUrl = (list ?? [])
+          .filter(
+            (file) =>
+              (file.status === 'success' ||
+                (file.status as string) === 'done') &&
+              file.url,
+          )
           .map((file) => file.url)
           .join(',');
-        emit('update:modelValue', urlString);
-        emit('change', urlString);
+        const prevUrl = urlString;
+        urlString = nextUrl;
+        if (prevUrl !== nextUrl) {
+          emit('update:modelValue', urlString);
+          emit('change', urlString);
+        }
       },
+      { deep: true },
     );
     let uidSeq = 1;
-    // 处理传递进来的值
+    // 处理传递进来的值（支持逗号分隔 URL 字符串、对象数组与 fallback fileList）
     watch(
-      () => props.modelValue,
-      (modelValue) => {
-        // urlString 等于 data 不进行处理
-        if (urlString === modelValue) return;
-
-        if (!modelValue) {
-          urlString = '';
-          fileList.value = [];
+      [() => props.modelValue, () => props.fileList],
+      ([modelValue, fallbackFileList]) => {
+        if (
+          typeof modelValue === 'string' &&
+          modelValue.trim().length > 0 &&
+          urlString === modelValue
+        ) {
           return;
         }
 
-        if (fileList.value !== null) {
-          fileList.value = modelValue.split(',').map((url) => ({
-            name: getFileNameByUrl(url),
-            status: 'success',
-            uid: Date.now() + uidSeq++,
-            url,
-          }));
-        }
+        const normalized = normalizeUploadModelValue(
+          modelValue,
+          fallbackFileList as undefined | UploadFileLike[],
+          {
+            defaultStatus: 'success',
+            getName: getFileNameByUrl,
+            makeUid: () => Date.now() + uidSeq++,
+          },
+        ) as UploadUserFile[];
+
+        urlString = normalized
+          .filter(
+            (file) =>
+              (file.status === 'success' ||
+                (file.status as string) === 'done') &&
+              file.url,
+          )
+          .map((file) => file.url)
+          .join(',');
+        fileList.value = normalized;
       },
-      { immediate: true },
+      { deep: true, immediate: true },
     );
 
     // 删除文件
@@ -94,9 +123,11 @@ export default defineComponent({
     // @ts-expect-error
     const getUploadProps = computed<UploadProps>(() => {
       const {
+        fileList: _ignoredFileList,
         model: _ignoredModel,
         onChange: _ignoredOnChange,
         'onUpdate:modelValue': _ignoredUpdate,
+        'file-list': _ignoredFileListKebab,
         ...restAttrs
       } = attrs as Record<string, any>;
       return {

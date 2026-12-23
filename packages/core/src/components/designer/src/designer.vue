@@ -35,6 +35,10 @@ import {
 } from '@aigen-designer/utils';
 
 import { useDesigner } from '../hooks/useDesigner';
+import {
+  formatDraftTime,
+  useDraftPersistence,
+} from '../hooks/useDraftPersistence';
 import { useHotkeys } from '../hooks/useHotkeys';
 import AigenActivityBar from './modules/activityBar/index.vue';
 import AigenHeader from './modules/header/index.vue';
@@ -115,6 +119,15 @@ const { cleanup: cleanupHotkeys, setTarget } = useHotkeys({
   state,
 });
 
+// 独立预览新标签页会话状态（在同步点击手势内拉起 window.open，避免异步加载导致浏览器拦截弹窗）
+let previewSessionId = '';
+let lastPreviewBaseUrl = '';
+let previewWindowRef: null | Window = null;
+let stopPreviewSyncWatch: (() => void) | null = null;
+let previewSyncTimer: null | number = null;
+let cancelPreviewIdleSync: (() => void) | null = null;
+let cancelPreviewIdleCleanup: (() => void) | null = null;
+
 // 记录缩放状态 start
 const { disabledZoom } = useStore();
 watchEffect(() => {
@@ -176,6 +189,63 @@ const canvasModal = provideCanvasModalContext({
 // 顶层 provide 关联模式实例（画布/工具栏/气泡共享同一状态；Esc/快捷键 L 在 hooks 内监听），
 // 并注入开关消息提示（工具栏按钮 / 快捷键 L / Esc 均生效）
 const linkMode = provideLinkMode();
+
+// 可选本地草稿持久化（在 canvasModal 初始化之后创建，避免 silent 模式同步恢复命中 TDZ）
+const draftPersistence = useDraftPersistence({
+  beforeUnloadGuard: () => props.beforeUnloadGuard,
+  draftKey: () => props.draftKey,
+  draftMode: () => props.draftMode,
+  draftStorage: () => props.draftStorage,
+  getPreviewSessionId: () => previewSessionId || undefined,
+  onAfterRestore: (record) => {
+    if (!previewSessionId && record.previewSessionId) {
+      previewSessionId = record.previewSessionId;
+    }
+  },
+  onBeforeRestore: () => {
+    canvasModal.resetOpenModals();
+    state.hoverNode = null;
+  },
+  pageManager,
+  pageSchema,
+  revoke,
+  setSelectedNode,
+});
+
+watch(
+  [
+    () => revoke.currentRecord.value,
+    () => revoke.recordList.value.length,
+    () => revoke.undoList.value.length,
+    () => pageSchema.css,
+    () => JSON.stringify(pageSchema.methods ?? {}),
+    () => pageSchema.canvas?.mode,
+    () => pageSchema.canvas?.width,
+    () => pageSchema.canvas?.height,
+  ],
+  () => {
+    if (!draftPersistence.enabled.value) return;
+    draftPersistence.scheduleSave();
+  },
+);
+
+watch(
+  () => pageSchema.reactiveRules,
+  () => {
+    if (!draftPersistence.enabled.value) return;
+    draftPersistence.scheduleSave();
+  },
+  { deep: true },
+);
+
+watch(
+  () => pageSchema.canvas,
+  () => {
+    if (!draftPersistence.enabled.value) return;
+    draftPersistence.scheduleSave();
+  },
+  { deep: true },
+);
 
 // 选中链路切换时同步画布激活弹窗栈：
 // - 选中某弹窗或其内部子组件时，仅展开该分支祖先链路；
@@ -316,15 +386,6 @@ function getData(): PageSchema {
   return deepClone(pageSchema);
 }
 
-// 独立预览新标签页会话状态（在同步点击手势内拉起 window.open，避免异步加载导致浏览器拦截弹窗）
-let previewSessionId = '';
-let lastPreviewBaseUrl = '';
-let previewWindowRef: null | Window = null;
-let stopPreviewSyncWatch: (() => void) | null = null;
-let previewSyncTimer: null | number = null;
-let cancelPreviewIdleSync: (() => void) | null = null;
-let cancelPreviewIdleCleanup: (() => void) | null = null;
-
 function stopPreviewLiveSync() {
   stopPreviewSyncWatch?.();
   stopPreviewSyncWatch = null;
@@ -369,6 +430,7 @@ function flushStandalonePreviewSync() {
 function handleSave() {
   flushStandalonePreviewSync();
   emit('save', getData());
+  draftPersistence.markClean();
 }
 
 function handleToggleDeviceMode(mode: string) {
@@ -542,6 +604,7 @@ watchEffect(() => {
 });
 
 onUnmounted(() => {
+  draftPersistence.dispose();
   stopPreviewLiveSync();
   cancelPreviewIdleCleanup?.();
   cancelPreviewIdleCleanup = null;
@@ -633,6 +696,53 @@ defineExpose({
             </slot>
           </div>
           <div
+            v-if="draftPersistence.pendingDraft.value"
+            class="aigen-draft-banner"
+            role="status"
+            aria-live="polite"
+          >
+            <div class="aigen-draft-banner__info">
+              <span class="aigen-draft-banner__dot" aria-hidden="true"></span>
+              <span>
+                检测到未保存的本地草稿（{{
+                  formatDraftTime(
+                    draftPersistence.pendingDraft.value.updatedAt,
+                  )
+                }}）
+              </span>
+            </div>
+            <div class="aigen-draft-banner__actions">
+              <button
+                type="button"
+                class="aigen-draft-banner__btn aigen-draft-banner__btn--primary"
+                @click="draftPersistence.restoreDraft()"
+              >
+                恢复草稿
+              </button>
+              <button
+                type="button"
+                class="aigen-draft-banner__btn"
+                @click="draftPersistence.discardDraft()"
+              >
+                丢弃
+              </button>
+            </div>
+          </div>
+          <div
+            v-else-if="draftPersistence.storageWarning.value"
+            class="aigen-draft-banner aigen-draft-banner--warning"
+            role="alert"
+          >
+            <span>{{ draftPersistence.storageWarning.value }}</span>
+            <button
+              type="button"
+              class="aigen-draft-banner__btn"
+              @click="draftPersistence.dismissWarning()"
+            >
+              关闭
+            </button>
+          </div>
+          <div
             class="aigen-split-view-container"
             :class="{ 'hidden-header': hiddenHeader }"
           >
@@ -658,3 +768,73 @@ defineExpose({
     />
   </template>
 </template>
+
+<style scoped>
+.aigen-draft-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  font-size: var(--aigen-text-sm, 12px);
+  color: var(--aigen-text-main);
+  background: var(
+    --aigen-warning-faded,
+    color-mix(in oklch, var(--aigen-warning) 12%, var(--aigen-background))
+  );
+  border-top: 1px solid var(--aigen-border);
+}
+
+.aigen-draft-banner--warning {
+  color: var(--aigen-warning);
+}
+
+.aigen-draft-banner__info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aigen-draft-banner__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--aigen-warning);
+  flex-shrink: 0;
+}
+
+.aigen-draft-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.aigen-draft-banner__btn {
+  padding: 2px 10px;
+  font-size: var(--aigen-text-sm, 12px);
+  line-height: 20px;
+  color: var(--aigen-text-main);
+  background: var(--aigen-designer-background);
+  border: 1px solid var(--aigen-border);
+  border-radius: var(--aigen-radius, 4px);
+  cursor: pointer;
+}
+
+.aigen-draft-banner__btn:hover {
+  border-color: var(--aigen-primary);
+  color: var(--aigen-primary);
+}
+
+.aigen-draft-banner__btn--primary {
+  color: var(--aigen-primary-foreground);
+  background: var(--aigen-primary);
+  border-color: var(--aigen-primary);
+}
+
+.aigen-draft-banner__btn--primary:hover {
+  color: var(--aigen-primary-foreground);
+  opacity: 0.9;
+}
+</style>

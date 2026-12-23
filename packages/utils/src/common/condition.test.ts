@@ -248,4 +248,75 @@ describe('evaluateCondition 条件求值', () => {
       ),
     ).toBe(true);
   });
+
+  it('formData 中值为 undefined 的键不遮蔽 vars.*，而 null/0/false/空串仍优先于 vars', () => {
+    const fd: Record<string, any> = {
+      explicitNull: null,
+      explicitUndefined: undefined,
+      explicitZero: 0,
+    };
+    const vars: Record<string, any> = {
+      explicitNull: 'vars-null',
+      explicitUndefined: 'vars-fallback',
+      explicitZero: 99,
+    };
+
+    expect(
+      evaluateCondition(
+        group('AND', [
+          {
+            field: 'explicitUndefined',
+            operator: '==',
+            value: 'vars-fallback',
+          },
+        ]),
+        { formData: fd, vars },
+      ),
+    ).toBe(true);
+    expect(
+      evaluateCondition(
+        group('AND', [{ field: 'explicitNull', operator: '==', value: null }]),
+        { formData: fd, vars },
+      ),
+    ).toBe(true);
+    expect(
+      evaluateCondition(
+        group('AND', [{ field: 'explicitZero', operator: '==', value: 0 }]),
+        { formData: fd, vars },
+      ),
+    ).toBe(true);
+  });
+
+  it('支持 forms.<name>.<field> / $forms.<name>.<field> / <name>.<field> 显式跨表单寻址', () => {
+    const forms = {
+      query_form: { keyword: '差旅', type: 'search' },
+      reimburse_form: { amount: 500, type: 'trip' },
+    };
+    const ctx = {
+      formData: forms.query_form,
+      forms,
+    };
+
+    expect(
+      evaluateCondition(
+        group('AND', [
+          { field: 'forms.reimburse_form.type', operator: '==', value: 'trip' },
+          { field: '$forms.reimburse_form.amount', operator: '>=', value: 500 },
+          { field: 'reimburse_form.type', operator: '==', value: 'trip' },
+          { field: 'type', operator: '==', value: 'search' },
+        ]),
+        ctx,
+      ),
+    ).toBe(true);
+
+    // 显式指向不存在的表单或未命中的字段返回 undefined
+    expect(
+      evaluateCondition(
+        group('AND', [
+          { field: 'forms.missing_form.type', operator: '==', value: 'trip' },
+        ]),
+        ctx,
+      ),
+    ).toBe(false);
+  });
 });

@@ -34,6 +34,7 @@ import {
   useBuilderContext,
   useFieldPathPrefix,
   useFormItem,
+  useFormName,
   usePageManager,
 } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
@@ -95,8 +96,14 @@ const tableRowScope = injectTableRowScope();
 const pageManager = usePageManager();
 // 校验前缀字段
 const fieldPathPrefix = useFieldPathPrefix();
+// 所属表单名称（与校验前缀解耦，供 reactiveStateMap 等运行时作用域隔离）
+const formName = useFormName();
 const scopeName = computed(() => {
-  if (fieldPathPrefix) {
+  const currentFormName = formName.value;
+  if (currentFormName && currentFormName !== 'default') {
+    return currentFormName;
+  }
+  if (fieldPathPrefix && fieldPathPrefix.length > 0) {
     return fieldPathPrefix.join('.');
   }
   return 'default';
@@ -312,6 +319,17 @@ const derivedState = isPropMode
       const map = pageManager.reactiveStateMap;
       if (!map) return undefined;
       const sn = scopeName.value || 'default';
+      const isNamedScope = Boolean(
+        scopeName.value && scopeName.value !== 'default',
+      );
+      if (isNamedScope) {
+        return (
+          (innerSchema!.field
+            ? map[`${sn}:${innerSchema!.field}`]
+            : undefined) ??
+          (innerSchema!.id ? map[`${sn}:${innerSchema!.id}`] : undefined)
+        );
+      }
       return (
         (innerSchema!.field ? map[`${sn}:${innerSchema!.field}`] : undefined) ??
         (innerSchema!.id ? map[`${sn}:${innerSchema!.id}`] : undefined) ??
@@ -776,12 +794,20 @@ function handleAddComponentInstance(vNode?: VNode) {
     const prev = innerSchema.props[key];
     innerSchema.props[key] = value;
 
-    // 同步到响应式状态字典，保持双向对齐
+    // 同步到响应式状态字典，保持双向对齐（命名表单作用域严格隔离，不写裸键）
     if (pageManager.reactiveStateMap) {
       const sn = scopeName.value || 'default';
-      const keys = [`${sn}:${innerSchema.id}`, innerSchema.id as string];
+      const isNamedScope = Boolean(
+        scopeName.value && scopeName.value !== 'default',
+      );
+      const keys = isNamedScope
+        ? [`${sn}:${innerSchema.id}`]
+        : [`${sn}:${innerSchema.id}`, innerSchema.id as string];
       if (innerSchema.field) {
-        keys.push(`${sn}:${innerSchema.field}`, innerSchema.field);
+        keys.push(`${sn}:${innerSchema.field}`);
+        if (!isNamedScope) {
+          keys.push(innerSchema.field);
+        }
       }
       for (const k of keys) {
         if (!pageManager.reactiveStateMap[k]) {
@@ -847,10 +873,12 @@ async function initComponent() {
   if (!isPropMode) {
     // 如果存在默认值，则会在初始化之后赋值
     if (schema.props?.defaultValue !== undefined) {
+      const existingValue = schema.field
+        ? getValueByPath(formData, schema.field)
+        : undefined;
       const defaultValue = pageManager.isDesignMode.value
         ? schema.props?.defaultValue
-        : (getValueByPath(formData, schema.field!) ??
-          schema.props?.defaultValue);
+        : (existingValue ?? schema.props?.defaultValue);
 
       handleUpdate(deepClone(defaultValue), true);
     }

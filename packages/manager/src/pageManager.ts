@@ -425,8 +425,36 @@ export function createPageManager() {
       },
     });
 
+    const confirmFn = (
+      opts:
+        | string
+        | {
+            cancelText?: string;
+            content?: string;
+            danger?: boolean;
+            okText?: string;
+            title?: string;
+          },
+    ): Promise<boolean> => {
+      const globalConfirm = (pluginManager.global as Record<string, unknown>)
+        .$confirm;
+      if (typeof globalConfirm === 'function') {
+        try {
+          return Promise.resolve(globalConfirm(opts)).then(Boolean);
+        } catch (error) {
+          console.error('[Aigen:$confirm] 调用异常:', error);
+          return Promise.resolve(false);
+        }
+      }
+      console.warn(
+        '[Aigen:$confirm] 当前 UI 适配器未注册 pluginManager.global.$confirm，默认返回 false',
+      );
+      return Promise.resolve(false);
+    };
+
     const baseContext: Record<string, unknown> = {
       ...publicMethods,
+      $confirm: confirmFn,
       find,
       findAll,
       findInstance,
@@ -610,18 +638,69 @@ export function createPageManager() {
   }
 
   /**
-   * 解析目标标识（组件 id 或 field）对应的表单字段名。
-   * 联动的目标通常是组件 id，而表单数据按 field 存储，需要显式转换。
-   * @param target 组件 id 或字段名
-   * @returns 字段名；无匹配时原样返回
+   * 按表单名称定位对应的 form schema 节点
    */
-  function resolveFieldName(target: string): string {
-    if (!target) return target;
-    const matched = findSchemas(
+  function findFormSchemaByName(formName: string): ComponentSchema | false {
+    if (!pageSchema.schemas?.length) return false;
+    return findSchemas(
+      pageSchema.schemas,
+      (schema) =>
+        schema.type === 'form' &&
+        String(schema.props?.name ?? schema.name ?? DEFAULT_SCOPE) === formName,
+      true,
+    ) as ComponentSchema | false;
+  }
+
+  /**
+   * 在指定作用域内查找节点（按 id 或 field）：
+   * - 具名表单作用域（非 'default'）：严格限定在该表单子树内查找，禁止跨表单串写/误匹配；
+   * - 页面级/default 作用域：在全量 pageSchema.schemas 中查找。
+   */
+  function findSchemaInScope(
+    target: string,
+    scopeName?: string,
+  ): ComponentSchema | false {
+    if (!target || !pageSchema.schemas?.length) return false;
+    if (scopeName && scopeName !== DEFAULT_SCOPE) {
+      const scopedForm = findFormSchemaByName(scopeName);
+      if (scopedForm) {
+        const inChildren = findSchemas(
+          scopedForm.children ?? [],
+          (schema) => schema.id === target || schema.field === target,
+          true,
+          (node) => node.type !== 'form',
+        ) as ComponentSchema | false;
+        if (inChildren) return inChildren;
+        if (scopedForm.slots) {
+          const slotNodes = Object.values(scopedForm.slots).flat();
+          const inSlots = findSchemas(
+            slotNodes,
+            (schema) => schema.id === target || schema.field === target,
+            true,
+            (node) => node.type !== 'form',
+          ) as ComponentSchema | false;
+          if (inSlots) return inSlots;
+        }
+      }
+      return false;
+    }
+    return findSchemas(
       pageSchema.schemas,
       (schema) => schema.id === target || schema.field === target,
       true,
     ) as ComponentSchema | false;
+  }
+
+  /**
+   * 解析目标标识（组件 id 或 field）对应的表单字段名。
+   * 联动的目标通常是组件 id，而表单数据按 field 存储，需要显式转换。
+   * @param target 组件 id 或字段名
+   * @param scopeName 可选作用域（具名表单时严格限定在该表单内查找）
+   * @returns 字段名；无匹配时原样返回
+   */
+  function resolveFieldName(target: string, scopeName?: string): string {
+    if (!target) return target;
+    const matched = findSchemaInScope(target, scopeName);
     if (matched && matched.field) return String(matched.field);
     return target;
   }
@@ -638,20 +717,15 @@ export function createPageManager() {
 
   /**
    * 定位目标字段（按 id 或 field）所属的表单数据容器：
-   * - 目标节点嵌套在某个 <form> 内 → 使用该表单对应的 forms.value[formName]；
-   * - 目标节点在页面顶层/非表单容器内 → 使用页面级共享数据 pageFormData；
-   * - Schema 中未命中节点（如单测或纯数据场景） → 回退至 forms.value[scopeName] ?? pageFormData。
+   * - 传入具名 scopeName 时严格优先在该表单子树内解析，未命中则回退至 forms.value[scopeName] ?? pageFormData（绝不跨表单写入其他表单）；
+   * - 省略或 'default' 时全局搜索目标节点，若嵌套在某个 <form> 内则使用该表单容器，否则使用 pageFormData。
    */
   function resolveTargetFormData(
     target: string,
     scopeName = DEFAULT_SCOPE,
   ): Record<string, unknown> {
     if (target && pageSchema.schemas?.length) {
-      const matched = findSchemas(
-        pageSchema.schemas,
-        (schema) => schema.id === target || schema.field === target,
-        true,
-      ) as ComponentSchema | false;
+      const matched = findSchemaInScope(target, scopeName);
       if (matched && matched.id) {
         const ancestors = getMatchedById(pageSchema.schemas, matched.id);
         for (let i = ancestors.length - 2; i >= 0; i--) {
@@ -701,7 +775,7 @@ export function createPageManager() {
   function getFieldValue(target: string, scopeName = DEFAULT_SCOPE): unknown {
     return getValueByPath(
       resolveTargetFormData(target, scopeName),
-      resolveFieldName(target),
+      resolveFieldName(target, scopeName),
     );
   }
 
@@ -714,7 +788,7 @@ export function createPageManager() {
     value: unknown,
     scopeName = DEFAULT_SCOPE,
   ): void {
-    const fieldName = resolveFieldName(target);
+    const fieldName = resolveFieldName(target, scopeName);
     const targetData = resolveTargetFormData(target, scopeName);
     const prevValue = getValueByPath(targetData, fieldName);
     setValueByPath(targetData, fieldName, value);
@@ -722,11 +796,7 @@ export function createPageManager() {
 
     // 定位目标节点及其所属表单实例，触发程序化赋值后的校验状态同步
     if (!pageSchema.schemas?.length) return;
-    const matched = findSchemas(
-      pageSchema.schemas,
-      (schema) => schema.id === target || schema.field === target,
-      true,
-    ) as ComponentSchema | false;
+    const matched = findSchemaInScope(target, scopeName);
     if (!matched || !matched.id) return;
 
     const formItemInst = findInstance(`${matched.id}_formItem`);
@@ -755,40 +825,93 @@ export function createPageManager() {
   }
 
   /**
+   * 遍历指定表单的 Schema 子树（含隐藏/未挂载的后代节点），收集各 field 的 defaultValue 基线快照。
+   * 遇到嵌套 form / subform 节点时停止向下收集（其拥有独立数据域）。
+   */
+  function collectFormInitialData(
+    formName: string = DEFAULT_SCOPE,
+  ): Record<string, any> {
+    const baseline: Record<string, any> = {};
+    const formSchema = findFormSchemaByName(formName);
+    if (!formSchema) return baseline;
+
+    const visit = (nodes?: ComponentSchema[]) => {
+      if (!Array.isArray(nodes)) return;
+      for (const node of nodes) {
+        if (!node || typeof node !== 'object') continue;
+        if (node.type === 'form' || node.type === 'subform') continue;
+        if (
+          typeof node.field === 'string' &&
+          node.field.length > 0 &&
+          node.props?.defaultValue !== undefined
+        ) {
+          setValueByPath(
+            baseline,
+            node.field,
+            deepClone(node.props.defaultValue),
+          );
+        }
+        if (Array.isArray(node.children)) {
+          visit(node.children);
+        }
+        if (node.slots && typeof node.slots === 'object') {
+          for (const slotNodes of Object.values(node.slots)) {
+            visit(slotNodes);
+          }
+        }
+      }
+    };
+
+    visit(formSchema.children);
+    if (formSchema.slots && typeof formSchema.slots === 'object') {
+      for (const slotNodes of Object.values(formSchema.slots)) {
+        visit(slotNodes);
+      }
+    }
+    return baseline;
+  }
+
+  /**
    * 设置表单数据
    * 用于组件内部向表单管理器添加新的表单数据
-   * 如果表单已存在，会将新数据合并到现有数据中，保持响应式
+   * 默认合并到现有数据中；当 options.replace === true 时，先删除不在新数据中的旧键（保留 reactive 对象引用身份）。
    * @param formData 要添加的表单数据对象
    * @param formName 表单名称，默认为 'default'
+   * @param options 可选配置（replace: true 原子替换并清除陈旧键）
    * @returns 返回响应式的表单数据
    */
   function setFormData(
     formData: Record<string, unknown>,
-    formName: string = 'default',
+    formName: string = DEFAULT_SCOPE,
+    options?: { replace?: boolean },
   ) {
+    const shouldReplace = options?.replace === true;
     if (forms.value[formName]) {
-      // 存在表单数据，合并到旧数据（内部数据仍是 reactive，属性级更新保持响应式）
+      // 存在表单数据，保留原 reactive 对象引用身份，属性级增删改维持响应式
       const reactiveFormData = forms.value[formName] as Record<string, unknown>;
-      const changedKeys: string[] = [];
+      const changedKeys = new Set<string>();
+
+      if (shouldReplace) {
+        Object.keys(reactiveFormData).forEach((key) => {
+          if (!Object.prototype.hasOwnProperty.call(formData, key)) {
+            changedKeys.add(key);
+            delete reactiveFormData[key];
+          }
+        });
+      }
 
       Object.keys(formData).forEach((key) => {
         if (!Object.is(reactiveFormData[key], formData[key])) {
-          changedKeys.push(key);
+          changedKeys.add(key);
         }
         reactiveFormData[key] = formData[key];
       });
 
-      if (changedKeys.length > 0 && pageSchema.schemas?.length) {
-        const matchedForm = findSchemas(
-          pageSchema.schemas,
-          (schema) =>
-            schema.type === 'form' &&
-            String(schema.props?.name ?? schema.name ?? DEFAULT_SCOPE) ===
-              formName,
-          true,
-        ) as ComponentSchema | false;
+      if (changedKeys.size > 0 && pageSchema.schemas?.length) {
+        const matchedForm = findFormSchemaByName(formName);
         if (matchedForm && matchedForm.id) {
           const formInst = findInstance(matchedForm.id);
+          const changedList = [...changedKeys];
           const notifyBatch = formInst?.exposed?.notifyFieldsChange as
             | ((fields: string[]) => void)
             | undefined;
@@ -796,9 +919,9 @@ export function createPageManager() {
             | ((field: string) => void)
             | undefined;
           if (typeof notifyBatch === 'function') {
-            notifyBatch(changedKeys);
+            notifyBatch(changedList);
           } else if (typeof notifySingle === 'function') {
-            changedKeys.forEach((k) => notifySingle(k));
+            changedList.forEach((k) => notifySingle(k));
           }
         }
       }
@@ -810,6 +933,27 @@ export function createPageManager() {
     // shallowRef 容器只追踪 .value 整体替换，新增表单时替换容器以触发响应式
     forms.value = { ...forms.value, [formName]: reactiveFormData };
     return reactiveFormData; // 返回新创建的响应式数据
+  }
+
+  /**
+   * 原子替换表单数据（删除所有不在新 data 中的旧键，保留 reactive 引用身份）
+   */
+  function replaceFormData(
+    formData: Record<string, unknown>,
+    formName: string = DEFAULT_SCOPE,
+  ) {
+    return setFormData(formData, formName, { replace: true });
+  }
+
+  /**
+   * 将指定表单的数据原子重置为 Schema 默认基线（清除所有隐藏/未挂载/多余键），并返回新的基线快照
+   */
+  function resetFormData(
+    formName: string = DEFAULT_SCOPE,
+  ): Record<string, any> {
+    const baseline = collectFormInitialData(formName);
+    setFormData(deepClone(baseline), formName, { replace: true });
+    return baseline;
   }
 
   /**
@@ -1081,6 +1225,7 @@ export function createPageManager() {
     actionExecutionEngine,
     addComponentInstance,
     applyVarsSchema,
+    collectFormInitialData,
     componentInstances,
     defaultComponentIds,
     doActions,
@@ -1111,6 +1256,8 @@ export function createPageManager() {
     reactiveEngine,
     reactiveStateMap: reactiveEngine.reactiveStateMap,
     removeComponentInstance,
+    replaceFormData,
+    resetFormData,
     resolveFieldName,
     scriptError,
     setDefaultComponentIds,

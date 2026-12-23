@@ -3,7 +3,7 @@ import type { ComponentConfigModel, SetupConfig } from '@aigen-designer/types';
 
 // 注册ant-design-vue ui
 import { pluginManager as pManager } from '@aigen-designer/manager';
-import { message } from 'ant-design-vue';
+import { Modal as AntdModal, message } from 'ant-design-vue';
 
 import { ANTD_COMPONENT_AI_METADATA } from './aiMetadata';
 // Phase 1 新增组件
@@ -208,6 +208,38 @@ export function setupAntd(
     info: message.info,
     success: message.success,
     warning: message.warning,
+  };
+
+  // 注册全局确认弹窗（返回 Promise<boolean>）
+  pluginManager.global.$confirm = (
+    opts:
+      | string
+      | {
+          cancelText?: string;
+          content?: string;
+          danger?: boolean;
+          okText?: string;
+          title?: string;
+        },
+  ): Promise<boolean> => {
+    const options = typeof opts === 'string' ? { content: opts } : (opts ?? {});
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (result: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+      AntdModal.confirm({
+        cancelText: options.cancelText ?? '取消',
+        content: options.content ?? '',
+        okText: options.okText ?? '确定',
+        okType: options.danger ? 'danger' : 'primary',
+        onCancel: () => done(false),
+        onOk: () => done(true),
+        title: options.title ?? '提示',
+      });
+    });
   };
 
   // ui初始化完成。

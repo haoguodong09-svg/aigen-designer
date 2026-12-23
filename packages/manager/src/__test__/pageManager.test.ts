@@ -749,3 +749,228 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
     }
   });
 });
+
+describe('P1-01 / P2-04 / P3-01：表单基线重置、作用域隔离与 $confirm', () => {
+  it('collectFormInitialData 递归收集隐藏/未挂载字段默认值，且跳过嵌套 form/subform', () => {
+    const pageManager = createPageManager();
+    pageManager.setPageSchema({
+      schemas: [
+        {
+          children: [
+            {
+              field: 'type',
+              id: 'field_type',
+              props: { defaultValue: 'general' },
+              type: 'select',
+            },
+            {
+              children: [
+                {
+                  field: 'trip.city',
+                  id: 'field_trip_city',
+                  props: { defaultValue: '北京', hidden: true },
+                  type: 'input',
+                },
+              ],
+              id: 'grid_hidden',
+              props: { hidden: true },
+              type: 'row',
+            },
+            {
+              children: [
+                {
+                  field: 'nestedOnly',
+                  id: 'field_nested',
+                  props: { defaultValue: 'should-skip' },
+                  type: 'input',
+                },
+              ],
+              id: 'inner_form',
+              props: { name: 'inner_form' },
+              type: 'form',
+            },
+            {
+              children: [
+                {
+                  field: 'subItem',
+                  id: 'field_sub',
+                  props: { defaultValue: 'should-skip-sub' },
+                  type: 'input',
+                },
+              ],
+              field: 'items',
+              id: 'sub_form',
+              type: 'subform',
+            },
+          ],
+          id: 'reimburse_form_node',
+          props: { name: 'reimburse_form' },
+          type: 'form',
+        },
+      ],
+    });
+
+    expect(pageManager.collectFormInitialData('reimburse_form')).toEqual({
+      trip: { city: '北京' },
+      type: 'general',
+    });
+    expect(pageManager.collectFormInitialData('missing_form')).toEqual({});
+  });
+
+  it('replaceFormData 与 resetFormData 原子删除陈旧/多余键并保持响应式对象引用身份', () => {
+    const pageManager = createPageManager();
+    pageManager.setPageSchema({
+      schemas: [
+        {
+          children: [
+            {
+              field: 'type',
+              id: 'field_type',
+              props: { defaultValue: 'general' },
+              type: 'select',
+            },
+            {
+              field: 'note',
+              id: 'field_note',
+              props: { defaultValue: '' },
+              type: 'input',
+            },
+          ],
+          id: 'reimburse_form_node',
+          props: { name: 'reimburse_form' },
+          type: 'form',
+        },
+      ],
+    });
+
+    const formRef = pageManager.setFormData(
+      {
+        amount: 888,
+        approvalComment: '同意',
+        trip: { city: '上海', days: 3 },
+        type: 'trip',
+      },
+      'reimburse_form',
+    );
+
+    // 1) replaceFormData：删除不在新数据中的旧键，保持同一引用
+    pageManager.replaceFormData({ type: 'meal' }, 'reimburse_form');
+    expect(pageManager.forms.value.reimburse_form).toBe(formRef);
+    expect(formRef).toEqual({ type: 'meal' });
+    expect('amount' in formRef).toBe(false);
+    expect('approvalComment' in formRef).toBe(false);
+    expect('trip' in formRef).toBe(false);
+
+    // 2) setFormData 默认合并模式不删除已有键
+    pageManager.setFormData({ approvalComment: '复核' }, 'reimburse_form');
+    expect(formRef).toEqual({ approvalComment: '复核', type: 'meal' });
+
+    // 3) resetFormData 原子重置为 Schema 默认基线并删除多余键
+    formRef.extraStale = 'stale';
+    const snapshot = pageManager.resetFormData('reimburse_form');
+    expect(pageManager.forms.value.reimburse_form).toBe(formRef);
+    expect(snapshot).toEqual({ note: '', type: 'general' });
+    expect(formRef).toEqual({ note: '', type: 'general' });
+    expect('approvalComment' in formRef).toBe(false);
+    expect('extraStale' in formRef).toBe(false);
+  });
+
+  it('resolveFieldName 与 resolveTargetFormData 严格遵守具名 scopeName，不跨表单串写', () => {
+    const pageManager = createPageManager();
+    const queryForm = pageManager.setFormData({ type: 'all' }, 'query_form');
+    const reimburseForm = pageManager.setFormData(
+      { type: 'general' },
+      'reimburse_form',
+    );
+
+    pageManager.setPageSchema({
+      schemas: [
+        {
+          children: [
+            { field: 'type', id: 'q_type', type: 'select' },
+            { field: 'onlyQuery', id: 'q_only', type: 'input' },
+          ],
+          id: 'form_q',
+          props: { name: 'query_form' },
+          type: 'form',
+        },
+        {
+          children: [
+            { field: 'type', id: 'r_type', type: 'select' },
+            { field: 'onlyReimburse', id: 'r_only', type: 'input' },
+          ],
+          id: 'form_r',
+          props: { name: 'reimburse_form' },
+          type: 'form',
+        },
+      ],
+    });
+
+    pageManager.setFieldValue('r_type', 'trip', 'reimburse_form');
+    expect(reimburseForm.type).toBe('trip');
+    expect(queryForm.type).toBe('all');
+
+    // 在 query_form 作用域下尝试写入 reimburse_form 的节点，不得串写到 reimburseForm
+    pageManager.setFieldValue('r_only', 'leak', 'query_form');
+    expect(
+      (reimburseForm as Record<string, unknown>).onlyReimburse,
+    ).toBeUndefined();
+    expect(pageManager.resolveFieldName('r_only', 'query_form')).toBe('r_only');
+    expect(pageManager.resolveFieldName('r_only', 'reimburse_form')).toBe(
+      'onlyReimburse',
+    );
+  });
+
+  it('pageManager baseContext 暴露 $confirm，委托 pluginManager.global.$confirm 并在缺失时返回 false', async () => {
+    const pageManager = createPageManager();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { pluginManager } = await import('../pluginManager');
+    const prevConfirm = (pluginManager.global as Record<string, unknown>)
+      .$confirm;
+
+    try {
+      delete (pluginManager.global as Record<string, unknown>).$confirm;
+      pageManager.setPageMethods({
+        ask: {
+          type: 'JSFunction',
+          value:
+            'async function ask(opts) { return await this.$confirm(opts); }',
+        },
+      });
+
+      // 未注册时安全返回 false
+      const missingRes = await pageManager.doActions([
+        {
+          args: JSON.stringify(['确认删除？']),
+          methodName: 'ask',
+          type: 'custom',
+        },
+      ]);
+      expect(missingRes.finalResult).toBe(false);
+
+      // 注册后透传参数并返回布尔 Promise
+      const mockConfirm = vi.fn().mockResolvedValue(true);
+      (pluginManager.global as Record<string, unknown>).$confirm = mockConfirm;
+      const okRes = await pageManager.doActions([
+        {
+          args: JSON.stringify([{ danger: true, title: '删除确认' }]),
+          methodName: 'ask',
+          type: 'custom',
+        },
+      ]);
+      expect(mockConfirm).toHaveBeenCalledWith({
+        danger: true,
+        title: '删除确认',
+      });
+      expect(okRes.finalResult).toBe(true);
+    } finally {
+      if (prevConfirm === undefined) {
+        delete (pluginManager.global as Record<string, unknown>).$confirm;
+      } else {
+        (pluginManager.global as Record<string, unknown>).$confirm =
+          prevConfirm;
+      }
+      warnSpy.mockRestore();
+    }
+  });
+});
