@@ -284,11 +284,21 @@ function getNodeSchema(target: HTMLElement | null) {
 }
 
 /**
- * 根据aigenId获取schema的辅助函数
+ * 根据aigenId获取schema的辅助函数（兼容具名表单作用域实例）
  */
 function getSchemaByAigenId(aigenId: string) {
   const instance = pageManager.findInstance(aigenId);
-  return instance?.exposed?.schema || null;
+  if (instance?.exposed?.schema) {
+    return instance.exposed.schema;
+  }
+  const scopedMap = pageManager.componentInstances?.value?.[aigenId];
+  if (scopedMap) {
+    const scopedInstance = Object.values(scopedMap).find(Boolean);
+    if (scopedInstance?.exposed?.schema) {
+      return scopedInstance.exposed.schema;
+    }
+  }
+  return findSchemaById(designer.pageSchema.schemas, aigenId) || null;
 }
 
 /** 关联模式点选：按 id 解析页面 schema */

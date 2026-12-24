@@ -313,4 +313,157 @@ describe('previewWidgets 选中高亮合成层定位与切换优化', () => {
 
     wrapper.unmount();
   });
+
+  it('具名表单（props.name 非 default）内的表单项与按钮可正常定位选中框与悬停框', async () => {
+    pluginManager.component.register({
+      component: { render: () => null },
+      defaultSchema: {
+        id: '',
+        input: true,
+        label: '输入框',
+        props: {},
+        type: 'input',
+      },
+    } as any);
+    pluginManager.component.register({
+      component: { render: () => null },
+      defaultSchema: { id: '', label: '按钮', props: {}, type: 'button' },
+    } as any);
+
+    const { canvasScale, disabledZoom } = useStore();
+    canvasScale.value = 1;
+    disabledZoom.value = false;
+
+    const pageManager = createPageManager();
+    const editRangeEl = document.createElement('div');
+    editRangeEl.getBoundingClientRect = () => makeRect(100, 50, 800, 600);
+    Object.defineProperty(editRangeEl, 'scrollTop', {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+    Object.defineProperty(editRangeEl, 'scrollLeft', {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+    document.body.append(editRangeEl);
+
+    const formItemEl = document.createElement('div');
+    formItemEl.getBoundingClientRect = () => makeRect(120, 90, 400, 32);
+    const btnEl = document.createElement('button');
+    btnEl.getBoundingClientRect = () => makeRect(120, 140, 80, 32);
+    editRangeEl.append(formItemEl, btnEl);
+
+    // 模拟 AigenNode 在具名表单（leaveForm）作用域下注册实例
+    pageManager.addComponentInstance(
+      'name_input',
+      { vnode: { el: formItemEl } } as any,
+      'leaveForm',
+    );
+    pageManager.addComponentInstance('name_input_formItem', {
+      vnode: { el: formItemEl },
+    } as any);
+    pageManager.addComponentInstance(
+      'submit_btn',
+      { vnode: { el: btnEl } } as any,
+      'leaveForm',
+    );
+
+    const formNode = {
+      id: 'leave_form',
+      props: { name: 'leaveForm' },
+      type: 'form',
+    };
+    const inputNode = {
+      field: 'name',
+      id: 'name_input',
+      input: true,
+      label: '姓名',
+      props: {},
+      type: 'input',
+    };
+    const btnNode = {
+      id: 'submit_btn',
+      label: '提交',
+      props: {},
+      type: 'button',
+    };
+
+    const state = reactive<{
+      disabledHover: boolean;
+      hoverNode: any;
+      matched: any[];
+      selectedNode: any;
+    }>({
+      disabledHover: false,
+      hoverNode: btnNode,
+      matched: [{ id: 'root' }, formNode, inputNode],
+      selectedNode: inputNode,
+    });
+
+    const wrapper = mount(PreviewWidgets, {
+      global: {
+        provide: {
+          [CANVAS_DRAG_KEY as symbol]: {
+            dragState: reactive({ isDragging: false }),
+            lineState: reactive({ id: null, position: null }),
+          },
+          [DESIGNER_CONTEXT_KEY as symbol]: {
+            handleDelete: vi.fn(),
+            handleDuplicate: vi.fn(),
+            pageSchema: reactive({
+              schemas: [
+                {
+                  id: 'root',
+                  type: 'page',
+                  children: [
+                    {
+                      ...formNode,
+                      children: [inputNode, btnNode],
+                    },
+                  ],
+                },
+              ],
+            }),
+            props: {},
+            setHoverNode: vi.fn(),
+            setSelectedNode: vi.fn((node: any) => {
+              state.selectedNode = node;
+            }),
+            state,
+          },
+          [LINK_MODE_KEY as symbol]: {
+            isActive: computed(() => false),
+          },
+          [PAGE_MANAGER_KEY as symbol]: pageManager,
+        },
+        stubs: {
+          AigenIcon: { props: ['name'], template: '<span />' },
+        },
+      },
+    });
+
+    (wrapper.vm as any).handleInit(editRangeEl);
+    await nextTick();
+
+    const selector = wrapper.find('.aigen-selected-widget')
+      .element as HTMLElement;
+    expect(selector.style.display).not.toBe('none');
+    expect(selector.style.width).toBe('400px');
+    expect(selector.style.height).toBe('32px');
+    expect(selector.style.transform).toBe('translate3d(20px, 40px, 0)');
+
+    // 切换选中具名表单内的按钮（无 _formItem 包裹）也应正常定位选框
+    state.selectedNode = btnNode;
+    state.hoverNode = null;
+    await nextTick();
+
+    expect(selector.style.display).not.toBe('none');
+    expect(selector.style.width).toBe('80px');
+    expect(selector.style.height).toBe('32px');
+    expect(selector.style.transform).toBe('translate3d(20px, 90px, 0)');
+
+    wrapper.unmount();
+  });
 });

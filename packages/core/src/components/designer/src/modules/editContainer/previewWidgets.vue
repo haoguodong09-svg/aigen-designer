@@ -124,6 +124,20 @@ const selectedNodeLabel = computed(() => {
 });
 
 /**
+ * 按节点 ID 查找组件实例（优先默认作用域，未命中时回退至具名表单等其他作用域）
+ */
+function findNodeInstance(id: string) {
+  const direct = pageManager.findInstance(id);
+  if (direct) return direct;
+  const scopedMap = pageManager.componentInstances?.value?.[id];
+  if (scopedMap) {
+    const scopedInstance = Object.values(scopedMap).find(Boolean);
+    if (scopedInstance) return scopedInstance;
+  }
+  return null;
+}
+
+/**
  * 获取组件DOM元素的通用函数
  */
 const getComponentElement = (node: ComponentSchema) => {
@@ -134,7 +148,8 @@ const getComponentElement = (node: ComponentSchema) => {
   }
   const componentConfig =
     pluginManager.component.getConfigByType(node.type!) ?? null;
-  if (!id || !pageManager.findInstance(id)) {
+  const componentInstance = id ? findNodeInstance(id) : null;
+  if (!id || !componentInstance) {
     return null;
   }
 
@@ -152,10 +167,14 @@ const getComponentElement = (node: ComponentSchema) => {
   }
 
   if (componentConfig?.defaultSchema.input && node?.noFormItem !== true) {
-    return pageManager.findInstance(`${id}_formItem`)?.vnode.el as HTMLElement;
+    const formItemEl = findNodeInstance(`${id}_formItem`)?.vnode.el as
+      | HTMLElement
+      | undefined;
+    if (formItemEl) {
+      return formItemEl;
+    }
   }
 
-  const componentInstance = pageManager.findInstance(id);
   const dom = componentInstance?.vnode.el;
   if (dom && typeof dom.getBoundingClientRect === 'function') {
     return dom as HTMLElement;
