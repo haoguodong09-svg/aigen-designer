@@ -39,17 +39,36 @@ function formatContextAttachments(attachments?: AiContextAttachment[]): string {
   if (!attachments || attachments.length === 0) return '';
   let remaining = MAX_TOTAL_ATTACHMENT_CHARS;
   const blocks: string[] = [];
+  const seenNodeKeys = new Set<string>();
   for (const item of attachments) {
     // Skill 正文经独立 activeSkillsPrompt 通道完整注入，绝不走 2000 字附件截断
     if (item.kind === 'skill') continue;
-    if (remaining <= 0) break;
+    const nodeKey = item.kind === 'node' ? `node:${item.id}` : '';
+    const isDuplicateNode = Boolean(nodeKey) && seenNodeKeys.has(nodeKey);
+    if (!isDuplicateNode && remaining <= 0) break;
+    const header = `### @${item.label} [${item.kind}:${item.id}]${item.subtitle ? ` (${item.subtitle})` : ''}`;
+    const note = item.note?.trim();
+    const lines = [header];
+    if (note) {
+      lines.push(`修改说明: ${note}`);
+    }
+    if (isDuplicateNode) {
+      lines.push('（节点快照同上）');
+      blocks.push(lines.join('\n'));
+      continue;
+    }
     const raw = (item.content ?? '').trim();
     const limit = Math.min(MAX_ATTACHMENT_CHARS, remaining);
     const body =
       raw.length > limit ? `${raw.slice(0, limit)}\n...(内容过长已截断)` : raw;
     remaining -= Math.min(raw.length, limit);
-    const header = `### @${item.label} [${item.kind}:${item.id}]${item.subtitle ? ` (${item.subtitle})` : ''}`;
-    blocks.push(body ? `${header}\n${body}` : header);
+    if (body) {
+      lines.push(body);
+      if (nodeKey) {
+        seenNodeKeys.add(nodeKey);
+      }
+    }
+    blocks.push(lines.join('\n'));
   }
   return blocks.length > 0
     ? `## 用户显式引用的上下文 (@)\n${blocks.join('\n\n')}`

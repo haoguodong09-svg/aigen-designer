@@ -139,12 +139,24 @@ async function copyMessageText(text: string, id: string) {
         >
           <span
             v-for="refItem in turn.message.contextRefs"
-            :key="`${refItem.kind}:${refItem.id}`"
+            :key="refItem.annotationId || `${refItem.kind}:${refItem.id}`"
             class="ai-msg__ref-chip"
-            :title="refItem.subtitle || refItem.label"
+            :class="{ 'is-annotation': Boolean(refItem.note) }"
+            :title="
+              refItem.note
+                ? `${refItem.label}${refItem.subtitle ? ` (${refItem.subtitle})` : ''}：${refItem.note}`
+                : refItem.subtitle || refItem.label
+            "
           >
-            <AiIcon :name="REF_KIND_ICONS[refItem.kind]" :size="11" />
-            <span>{{ refItem.label }}</span>
+            <AiIcon
+              :name="REF_KIND_ICONS[refItem.kind]"
+              :size="11"
+              class="ai-msg__ref-icon"
+            />
+            <span class="ai-msg__ref-label">{{ refItem.label }}</span>
+            <span v-if="refItem.note" class="ai-msg__ref-note">{{
+              refItem.note
+            }}</span>
           </span>
         </div>
         <div class="ai-msg__user-bubble">{{ turn.message.content }}</div>
@@ -480,6 +492,37 @@ async function copyMessageText(text: string, id: string) {
   color: var(--ai-text-secondary);
   font-size: 10.5px;
   font-weight: 500;
+}
+
+.ai-msg__ref-chip.is-annotation {
+  height: auto;
+  min-height: 22px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 8px;
+  align-items: flex-start;
+  line-height: 1.35;
+  border-color: var(--ai-primary-border);
+  background: var(--ai-primary-soft);
+  color: var(--ai-text-secondary);
+}
+
+.ai-msg__ref-chip.is-annotation .ai-msg__ref-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--ai-primary);
+}
+
+.ai-msg__ref-chip.is-annotation .ai-msg__ref-label {
+  font-weight: 600;
+  color: var(--ai-primary);
+  flex-shrink: 0;
+}
+
+.ai-msg__ref-note {
+  color: var(--ai-text-secondary);
+  word-break: break-word;
+  white-space: pre-wrap;
 }
 
 .ai-msg__user-bubble {

@@ -226,9 +226,11 @@ export interface SkillActivation {
  * 持久化在会话消息中的轻量 @ 引用元数据
  */
 export interface AiContextRef {
+  annotationId?: string;
   id: string;
   kind: AiContextRefKind;
   label: string;
+  note?: string;
   subtitle?: string;
 }
 

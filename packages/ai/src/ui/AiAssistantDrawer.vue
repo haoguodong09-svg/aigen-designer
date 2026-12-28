@@ -20,7 +20,6 @@ import { resolveThinkingProfile } from '../providers/thinkingProfile';
 import { createAiRuntime } from '../runtime';
 import { computePageOverview } from '../tools/builtinTools';
 import AiMessageList from './AiMessageList.vue';
-import AiNodeCopilotPanel from './AiNodeCopilotPanel.vue';
 import AiPlanBar from './AiPlanBar.vue';
 import AiSettingsModal from './AiSettingsModal.vue';
 import AiToolsDrawer from './AiToolsDrawer.vue';
@@ -259,17 +258,15 @@ function handleFollowup(payload: {
 }
 
 function handleGlobalKeydown(event: KeyboardEvent) {
-  if (!runtime.isOpen.value || event.key !== 'Escape') return;
+  if (!runtime.isOpen.value || event.isComposing || event.key !== 'Escape') {
+    return;
+  }
   if (composerRef.value?.hasActiveMenu) {
     composerRef.value.closeMenu();
     return;
   }
   if (runtime.pendingDecision.value) {
     runtime.resolveDecision({ action: 'skip', answers: {} });
-    return;
-  }
-  if (runtime.nodeCopilotTargetId.value) {
-    runtime.closeNodeCopilot();
     return;
   }
   if (subView.value !== 'none') {
@@ -347,6 +344,40 @@ function startResize(event: PointerEvent) {
   window.addEventListener('pointermove', onResizeMove);
   window.addEventListener('pointerup', onResizeUp);
 }
+
+let lastHandledFocusRequestId = 0;
+
+function flushPendingComposerAttachments() {
+  const composer = composerRef.value;
+  if (!composer) return;
+  const queued = runtime.consumePendingComposerAttachments();
+  for (const item of queued) {
+    composer.addAttachment(item);
+  }
+}
+
+watch(
+  () => [
+    runtime.composerFocusRequestId.value,
+    runtime.pendingComposerAttachments.value.length,
+    composerRef.value ? 1 : 0,
+  ],
+  ([focusRequestId]) => {
+    void nextTick(() => {
+      flushPendingComposerAttachments();
+      if (
+        runtime.isOpen.value &&
+        focusRequestId > 0 &&
+        focusRequestId !== lastHandledFocusRequestId &&
+        composerRef.value
+      ) {
+        lastHandledFocusRequestId = focusRequestId;
+        composerRef.value.focus();
+      }
+    });
+  },
+  { immediate: true },
+);
 
 watch(
   () => [
@@ -791,10 +822,6 @@ onBeforeUnmount(() => {
         v-if="subView === 'trace'"
         :runtime="runtime"
         @close="subView = 'none'"
-      />
-      <AiNodeCopilotPanel
-        v-if="runtime.nodeCopilotTargetId.value"
-        :runtime="runtime"
       />
     </aside>
   </Transition>

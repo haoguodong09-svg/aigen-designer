@@ -1316,4 +1316,137 @@ describe('compactor & promptBuilder & knowledgeBase', () => {
       totalVars: 3,
     });
   });
+
+  it('buildSystemPrompt 支持单个带批注节点并在同节点多条批注时仅输出一次快照', () => {
+    const kb = new ComponentKnowledgeBase(() => ({}));
+    const overview = {
+      canvasMode: 'desktop' as const,
+      cssLength: 0,
+      methodNames: [],
+      nodeCount: 2,
+      reactiveRuleCount: 0,
+      selectedNode: null,
+      varNames: [],
+    };
+    const snapshot = '```json\n{"id":"btn_submit","type":"button"}\n```';
+
+    const singlePrompt = buildSystemPrompt({
+      contextAttachments: [
+        {
+          annotationId: 'ann_1',
+          content: snapshot,
+          id: 'btn_submit',
+          kind: 'node',
+          label: '提交按钮',
+          note: '  改为 primary 样式  ',
+          subtitle: 'button · #btn_submit',
+        },
+      ],
+      knowledgeBase: kb,
+      mode: 'agent',
+      overview,
+    });
+
+    expect(singlePrompt).toContain(
+      '### @提交按钮 [node:btn_submit] (button · #btn_submit)\n修改说明: 改为 primary 样式\n```json\n{"id":"btn_submit","type":"button"}\n```',
+    );
+    expect(singlePrompt).not.toContain('（节点快照同上）');
+
+    const multiPrompt = buildSystemPrompt({
+      contextAttachments: [
+        {
+          annotationId: 'ann_1',
+          content: snapshot,
+          id: 'btn_submit',
+          kind: 'node',
+          label: '提交按钮',
+          note: '改为 primary 样式',
+          subtitle: 'button · #btn_submit',
+        },
+        {
+          annotationId: 'ann_2',
+          content: snapshot,
+          id: 'btn_submit',
+          kind: 'node',
+          label: '提交按钮',
+          note: '点击时增加 loading 状态',
+          subtitle: 'button · #btn_submit',
+        },
+        {
+          annotationId: 'ann_3',
+          content: snapshot,
+          id: 'btn_submit',
+          kind: 'node',
+          label: '提交按钮',
+          note: '间距调整为 12px',
+          subtitle: 'button · #btn_submit',
+        },
+      ],
+      knowledgeBase: kb,
+      mode: 'agent',
+      overview,
+    });
+
+    expect(multiPrompt).toContain('修改说明: 改为 primary 样式');
+    expect(multiPrompt).toContain('修改说明: 点击时增加 loading 状态');
+    expect(multiPrompt).toContain('修改说明: 间距调整为 12px');
+    expect(multiPrompt.split(snapshot)).toHaveLength(2);
+    expect(multiPrompt.split('（节点快照同上）')).toHaveLength(3);
+  });
+
+  it('buildSystemPrompt 同节点重复批注在剩余预算耗尽后仍保留修改说明且不消耗快照预算', () => {
+    const kb = new ComponentKnowledgeBase(() => ({}));
+    const overview = {
+      canvasMode: 'desktop' as const,
+      cssLength: 0,
+      methodNames: [],
+      nodeCount: 2,
+      reactiveRuleCount: 0,
+      selectedNode: null,
+      varNames: [],
+    };
+    const bigSnapshot = `\`\`\`json\n${'A'.repeat(1988)}\n\`\`\``;
+    const filler = 'B'.repeat(2000);
+
+    const prompt = buildSystemPrompt({
+      contextAttachments: [
+        {
+          annotationId: 'ann_a',
+          content: bigSnapshot,
+          id: 'card_1',
+          kind: 'node',
+          label: '卡片一',
+          note: '第一条批注',
+        },
+        {
+          content: filler,
+          id: 'var_1',
+          kind: 'var',
+          label: '变量一',
+        },
+        {
+          content: filler,
+          id: 'var_2',
+          kind: 'var',
+          label: '变量二',
+        },
+        {
+          annotationId: 'ann_b',
+          content: bigSnapshot,
+          id: 'card_1',
+          kind: 'node',
+          label: '卡片一',
+          note: '第二条批注',
+        },
+      ],
+      knowledgeBase: kb,
+      mode: 'agent',
+      overview,
+    });
+
+    expect(prompt).toContain('修改说明: 第一条批注');
+    expect(prompt).toContain('修改说明: 第二条批注');
+    expect(prompt).toContain('（节点快照同上）');
+    expect(prompt.split(bigSnapshot)).toHaveLength(2);
+  });
 });

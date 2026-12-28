@@ -27,6 +27,8 @@ import {
   watch,
 } from 'vue';
 
+import { AigenIcon } from '@aigen-designer/base-ui';
+
 import AiIcon from '../components/AiIcon.vue';
 import AiSelect from '../components/AiSelect.vue';
 import AiComposerMenu from './AiComposerMenu.vue';
@@ -85,10 +87,19 @@ const emit = defineEmits<{
 const composerRootRef = ref<HTMLElement | null>(null);
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const modelPickerRef = ref<InstanceType<typeof AiModelPicker> | null>(null);
+const editPopoverRef = ref<HTMLElement | null>(null);
+const editTextareaRef = ref<HTMLTextAreaElement | null>(null);
 const inputText = ref('');
 const attachments = ref<AiContextAttachment[]>([]);
 const isExpanded = ref(false);
 const isMultiline = ref(false);
+const editingAnnotationKey = ref<null | string>(null);
+const editingNoteDraft = ref('');
+const editPopoverStyle = ref<Record<string, string>>({});
+const isDarkScope = ref(false);
+let editingTriggerEl: HTMLElement | null = null;
+let editPositionRaf = 0;
+let localAnnotationSeq = 0;
 
 const activeTrigger = ref<ActiveTriggerMatch | null>(null);
 const plusMenuOpen = ref(false);
@@ -97,6 +108,12 @@ const submenuStack = ref<Array<{ items: ComposerMenuOption[]; title: string }>>(
 );
 const activeIndex = ref(0);
 const mentionCategory = ref<'all' | AiContextRefKind>('all');
+
+const saveShortcutLabel =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPod|iPhone|iPad/i.test(navigator.userAgent)
+    ? '⌘↵'
+    : 'Ctrl+Enter';
 
 const KIND_ICONS: Record<AiContextRefKind, string> = {
   component: 'box',
@@ -154,9 +171,19 @@ const menuMode = computed<'/' | '@' | 'none' | 'plus'>(() => {
   return 'none';
 });
 
-const hasActiveMenu = computed(
+const hasComposerMenuOpen = computed(
   () => menuMode.value !== 'none' || Boolean(modelPickerRef.value?.isOpen),
 );
+
+const hasActiveMenu = computed(
+  () => hasComposerMenuOpen.value || Boolean(editingAnnotationKey.value),
+);
+
+const editingChip = computed(() => {
+  const key = editingAnnotationKey.value;
+  if (!key) return null;
+  return attachments.value.find((a) => getAttachmentKey(a) === key) ?? null;
+});
 
 const currentSubmenu = computed(() =>
   submenuStack.value.length > 0
@@ -340,24 +367,181 @@ function handleCompositionEnd() {
   });
 }
 
+function detectDark(): boolean {
+  const root = composerRootRef.value;
+  if (root?.closest('.dark')) return true;
+  if (typeof document !== 'undefined') {
+    return document.documentElement.classList.contains('dark');
+  }
+  return false;
+}
+
+function getAttachmentKey(item: AiContextAttachment): string {
+  return item.annotationId || `${item.kind}:${item.id}`;
+}
+
+function updateEditPopoverPosition() {
+  if (!editingTriggerEl || !editingAnnotationKey.value) return;
+  const rect = editingTriggerEl.getBoundingClientRect();
+  const viewportWidth = window.innerWidth || 1024;
+  const viewportHeight = window.innerHeight || 768;
+  const pad = 12;
+  const gap = 8;
+  const width = Math.min(288, Math.max(200, viewportWidth - pad * 2));
+  const measuredHeight =
+    editPopoverRef.value?.getBoundingClientRect().height || 176;
+  const spaceAbove = rect.top - pad;
+  const spaceBelow = viewportHeight - rect.bottom - pad;
+  const top =
+    spaceAbove >= measuredHeight + gap || spaceAbove >= spaceBelow
+      ? Math.max(pad, rect.top - measuredHeight - gap)
+      : Math.min(
+          Math.max(pad, viewportHeight - measuredHeight - pad),
+          rect.bottom + gap,
+        );
+  const left = Math.min(
+    Math.max(pad, rect.left),
+    Math.max(pad, viewportWidth - width - pad),
+  );
+  editPopoverStyle.value = {
+    left: `${Math.round(left)}px`,
+    top: `${Math.round(top)}px`,
+    width: `${Math.round(width)}px`,
+  };
+}
+
+function scheduleEditPopoverPosition() {
+  if (editPositionRaf) return;
+  editPositionRaf = window.requestAnimationFrame(() => {
+    editPositionRaf = 0;
+    updateEditPopoverPosition();
+  });
+}
+
+function bindEditPopoverListeners() {
+  window.addEventListener('scroll', scheduleEditPopoverPosition, true);
+  window.addEventListener('resize', scheduleEditPopoverPosition);
+}
+
+function unbindEditPopoverListeners() {
+  window.removeEventListener('scroll', scheduleEditPopoverPosition, true);
+  window.removeEventListener('resize', scheduleEditPopoverPosition);
+  if (editPositionRaf) {
+    window.cancelAnimationFrame(editPositionRaf);
+    editPositionRaf = 0;
+  }
+}
+
+function closeEditAnnotation(restoreFocusTo?: 'textarea' | 'trigger') {
+  const prevTrigger = editingTriggerEl;
+  editingAnnotationKey.value = null;
+  editingNoteDraft.value = '';
+  editingTriggerEl = null;
+  editPopoverStyle.value = {};
+  unbindEditPopoverListeners();
+  if (restoreFocusTo === 'trigger') {
+    void nextTick(() => prevTrigger?.focus());
+  } else if (restoreFocusTo === 'textarea') {
+    void nextTick(() => textareaRef.value?.focus());
+  }
+}
+
+function openEditAnnotation(chip: AiContextAttachment, event: MouseEvent) {
+  const key = getAttachmentKey(chip);
+  if (editingAnnotationKey.value === key) {
+    closeEditAnnotation('trigger');
+    return;
+  }
+  const triggerEl = event.currentTarget as HTMLElement | null;
+  closeMenu();
+  isDarkScope.value = detectDark();
+  editingTriggerEl = triggerEl;
+  editingAnnotationKey.value = key;
+  editingNoteDraft.value = chip.note ?? '';
+  updateEditPopoverPosition();
+  bindEditPopoverListeners();
+  void nextTick(() => {
+    updateEditPopoverPosition();
+    const el = editTextareaRef.value;
+    if (el) {
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    }
+  });
+}
+
+function saveEditAnnotation() {
+  const key = editingAnnotationKey.value;
+  const nextNote = editingNoteDraft.value.trim();
+  if (!key || !nextNote) return;
+  attachments.value = attachments.value.map((a) =>
+    getAttachmentKey(a) === key ? { ...a, note: nextNote } : a,
+  );
+  closeEditAnnotation('textarea');
+}
+
+function handleEditKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault();
+    saveEditAnnotation();
+    return;
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeEditAnnotation('trigger');
+  }
+}
+
+function handleEditPopoverKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeEditAnnotation('trigger');
+}
+
 function closeMenu() {
   activeTrigger.value = null;
   plusMenuOpen.value = false;
   submenuStack.value = [];
   mentionCategory.value = 'all';
   modelPickerRef.value?.closeMenu();
+  if (editingAnnotationKey.value) {
+    closeEditAnnotation();
+  }
 }
 
 function addAttachment(item: AiContextAttachment) {
-  const key = `${item.kind}:${item.id}`;
-  if (attachments.value.some((a) => `${a.kind}:${a.id}` === key)) return;
+  if (item.annotationId || item.note) {
+    const nextItem = item.annotationId
+      ? item
+      : {
+          ...item,
+          annotationId: `ann_local_${Date.now()}_${++localAnnotationSeq}`,
+        };
+    attachments.value = [...attachments.value, nextItem];
+    return;
+  }
+  if (
+    attachments.value.some(
+      (a) =>
+        !a.annotationId && !a.note && a.kind === item.kind && a.id === item.id,
+    )
+  ) {
+    return;
+  }
   attachments.value = [...attachments.value, item];
 }
 
-function removeAttachment(kind: AiContextRefKind, id: string) {
+function removeAttachment(key: string) {
   attachments.value = attachments.value.filter(
-    (a) => !(a.kind === kind && a.id === id),
+    (a) => getAttachmentKey(a) !== key,
   );
+  if (editingAnnotationKey.value === key) {
+    closeEditAnnotation();
+  }
   void nextTick(() => textareaRef.value?.focus());
 }
 
@@ -587,9 +771,13 @@ function consumeDraftPayload(): null | {
 } {
   if (!hasDraft.value) return null;
   const text = inputText.value.trim();
+  const hasAnnotation = attachments.value.some((a) => Boolean(a.note?.trim()));
+  const labels = attachments.value.map((a) => a.label).join('、');
   const payloadText =
     text ||
-    `请结合以上引用的上下文（${attachments.value.map((a) => a.label).join('、')}）进行分析或协助修改`;
+    (hasAnnotation
+      ? `请按以上节点批注进行修改（${labels}）`
+      : `请结合以上引用的上下文（${labels}）进行分析或协助修改`);
   const sentAttachments = [...attachments.value];
   inputText.value = '';
   attachments.value = [];
@@ -730,6 +918,7 @@ function onPointerDownOutside(event: PointerEvent) {
   if (!hasActiveMenu.value) return;
   const target = event.target as Node | null;
   if (target && composerRootRef.value?.contains(target)) return;
+  if (target && editPopoverRef.value?.contains(target)) return;
   closeMenu();
 }
 
@@ -760,9 +949,11 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onPointerDownOutside, true);
+  unbindEditPopoverListeners();
 });
 
 defineExpose({
+  addAttachment,
   closeMenu,
   focus: () => textareaRef.value?.focus(),
   hasActiveMenu,
@@ -784,7 +975,7 @@ defineExpose({
       :footer-hint="menuFooterHint"
       :items="menuItems"
       :menu-label="menuAriaLabel"
-      :open="hasActiveMenu"
+      :open="hasComposerMenuOpen"
       :submenu-title="currentSubmenu?.title"
       @back-submenu="handleBackSubmenu"
       @hover-index="activeIndex = $event"
@@ -821,26 +1012,67 @@ defineExpose({
       >
         <div class="ai-composer__chips-inner">
           <div class="ai-composer__chips">
-            <span
-              v-for="chip in attachments"
-              :key="`${chip.kind}:${chip.id}`"
-              class="ai-ctx-chip"
-              :class="`is-${chip.kind}`"
-              :title="
-                chip.subtitle ? `${chip.label} (${chip.subtitle})` : chip.label
-              "
-            >
-              <AiIcon :name="KIND_ICONS[chip.kind]" :size="11" />
-              <span class="ai-ctx-chip__label">{{ chip.label }}</span>
-              <button
-                type="button"
-                class="ai-ctx-chip__rm"
-                :aria-label="`移除引用 ${chip.label}`"
-                @click="removeAttachment(chip.kind, chip.id)"
+            <template v-for="chip in attachments" :key="getAttachmentKey(chip)">
+              <div
+                v-if="chip.note"
+                class="ai-ctx-chip is-annotation"
+                :class="[
+                  `is-${chip.kind}`,
+                  {
+                    'is-editing':
+                      editingAnnotationKey === getAttachmentKey(chip),
+                  },
+                ]"
               >
-                <AiIcon name="x" :size="10" />
-              </button>
-            </span>
+                <button
+                  type="button"
+                  class="ai-ctx-chip__main"
+                  :title="`${chip.label}：${chip.note}（点击编辑）`"
+                  :aria-label="`编辑批注 ${chip.label}`"
+                  @click="openEditAnnotation(chip, $event)"
+                >
+                  <AiIcon
+                    :name="KIND_ICONS[chip.kind]"
+                    :size="11"
+                    class="ai-ctx-chip__icon"
+                  />
+                  <span class="ai-ctx-chip__label">{{ chip.label }}</span>
+                  <span class="ai-ctx-chip__note">{{ chip.note }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="ai-ctx-chip__rm"
+                  :aria-label="`移除批注 ${chip.label}`"
+                  @click="removeAttachment(getAttachmentKey(chip))"
+                >
+                  <AigenIcon
+                    name="icon--aigen--close"
+                    class="ai-ctx-chip__rm-icon"
+                  />
+                </button>
+              </div>
+              <span
+                v-else
+                class="ai-ctx-chip"
+                :class="`is-${chip.kind}`"
+                :title="
+                  chip.subtitle
+                    ? `${chip.label} (${chip.subtitle})`
+                    : chip.label
+                "
+              >
+                <AiIcon :name="KIND_ICONS[chip.kind]" :size="11" />
+                <span class="ai-ctx-chip__label">{{ chip.label }}</span>
+                <button
+                  type="button"
+                  class="ai-ctx-chip__rm"
+                  :aria-label="`移除引用 ${chip.label}`"
+                  @click="removeAttachment(getAttachmentKey(chip))"
+                >
+                  <AiIcon name="x" :size="10" />
+                </button>
+              </span>
+            </template>
           </div>
         </div>
       </div>
@@ -1005,6 +1237,83 @@ defineExpose({
           : '输入 @ 引用画布 · / 执行指令 · Enter 发送'
       }}
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="editingChip"
+        ref="editPopoverRef"
+        class="aigen-ai-scope ai-note-popover"
+        :class="{ dark: isDarkScope }"
+        :style="editPopoverStyle"
+        role="dialog"
+        aria-modal="false"
+        :aria-label="`编辑 ${editingChip.label} 的修改说明`"
+        @keydown="handleEditPopoverKeydown"
+      >
+        <div class="ai-note-popover__head">
+          <div class="ai-note-popover__title-wrap">
+            <span class="ai-note-popover__title">修改说明</span>
+            <span
+              class="ai-note-popover__tag"
+              :title="
+                editingChip.subtitle
+                  ? `${editingChip.label} (${editingChip.subtitle})`
+                  : editingChip.label
+              "
+            >
+              {{ editingChip.label }}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="ai-note-popover__close"
+            title="关闭 (Esc)"
+            aria-label="关闭编辑弹窗"
+            @click="closeEditAnnotation('trigger')"
+          >
+            <AigenIcon
+              name="icon--aigen--close"
+              class="ai-note-popover__close-icon"
+            />
+          </button>
+        </div>
+
+        <div class="ai-note-popover__body">
+          <textarea
+            ref="editTextareaRef"
+            v-model="editingNoteDraft"
+            rows="3"
+            class="ai-note-popover__input ai-no-ring"
+            placeholder="描述你希望 AI 如何修改该元素…"
+            @keydown="handleEditKeydown"
+          ></textarea>
+        </div>
+
+        <div class="ai-note-popover__foot">
+          <span class="ai-note-popover__hint">
+            <kbd class="ai-note-popover__kbd">{{ saveShortcutLabel }}</kbd>
+            <span>保存</span>
+          </span>
+          <div class="ai-note-popover__actions">
+            <button
+              type="button"
+              class="ai-note-popover__btn is-cancel"
+              @click="closeEditAnnotation('trigger')"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="ai-note-popover__btn is-save"
+              :disabled="!editingNoteDraft.trim()"
+              @click="saveEditAnnotation"
+            >
+              保存
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -1132,16 +1441,88 @@ defineExpose({
   background: color-mix(in oklch, oklch(0.55 0.18 295) 10%, transparent);
 }
 
+.ai-ctx-chip.is-annotation {
+  max-width: min(220px, 100%);
+  height: auto;
+  min-height: 24px;
+  padding: 1px 3px 1px 2px;
+  gap: 2px;
+  border-radius: 6px;
+  border-color: var(--ai-border);
+  background: var(--ai-surface-subtle);
+  color: var(--ai-text);
+  transition:
+    border-color 0.14s var(--ai-ease),
+    background-color 0.14s var(--ai-ease);
+}
+
+.ai-ctx-chip.is-annotation .ai-ctx-chip__icon {
+  color: var(--ai-primary);
+}
+
+.ai-ctx-chip.is-annotation:hover,
+.ai-ctx-chip.is-annotation.is-editing {
+  border-color: var(--ai-primary-border);
+  background: var(--ai-primary-soft);
+}
+
+.ai-ctx-chip__main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-ctx-chip__icon {
+  flex-shrink: 0;
+}
+
 .ai-ctx-chip__label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.ai-ctx-chip.is-annotation .ai-ctx-chip__label {
+  max-width: 112px;
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--ai-text);
+}
+
+.ai-ctx-chip__note {
+  min-width: 0;
+  max-width: 96px;
+  flex: 0 1 auto;
+  padding-left: 7px;
+  margin-left: 1px;
+  border-left: 1px solid var(--ai-border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--ai-text-secondary);
+}
+
+.ai-ctx-chip.is-annotation:hover .ai-ctx-chip__note,
+.ai-ctx-chip.is-annotation.is-editing .ai-ctx-chip__note {
+  border-left-color: color-mix(in oklch, var(--ai-primary) 22%, transparent);
+}
+
 .ai-ctx-chip__rm {
   width: 15px;
   height: 15px;
   padding: 0;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1156,6 +1537,248 @@ defineExpose({
 .ai-ctx-chip__rm:hover {
   opacity: 1;
   background: color-mix(in oklch, currentColor 14%, transparent);
+}
+
+.ai-ctx-chip.is-annotation .ai-ctx-chip__rm {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--ai-text-muted);
+  opacity: 0.8;
+}
+
+.ai-ctx-chip.is-annotation .ai-ctx-chip__rm:hover {
+  opacity: 1;
+  color: var(--ai-text);
+  background: var(--ai-surface-hover);
+}
+
+.ai-ctx-chip__rm-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.ai-note-popover {
+  position: fixed;
+  z-index: 2300;
+  width: 288px;
+  max-width: calc(100vw - 24px);
+  border-radius: 8px;
+  border: 1px solid var(--ai-border);
+  background: var(--ai-surface-popover);
+  box-shadow:
+    0 6px 16px -4px rgb(15 23 42 / 0.1),
+    0 2px 6px -1px rgb(15 23 42 / 0.05);
+  box-sizing: border-box;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dark .ai-note-popover,
+.ai-note-popover.dark {
+  box-shadow:
+    0 10px 24px -4px rgb(0 0 0 / 0.52),
+    0 2px 8px -1px rgb(0 0 0 / 0.36);
+}
+
+.ai-note-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 34px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--ai-border);
+  background: var(--ai-surface-popover);
+  box-sizing: border-box;
+}
+
+.ai-note-popover__title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ai-note-popover__title {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ai-text);
+}
+
+.ai-note-popover__tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 130px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ai-surface-subtle);
+  color: var(--ai-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-note-popover__close {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ai-text-muted);
+  cursor: pointer;
+  transition:
+    background-color 0.14s var(--ai-ease),
+    color 0.14s var(--ai-ease);
+}
+
+.ai-note-popover__close:hover {
+  background: var(--ai-surface-hover);
+  color: var(--ai-text);
+}
+
+.ai-note-popover__close-icon {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.ai-note-popover__body {
+  padding: 8px 10px 6px;
+}
+
+.ai-note-popover__input {
+  display: block;
+  width: 100%;
+  resize: none;
+  min-height: 72px;
+  max-height: 160px;
+  padding: 8px 10px;
+  border: 1px solid var(--ai-border);
+  border-radius: 6px;
+  background: var(--ai-surface);
+  color: var(--ai-text);
+  font-family: var(--ai-font-sans);
+  font-size: 12.5px;
+  line-height: 1.5;
+  box-sizing: border-box;
+  outline: none !important;
+  transition:
+    border-color 0.14s var(--ai-ease),
+    box-shadow 0.14s var(--ai-ease);
+}
+
+.ai-note-popover__input::placeholder {
+  color: var(--ai-text-muted);
+}
+
+.ai-note-popover__input:focus {
+  border-color: var(--ai-primary);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--ai-primary) 12%, transparent);
+}
+
+.dark .ai-note-popover__input,
+.ai-note-popover.dark .ai-note-popover__input {
+  background: color-mix(in oklch, var(--ai-surface-popover) 82%, #000);
+}
+
+.ai-note-popover__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 10px 8px;
+}
+
+.ai-note-popover__hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--ai-text-muted);
+  white-space: nowrap;
+}
+
+.ai-note-popover__kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 4px;
+  border: 1px solid var(--ai-border);
+  border-radius: 4px;
+  background: var(--ai-surface-subtle);
+  color: var(--ai-text-muted);
+  font-family: var(--ai-font-sans);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.ai-note-popover__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-note-popover__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  border-radius: 5px;
+  font-family: var(--ai-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.14s var(--ai-ease),
+    border-color 0.14s var(--ai-ease),
+    color 0.14s var(--ai-ease);
+}
+
+.ai-note-popover__btn.is-cancel {
+  padding: 0 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ai-text-secondary);
+}
+
+.ai-note-popover__btn.is-cancel:hover {
+  background: var(--ai-surface-hover);
+  color: var(--ai-text);
+}
+
+.ai-note-popover__btn.is-save {
+  padding: 0 10px;
+  border: 1px solid var(--ai-primary);
+  background: var(--ai-primary);
+  color: var(--ai-primary-fg);
+}
+
+.ai-note-popover__btn.is-save:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--ai-primary) 90%, #000);
+  border-color: color-mix(in oklch, var(--ai-primary) 90%, #000);
+}
+
+.ai-note-popover__btn.is-save:disabled {
+  border-color: var(--ai-border);
+  background: var(--ai-surface-subtle);
+  color: var(--ai-text-muted);
+  cursor: not-allowed;
 }
 
 .ai-composer__input {

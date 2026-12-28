@@ -12,6 +12,7 @@ import type {
   AiQueuedInput,
   AiSchemaPatchProposal,
   CanonicalMessage,
+  ComponentSchema,
   DiscoveredModel,
   HarnessCheckpoint,
   HarnessPlanStep,
@@ -28,7 +29,6 @@ import type {
   HarnessHooks,
   HarnessStatus,
 } from './harness/types';
-import type { NodeCopilotProposal } from './patch/nodeCopilot';
 import type { SkillStoreOperationResult } from './skills/types';
 import type { PersistedAiSettings } from './storage/configStore';
 import type { AiConversation } from './storage/conversationStore';
@@ -44,17 +44,11 @@ import { computed, ref } from 'vue';
 import { deepClone } from '@aigen-designer/utils';
 
 import { ComponentKnowledgeBase } from './context/componentKnowledge';
-import { sanitizeMessagesForRequest } from './context/messageSanitizer';
 import { AgentHarness } from './harness/agentHarness';
 import { CheckpointManager } from './harness/checkpointManager';
 import { formatCompactCount } from './harness/loopGuard';
 import { PermissionEngine } from './harness/permissionEngine';
 import { TraceCollector } from './harness/traceCollector';
-import {
-  buildNodeCopilotPrompt,
-  parseNodeCopilotOutput,
-  replaceNodeInPageSchema,
-} from './patch/nodeCopilot';
 import { resolveModelLimits } from './providers/modelLimits';
 import { createDefaultProviderRegistry } from './providers/registry';
 import { KeyVault } from './security/keyVault';
@@ -73,6 +67,7 @@ import {
 import { computePageOverview, createBuiltinTools } from './tools/builtinTools';
 import { createHttpMcpClientAdapter } from './tools/externalMcpAdapter';
 import { ToolRegistry } from './tools/toolRegistry';
+import { serializeMentionAttachment } from './ui/composer/composerSources';
 
 export interface AiRuntimeOptions extends AiAssistantOptions {
   /** 可选 Harness 生命周期钩子 */
@@ -80,10 +75,13 @@ export interface AiRuntimeOptions extends AiAssistantOptions {
 }
 
 export interface AiRuntimeController {
-  acceptNodeCopilot: () => void;
   activeConversation: import('vue').ComputedRef<AiConversation>;
   activeProvider: import('vue').ComputedRef<AiProviderConfig | undefined>;
   addMcpServer: (config: ExternalMcpServerConfig) => Promise<void>;
+  addNodeToComposer: (
+    node: ComponentSchema,
+    options?: { note?: string },
+  ) => boolean;
   applyPatchProposal: (messageId: string) => void;
   audits: import('vue').Ref<AiAuditEntry[]>;
   availableCheckpointIds: import('vue').Ref<Set<string>>;
@@ -91,10 +89,11 @@ export interface AiRuntimeController {
   checkpoints: CheckpointManager;
   clearAuditsAndTraces: () => void;
   closeDrawer: () => void;
-  closeNodeCopilot: () => void;
   compactAndResume: () => Promise<void>;
   compactConversation: () => Promise<boolean>;
+  composerFocusRequestId: import('vue').Ref<number>;
   connectMcpServer: (serverId: string) => Promise<void>;
+  consumePendingComposerAttachments: () => AiContextAttachment[];
   contextPressure: import('vue').Ref<AiContextPressure | null>;
   conversations: import('vue').Ref<AiConversation[]>;
   createConversation: () => void;
@@ -126,24 +125,18 @@ export interface AiRuntimeController {
   lastError: import('vue').Ref<null | string>;
   liveNotice: import('vue').Ref<null | string>;
   mcpStates: import('vue').Ref<ExternalMcpServerState[]>;
-  nodeCopilotBusy: import('vue').Ref<boolean>;
-  nodeCopilotError: import('vue').Ref<null | string>;
-  nodeCopilotProposal: import('vue').Ref<NodeCopilotProposal | null>;
-  nodeCopilotTargetId: import('vue').Ref<null | string>;
   openDrawer: () => void;
-  openNodeCopilot: (nodeId: string) => void;
   pausedRun: import('vue').Ref<null | {
     reason: AgentStopReason;
     summary: string;
   }>;
   pendingApproval: import('vue').Ref<ApprovalRequest | null>;
+  pendingComposerAttachments: import('vue').Ref<AiContextAttachment[]>;
   pendingDecision: import('vue').Ref<null | UserDecisionRequest>;
   permissions: PermissionEngine;
   planSteps: import('vue').Ref<HarnessPlanStep[]>;
-  previewNodeCopilot: () => void;
   previewPatchProposal: (messageId: string) => void;
   queuedInputs: import('vue').Ref<AiQueuedInput[]>;
-  rejectNodeCopilot: () => void;
   rejectPatchProposal: (messageId: string) => void;
   removeMcpServer: (serverId: string) => Promise<void>;
   removeUserSkill: (id: string) => boolean;
@@ -151,7 +144,6 @@ export interface AiRuntimeController {
   resolveDecision: (response: UserDecisionResponse) => void;
   restoreCheckpoint: (checkpointId: string) => Promise<boolean>;
   resumeRun: () => Promise<void>;
-  runNodeCopilot: (instruction: string) => Promise<void>;
   saveProviderApiKey: (providerId: string, plainKey: string) => Promise<void>;
   sendMessage: (
     text: string,
@@ -247,10 +239,9 @@ export function createAiRuntime(
   const traces = ref<HarnessRunTrace[]>([]);
   const audits = ref<AiAuditEntry[]>([]);
   const disabledTools = ref<string[]>([...initialSettings.disabledTools]);
-  const nodeCopilotTargetId = ref<null | string>(null);
-  const nodeCopilotProposal = ref<NodeCopilotProposal | null>(null);
-  const nodeCopilotBusy = ref(false);
-  const nodeCopilotError = ref<null | string>(null);
+  const pendingComposerAttachments = ref<AiContextAttachment[]>([]);
+  const composerFocusRequestId = ref(0);
+  let annotationSeq = 0;
   let liveNoticeTimer: null | ReturnType<typeof setTimeout> = null;
 
   function showLiveNotice(text: string, ttlMs = 5000): void {
@@ -1258,124 +1249,43 @@ export function createAiRuntime(
     audits.value = [];
   }
 
-  function openNodeCopilot(nodeId: string) {
-    nodeCopilotTargetId.value = nodeId;
-    nodeCopilotProposal.value = null;
-    nodeCopilotError.value = null;
-    isOpen.value = true;
-  }
-
-  function closeNodeCopilot() {
-    if (nodeCopilotProposal.value?.status === 'previewing') {
-      rejectNodeCopilot();
-    }
-    nodeCopilotTargetId.value = null;
-    nodeCopilotProposal.value = null;
-    nodeCopilotError.value = null;
-  }
-
-  async function runNodeCopilot(instruction: string) {
-    const nodeId = nodeCopilotTargetId.value;
-    const trimmed = instruction.trim();
-    if (!nodeId || !trimmed) return;
-    nodeCopilotError.value = null;
-
-    const provider = activeProvider.value;
-    if (!provider) {
-      nodeCopilotError.value = '请先在设置中选择模型服务商';
-      return;
-    }
-    if (vault.isLocked()) {
-      nodeCopilotError.value = '保险库已锁定，请先在设置中解锁';
-      return;
-    }
-
-    const runtimeProvider = await resolveRuntimeProvider(provider);
-    if (
-      !runtimeProvider.useProxy &&
-      provider.protocol !== 'ollama-native' &&
-      !provider.baseUrl.includes('localhost') &&
-      !runtimeProvider.apiKey
-    ) {
-      nodeCopilotError.value = '请先在设置中配置加密保存的 API Key 或启用代理';
-      return;
-    }
-
-    if (nodeCopilotProposal.value?.status === 'previewing') {
-      replaceNodeInPageSchema(
-        host.pageSchema,
-        nodeCopilotProposal.value.nodeId,
-        nodeCopilotProposal.value.originalNode,
-      );
-    }
-
-    nodeCopilotBusy.value = true;
-    try {
-      const { node: originalNode, systemPrompt } = buildNodeCopilotPrompt(
-        host.pageSchema,
-        nodeId,
-      );
-      const adapter = providerRegistry.get(runtimeProvider.protocol);
-      let output = '';
-      for await (const evt of adapter.streamChat({
-        messages: sanitizeMessagesForRequest(
-          [
-            {
-              content: trimmed,
-              createdAt: Date.now(),
-              id: `nc_${Date.now()}`,
-              role: 'user',
-            },
-          ],
-          systemPrompt,
-        ),
-        model: settings.value.activeModel || provider.model,
-        provider: runtimeProvider,
-      })) {
-        if (evt.type === 'text_delta') {
-          output += evt.delta;
+  function addNodeToComposer(
+    node: ComponentSchema,
+    nodeOptions?: { note?: string },
+  ): boolean {
+    if (!node?.id) return false;
+    const serialized = serializeMentionAttachment(
+      {
+        icon: 'layers',
+        id: `node:${node.id}`,
+        payload: { kind: 'node', node },
+        title: node.label || node.type,
+      },
+      knowledgeBase,
+    );
+    if (!serialized) return false;
+    const trimmedNote = nodeOptions?.note?.trim();
+    const attachment: AiContextAttachment = trimmedNote
+      ? {
+          ...serialized,
+          annotationId: `ann_${Date.now()}_${++annotationSeq}`,
+          note: trimmedNote,
         }
-      }
-
-      const nextNode = parseNodeCopilotOutput(output, originalNode);
-      nodeCopilotProposal.value = {
-        instruction: trimmed,
-        nextNode,
-        nodeId,
-        originalNode,
-        status: 'pending',
-      };
-      previewNodeCopilot();
-    } catch (error) {
-      nodeCopilotError.value =
-        error instanceof Error ? error.message : String(error);
-    } finally {
-      nodeCopilotBusy.value = false;
-    }
+      : serialized;
+    pendingComposerAttachments.value = [
+      ...pendingComposerAttachments.value,
+      attachment,
+    ];
+    isOpen.value = true;
+    composerFocusRequestId.value += 1;
+    return true;
   }
 
-  function previewNodeCopilot() {
-    const p = nodeCopilotProposal.value;
-    if (!p || p.status === 'applied') return;
-    replaceNodeInPageSchema(host.pageSchema, p.nodeId, p.nextNode);
-    nodeCopilotProposal.value = { ...p, status: 'previewing' };
-  }
-
-  function acceptNodeCopilot() {
-    const p = nodeCopilotProposal.value;
-    if (!p) return;
-    replaceNodeInPageSchema(host.pageSchema, p.nodeId, p.nextNode);
-    host.pushHistory('AI 局部修改组件', true);
-    nodeCopilotProposal.value = { ...p, status: 'applied' };
-  }
-
-  function rejectNodeCopilot() {
-    const p = nodeCopilotProposal.value;
-    if (!p) return;
-    if (p.status === 'previewing') {
-      replaceNodeInPageSchema(host.pageSchema, p.nodeId, p.originalNode);
-    }
-    nodeCopilotProposal.value = { ...p, status: 'rejected' };
+  function consumePendingComposerAttachments(): AiContextAttachment[] {
+    if (pendingComposerAttachments.value.length === 0) return [];
+    const items = [...pendingComposerAttachments.value];
+    pendingComposerAttachments.value = [];
+    return items;
   }
 
   function syncMcpConfigsToSettings() {
@@ -1440,10 +1350,10 @@ export function createAiRuntime(
   }
 
   const runtime: AiRuntimeController = {
-    acceptNodeCopilot,
     activeConversation,
     activeProvider,
     addMcpServer,
+    addNodeToComposer,
     applyPatchProposal,
     audits,
     availableCheckpointIds,
@@ -1453,10 +1363,11 @@ export function createAiRuntime(
     closeDrawer: () => {
       isOpen.value = false;
     },
-    closeNodeCopilot,
     compactAndResume,
     compactConversation,
+    composerFocusRequestId,
     connectMcpServer,
+    consumePendingComposerAttachments,
     contextPressure,
     conversations,
     createConversation,
@@ -1483,23 +1394,17 @@ export function createAiRuntime(
     lastError,
     liveNotice,
     mcpStates,
-    nodeCopilotBusy,
-    nodeCopilotError,
-    nodeCopilotProposal,
-    nodeCopilotTargetId,
     openDrawer: () => {
       isOpen.value = true;
     },
-    openNodeCopilot,
     pausedRun,
     pendingApproval,
+    pendingComposerAttachments,
     pendingDecision,
     permissions,
     planSteps,
-    previewNodeCopilot,
     previewPatchProposal,
     queuedInputs,
-    rejectNodeCopilot,
     rejectPatchProposal,
     removeMcpServer,
     removeUserSkill,
@@ -1507,7 +1412,6 @@ export function createAiRuntime(
     resolveDecision,
     restoreCheckpoint,
     resumeRun,
-    runNodeCopilot,
     saveProviderApiKey,
     sendMessage,
     setConfirmPolicy,

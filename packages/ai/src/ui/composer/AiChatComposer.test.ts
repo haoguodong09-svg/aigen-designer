@@ -1,11 +1,15 @@
-import type { PageSchema } from '@aigen-designer/types';
+import type { AiContextAttachment, PageSchema } from '@aigen-designer/types';
 
 import { mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { ComponentKnowledgeBase } from '../../context/componentKnowledge';
+
+// 必须在导入依赖 @aigen-designer/base-ui 的组件前求值 manager，避免循环 barrel 初始化异常
+import '@aigen-designer/manager';
+// eslint-disable-next-line perfectionist/sort-imports
 import AiChatComposer from './AiChatComposer.vue';
 
 beforeAll(() => {
@@ -14,7 +18,18 @@ beforeAll(() => {
   }
 });
 
-function createWrapper(overrides: Record<string, unknown> = {}) {
+const mountedWrappers: Array<ReturnType<typeof mount>> = [];
+
+afterEach(() => {
+  while (mountedWrappers.length > 0) {
+    mountedWrappers.pop()?.unmount();
+  }
+});
+
+function createWrapper(
+  overrides: Record<string, unknown> = {},
+  attachToBody = false,
+) {
   const pageSchema: PageSchema = {
     methods: {
       handleSave: {
@@ -42,7 +57,8 @@ function createWrapper(overrides: Record<string, unknown> = {}) {
     },
   }));
 
-  return mount(AiChatComposer, {
+  const wrapper = mount(AiChatComposer, {
+    attachTo: attachToBody ? document.body : undefined,
     props: {
       activeModel: 'GLM-5.3-Flash',
       availableModels: ['GLM-5.3-Flash', 'deepseek-reasoner'],
@@ -57,6 +73,8 @@ function createWrapper(overrides: Record<string, unknown> = {}) {
       ...overrides,
     },
   });
+  mountedWrappers.push(wrapper);
+  return wrapper;
 }
 
 describe('aiChatComposer', () => {
@@ -313,5 +331,271 @@ describe('aiChatComposer', () => {
 
     expect(wrapper.emitted('compactContext')).toHaveLength(2);
     expect(wrapper.emitted('send')).toBeUndefined();
+  });
+
+  it('appends multiple independent annotation cards on the same node while deduplicating plain refs', async () => {
+    const wrapper = createWrapper();
+    const vm = wrapper.vm as unknown as {
+      addAttachment: (item: AiContextAttachment) => void;
+    };
+
+    const plainRef: AiContextAttachment = {
+      content: '{"id":"btn_1","type":"button"}',
+      id: 'btn_1',
+      kind: 'node',
+      label: '提交按钮',
+    };
+    vm.addAttachment(plainRef);
+    vm.addAttachment(plainRef);
+    vm.addAttachment({
+      ...plainRef,
+      annotationId: 'ann_1',
+      note: '把背景改成浅蓝',
+    });
+    vm.addAttachment({
+      ...plainRef,
+      annotationId: 'ann_2',
+      note: '文案改为立即提交',
+    });
+    await nextTick();
+
+    const chips = wrapper.findAll('.ai-ctx-chip');
+    expect(chips).toHaveLength(3);
+    const annotationChips = wrapper.findAll('.ai-ctx-chip.is-annotation');
+    expect(annotationChips).toHaveLength(2);
+    expect(
+      annotationChips.map((c) => c.find('.ai-ctx-chip__note').text()),
+    ).toEqual(['把背景改成浅蓝', '文案改为立即提交']);
+  });
+
+  it('edits and saves only the targeted annotation card and cancels on Escape without losing original note', async () => {
+    const wrapper = createWrapper({}, true);
+    const vm = wrapper.vm as unknown as {
+      addAttachment: (item: AiContextAttachment) => void;
+      hasActiveMenu: boolean;
+    };
+
+    vm.addAttachment({
+      annotationId: 'ann_1',
+      content: '{"id":"btn_1","type":"button"}',
+      id: 'btn_1',
+      kind: 'node',
+      label: '提交按钮',
+      note: '把背景改成浅蓝',
+    });
+    vm.addAttachment({
+      annotationId: 'ann_2',
+      content: '{"id":"btn_1","type":"button"}',
+      id: 'btn_1',
+      kind: 'node',
+      label: '提交按钮',
+      note: '文案改为立即提交',
+    });
+    await nextTick();
+
+    // 点击第一张卡片并编辑保存，仅更新第一张
+    const firstMain = wrapper.findAll('.ai-ctx-chip__main')[0];
+    await firstMain.trigger('click');
+    await nextTick();
+
+    expect(vm.hasActiveMenu).toBe(true);
+    const popover = document.body.querySelector('.ai-note-popover');
+    expect(popover).not.toBeNull();
+    // 编辑弹窗不应误打开 @ / 指令菜单
+    expect(wrapper.find('.ai-cmenu').exists()).toBe(false);
+    expect(popover?.querySelector('.ai-note-popover__title')?.textContent).toBe(
+      '修改说明',
+    );
+    expect(popover?.querySelector('.ai-note-popover__tag')?.textContent).toBe(
+      '提交按钮',
+    );
+    expect(popover?.querySelector('.icon--aigen--close')).not.toBeNull();
+
+    const editTextarea = popover?.querySelector(
+      'textarea',
+    ) as HTMLTextAreaElement;
+    expect(editTextarea.classList.contains('ai-no-ring')).toBe(true);
+    expect(editTextarea.value).toBe('把背景改成浅蓝');
+
+    const saveBtn = popover?.querySelector(
+      '.ai-note-popover__btn.is-save',
+    ) as HTMLButtonElement;
+    editTextarea.value = '   ';
+    editTextarea.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(saveBtn.disabled).toBe(true);
+
+    editTextarea.value = '把背景改成深蓝并加粗';
+    editTextarea.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(saveBtn.disabled).toBe(false);
+
+    // 点击弹窗内部不会误关闭弹窗
+    editTextarea.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await nextTick();
+    expect(document.body.querySelector('.ai-note-popover')).not.toBeNull();
+
+    saveBtn.click();
+    await nextTick();
+
+    expect(document.body.querySelector('.ai-note-popover')).toBeNull();
+    expect(vm.hasActiveMenu).toBe(false);
+    expect(wrapper.findAll('.ai-ctx-chip__note').map((n) => n.text())).toEqual([
+      '把背景改成深蓝并加粗',
+      '文案改为立即提交',
+    ]);
+
+    // 再次打开第二张卡片并按 Escape（组合态忽略，正常态取消），原说明不丢失
+    await wrapper.findAll('.ai-ctx-chip__main')[1].trigger('click');
+    await nextTick();
+    const popover2 = document.body.querySelector('.ai-note-popover');
+    const editTextarea2 = popover2?.querySelector(
+      'textarea',
+    ) as HTMLTextAreaElement;
+    editTextarea2.value = '临时未保存草稿';
+    editTextarea2.dispatchEvent(new Event('input'));
+    await nextTick();
+
+    editTextarea2.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+        key: 'Escape',
+      }),
+    );
+    await nextTick();
+    expect(document.body.querySelector('.ai-note-popover')).not.toBeNull();
+
+    editTextarea2.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        key: 'Escape',
+      }),
+    );
+    await nextTick();
+
+    expect(document.body.querySelector('.ai-note-popover')).toBeNull();
+    expect(wrapper.findAll('.ai-ctx-chip__note').map((n) => n.text())).toEqual([
+      '把背景改成深蓝并加粗',
+      '文案改为立即提交',
+    ]);
+  });
+
+  it('propagates container-scoped .dark class onto teleported note edit popover', async () => {
+    const darkHost = document.createElement('div');
+    darkHost.className = 'dark';
+    document.body.append(darkHost);
+
+    const kb = new ComponentKnowledgeBase(() => ({}));
+    const wrapper = mount(AiChatComposer, {
+      attachTo: darkHost,
+      props: {
+        activeModel: 'GLM-5.3-Flash',
+        availableModels: ['GLM-5.3-Flash'],
+        isBusy: false,
+        knowledgeBase: kb,
+        mode: 'agent',
+        pageSchema: {
+          methods: {},
+          schemas: [{ id: 'root', label: '页面', type: 'page' }],
+          vars: {},
+        },
+        selectedNode: null,
+        thinkingEnabled: false,
+        tools: [],
+        vaultLocked: false,
+      },
+    });
+    mountedWrappers.push(wrapper);
+
+    try {
+      const vm = wrapper.vm as unknown as {
+        addAttachment: (item: AiContextAttachment) => void;
+      };
+      vm.addAttachment({
+        annotationId: 'ann_dark',
+        content: '{}',
+        id: 'btn_1',
+        kind: 'node',
+        label: '提交按钮',
+        note: '调整暗色对比度',
+      });
+      await nextTick();
+
+      await wrapper.find('.ai-ctx-chip__main').trigger('click');
+      await nextTick();
+
+      const popover = document.body.querySelector('.ai-note-popover');
+      expect(popover?.classList.contains('dark')).toBe(true);
+    } finally {
+      wrapper.unmount();
+      darkHost.remove();
+    }
+  });
+
+  it('deletes only the clicked annotation card and emits annotation fallback prompt on empty send', async () => {
+    const wrapper = createWrapper();
+    const vm = wrapper.vm as unknown as {
+      addAttachment: (item: AiContextAttachment) => void;
+    };
+
+    vm.addAttachment({
+      annotationId: 'ann_1',
+      content: '{"id":"btn_1","type":"button"}',
+      id: 'btn_1',
+      kind: 'node',
+      label: '提交按钮',
+      note: '把背景改成浅蓝',
+    });
+    vm.addAttachment({
+      annotationId: 'ann_2',
+      content: '{"id":"btn_1","type":"button"}',
+      id: 'btn_1',
+      kind: 'node',
+      label: '提交按钮',
+      note: '文案改为立即提交',
+    });
+    vm.addAttachment({
+      annotationId: 'ann_3',
+      content: '{"id":"btn_1","type":"button"}',
+      id: 'btn_1',
+      kind: 'node',
+      label: '提交按钮',
+      note: '增加悬停阴影',
+    });
+    await nextTick();
+
+    // 删除中间那张卡片
+    await wrapper.findAll('.ai-ctx-chip__rm')[1].trigger('click');
+    await nextTick();
+
+    const remaining = wrapper
+      .findAll('.ai-ctx-chip__note')
+      .map((n) => n.text());
+    expect(remaining).toEqual(['把背景改成浅蓝', '增加悬停阴影']);
+
+    // 主输入框留空直接发送
+    await wrapper.find('button[aria-label="发送消息"]').trigger('click');
+    await nextTick();
+
+    const emitted = wrapper.emitted('send');
+    expect(emitted).toHaveLength(1);
+    expect(emitted?.[0]?.[0]).toBe(
+      '请按以上节点批注进行修改（提交按钮、提交按钮）',
+    );
+    expect(emitted?.[0]?.[1]).toEqual([
+      expect.objectContaining({
+        annotationId: 'ann_1',
+        id: 'btn_1',
+        note: '把背景改成浅蓝',
+      }),
+      expect.objectContaining({
+        annotationId: 'ann_3',
+        id: 'btn_1',
+        note: '增加悬停阴影',
+      }),
+    ]);
   });
 });
