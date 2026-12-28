@@ -564,10 +564,14 @@ export function getMatchedById(
     // 遍历插槽
     if (!found && node.slots) {
       for (const key in node.slots) {
-        for (let i = 0; i < node.slots[key].length; i++) {
-          getNodePath(node.slots[key][i]);
+        if (!Object.prototype.hasOwnProperty.call(node.slots, key)) continue;
+        const slotList = node.slots[key];
+        if (!Array.isArray(slotList)) continue;
+        for (const element of slotList) {
+          getNodePath(element);
           if (found) break;
         }
+        if (found) break;
       }
     }
 
@@ -576,7 +580,10 @@ export function getMatchedById(
     }
   }
 
-  schemas.forEach(getNodePath);
+  for (const schema of schemas) {
+    getNodePath(schema);
+    if (found) break;
+  }
 
   if (!found) {
     console.error(`没有查询到id为${id}的节点`);
@@ -858,7 +865,14 @@ export function findSchemaInfoById(
     }
     if (currentNode.slots) {
       for (const key in currentNode.slots) {
-        containers.push(currentNode.slots[key]);
+        if (!Object.prototype.hasOwnProperty.call(currentNode.slots, key)) {
+          continue;
+        }
+        const slotList = currentNode.slots[key];
+        if (!Array.isArray(slotList)) {
+          continue;
+        }
+        containers.push(slotList);
       }
     }
 

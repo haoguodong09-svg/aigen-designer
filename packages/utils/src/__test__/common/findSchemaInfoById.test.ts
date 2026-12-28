@@ -5,9 +5,9 @@ import { findSchemaInfoById } from '../../';
 describe('findSchemaInfoById 函数测试', () => {
   const schemas = [
     {
-      props: {},
       id: 'root',
       label: '页面',
+      props: {},
       type: 'page',
       children: [
         {
@@ -57,43 +57,45 @@ describe('findSchemaInfoById 函数测试', () => {
 
   it('应该返回正确info', () => {
     const inputSchema = {
-      props: {
-        placeholder: '请输入',
-      },
       field: 'input_ttuyobv9',
       id: 'input_ttuyobv9',
       input: true,
       label: '输入框',
+      props: {
+        placeholder: '请输入',
+      },
       type: 'input',
     };
 
     const listSchema = [
       {
-        props: {
-          placeholder: '请输入',
-        },
         field: 'input_ttuyobv9',
         id: 'input_ttuyobv9',
         input: true,
         label: '输入框',
+        props: {
+          placeholder: '请输入',
+        },
         type: 'input',
       },
       {
+        field: 'number_m7ogpi26',
+        id: 'number_m7ogpi26',
+        input: true,
+        label: '数字输入框',
         props: {
           placeholder: '请输入',
           style: {
             width: '100%',
           },
         },
-        field: 'number_m7ogpi26',
-        id: 'number_m7ogpi26',
-        input: true,
-        label: '数字输入框',
         type: 'number',
       },
     ];
 
     const formSchema = {
+      id: 'form_oyvwbf00',
+      label: '表单',
       props: {
         labelCol: {
           span: 5,
@@ -105,8 +107,6 @@ describe('findSchemaInfoById 函数测试', () => {
           span: 19,
         },
       },
-      id: 'form_oyvwbf00',
-      label: '表单',
       type: 'form',
       children: [
         {
@@ -175,5 +175,39 @@ describe('findSchemaInfoById 函数测试', () => {
   it('未找到时应抛错而不是返回 schema 为 undefined 的结果', () => {
     const notFound = () => findSchemaInfoById(schemas, 'non_existent');
     expect(notFound).toThrow();
+  });
+
+  it('slots 包含非数组值或原型链继承键时应安全跳过并继续查找深层表格节点', () => {
+    const deepBtn = { id: 'deep_btn', type: 'button' };
+    const slotWithProto = Object.assign(
+      Object.create({ inheritedSlot: [{ id: 'ghost', type: 'button' }] }),
+      {
+        cell_action: [deepBtn],
+        emptyNull: null,
+        nonArrayFn: () => null,
+        nonArrayText: 'invalid',
+      },
+    );
+    const tree = [
+      {
+        id: 'root',
+        type: 'page',
+        children: [
+          {
+            id: 'table_1',
+            slots: slotWithProto,
+            type: 'table',
+          },
+        ],
+      },
+    ] as any;
+
+    const info = findSchemaInfoById(tree, 'deep_btn');
+    expect(info.schema).toBe(deepBtn);
+    expect(info.parentSchema.id).toBe('table_1');
+    expect(info.index).toBe(0);
+    expect(() => findSchemaInfoById(tree, 'ghost')).toThrow(
+      '没有查询到id为ghost的节点',
+    );
   });
 });

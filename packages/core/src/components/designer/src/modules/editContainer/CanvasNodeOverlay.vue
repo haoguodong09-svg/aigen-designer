@@ -1,6 +1,8 @@
 <script lang="ts" setup>
 import type { ComponentSchema } from '@aigen-designer/types';
 
+import type { ActiveLayoutTransitionMap } from './overlayHelper';
+
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 
 import { AigenIcon } from '@aigen-designer/base-ui';
@@ -13,6 +15,14 @@ import {
 import { findRelatedReactiveRules } from '@aigen-designer/utils';
 
 import EventBadge from './EventBadge.vue';
+import {
+  deleteLayoutTransition,
+  escapeSelectorAttr,
+  isIgnoredOverlayMutation,
+  isLayoutTransitionProperty,
+  pruneActiveLayoutTransitions,
+  recordLayoutTransition,
+} from './overlayHelper';
 
 defineOptions({
   name: 'CanvasNodeOverlay',
@@ -104,18 +114,6 @@ const overlayTargets = computed(() => {
 
 let rafId: null | number = null;
 
-function isIgnoredOverlayMutation(target: Node | null): boolean {
-  if (!target) return false;
-  const el =
-    target instanceof HTMLElement ? target : (target.parentElement ?? null);
-  if (!el) return false;
-  return Boolean(
-    el.closest(
-      '.aigen-selected-widget, .aigen-hover-widget, .aigen-drop-indicator, .aigen-canvas-node-overlay',
-    ),
-  );
-}
-
 function updatePositions() {
   if (overlayTargets.value.length === 0) {
     if (entries.value.length > 0) {
@@ -131,12 +129,19 @@ function updatePositions() {
     return;
   }
   const containerRect = container.getBoundingClientRect();
-  const scale = disabledZoom.value ? 1 : canvasScale.value || 1;
+  const fallbackScale = (disabledZoom.value ? 1 : canvasScale.value) || 1;
+  const liveScale =
+    container.offsetWidth > 0 && containerRect.width > 0
+      ? containerRect.width / container.offsetWidth
+      : 0;
+  const scale =
+    Number.isFinite(liveScale) && liveScale > 0 ? liveScale : fallbackScale;
   const next: OverlayEntry[] = [];
 
   for (const target of overlayTargets.value) {
+    const escapedId = escapeSelectorAttr(target.schema.id!);
     const rawEl = container.querySelector(
-      `[data-aigen-id="${target.schema.id}"]`,
+      `[data-aigen-id="${escapedId}"]`,
     ) as HTMLElement | null;
     if (!rawEl) continue;
     const el =
@@ -190,16 +195,109 @@ function handleMutations(mutations: MutationRecord[]) {
 let mutationObserver: MutationObserver | null = null;
 let resizeObserver: null | ResizeObserver = null;
 let observedContainer: HTMLElement | null = null;
+let transitionHostEl: HTMLElement | null = null;
+let transitionStartHandler: ((event: TransitionEvent) => void) | null = null;
+let transitionEndHandler: ((event: TransitionEvent) => void) | null = null;
+let transitionTrackRafId: null | number = null;
+const activeLayoutTransitions: ActiveLayoutTransitionMap = new Map();
+
+function stopTransitionTracking() {
+  activeLayoutTransitions.clear();
+  if (
+    transitionTrackRafId !== null &&
+    typeof cancelAnimationFrame === 'function'
+  ) {
+    cancelAnimationFrame(transitionTrackRafId);
+  }
+  transitionTrackRafId = null;
+}
+
+function tickTransitionTracking() {
+  transitionTrackRafId = null;
+  pruneActiveLayoutTransitions(activeLayoutTransitions, Date.now());
+  if (overlayTargets.value.length === 0) {
+    activeLayoutTransitions.clear();
+    return;
+  }
+  updatePositions();
+  if (activeLayoutTransitions.size > 0) {
+    transitionTrackRafId = requestAnimationFrame(tickTransitionTracking);
+  }
+}
+
+function handleTransitionStart(event: TransitionEvent) {
+  if (!isLayoutTransitionProperty(event.propertyName)) {
+    return;
+  }
+  if (isIgnoredOverlayMutation(event.target)) {
+    return;
+  }
+  if (overlayTargets.value.length === 0 || !event.target) {
+    return;
+  }
+  recordLayoutTransition(
+    activeLayoutTransitions,
+    event.target,
+    event.propertyName,
+    Date.now(),
+  );
+  if (
+    transitionTrackRafId === null &&
+    typeof requestAnimationFrame === 'function'
+  ) {
+    transitionTrackRafId = requestAnimationFrame(tickTransitionTracking);
+  }
+}
+
+function handleTransitionEnd(event: TransitionEvent) {
+  if (!isLayoutTransitionProperty(event.propertyName)) {
+    return;
+  }
+  if (isIgnoredOverlayMutation(event.target)) {
+    return;
+  }
+  deleteLayoutTransition(
+    activeLayoutTransitions,
+    event.target,
+    event.propertyName,
+  );
+  if (activeLayoutTransitions.size === 0 && transitionTrackRafId !== null) {
+    cancelAnimationFrame(transitionTrackRafId);
+    transitionTrackRafId = null;
+  }
+  scheduleUpdate();
+}
 
 function cleanupObservers() {
   mutationObserver?.disconnect();
   mutationObserver = null;
   resizeObserver?.disconnect();
   resizeObserver = null;
+  stopTransitionTracking();
   if (observedContainer) {
-    observedContainer.removeEventListener('scroll', scheduleUpdate);
+    observedContainer.removeEventListener('scroll', scheduleUpdate, true);
     observedContainer = null;
   }
+  if (transitionStartHandler) {
+    transitionHostEl?.removeEventListener(
+      'transitionstart',
+      transitionStartHandler,
+    );
+    transitionStartHandler = null;
+  }
+  if (transitionEndHandler) {
+    transitionHostEl?.removeEventListener(
+      'transitionend',
+      transitionEndHandler,
+    );
+    transitionHostEl?.removeEventListener(
+      'transitioncancel',
+      transitionEndHandler,
+    );
+    transitionEndHandler = null;
+  }
+  transitionHostEl = null;
+  window.removeEventListener('resize', scheduleUpdate);
   if (rafId !== null) {
     cancelAnimationFrame(rafId);
     rafId = null;
@@ -210,7 +308,20 @@ function ensureObservers(container: HTMLElement) {
   if (observedContainer === container && mutationObserver) return;
   cleanupObservers();
   observedContainer = container;
-  container.addEventListener('scroll', scheduleUpdate, { passive: true });
+  // 捕获阶段监听，确保表格内部滚动容器（无固定列纵滚）与弹窗内容区滚动也能同步事件/关联徽标
+  container.addEventListener('scroll', scheduleUpdate, {
+    capture: true,
+    passive: true,
+  });
+  transitionHostEl =
+    (container.closest?.('#canvasContainer') as HTMLElement | null) ??
+    container;
+  transitionStartHandler = handleTransitionStart;
+  transitionEndHandler = handleTransitionEnd;
+  transitionHostEl.addEventListener('transitionstart', transitionStartHandler);
+  transitionHostEl.addEventListener('transitionend', transitionEndHandler);
+  transitionHostEl.addEventListener('transitioncancel', transitionEndHandler);
+  window.addEventListener('resize', scheduleUpdate, { passive: true });
   if (typeof MutationObserver !== 'undefined') {
     mutationObserver = new MutationObserver(handleMutations);
     mutationObserver.observe(container, {

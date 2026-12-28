@@ -1,6 +1,8 @@
 <script lang="ts" setup>
 import type { ComponentSchema } from '@aigen-designer/types';
 
+import type { ActiveLayoutTransitionMap } from './overlayHelper';
+
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue';
 
 import { AigenIcon } from '@aigen-designer/base-ui';
@@ -17,6 +19,15 @@ import { pluginManager } from '@aigen-designer/manager';
 import { findSchemaInfoById } from '@aigen-designer/utils';
 import { useResizeObserver } from '@vueuse/core';
 
+import {
+  deleteLayoutTransition,
+  escapeSelectorAttr,
+  isIgnoredOverlayMutation,
+  isLayoutTransitionProperty,
+  pruneActiveLayoutTransitions,
+  recordLayoutTransition,
+} from './overlayHelper';
+
 const pageManager = usePageManager();
 const designer = useDesignerContext();
 const AigenAiNodeAction = pluginManager.component.get('aigenAiNodeAction');
@@ -31,11 +42,28 @@ const hoverWidgetRef = ref<HTMLDivElement | null>(null);
 const actionBoxRef = ref<HTMLDivElement | null>(null);
 
 const showSelector = ref(false);
+const selectorElementHidden = ref(false);
 const flashParity = ref(false);
 const hasSelectedOnce = ref(false);
+let hasRetriedZeroActionBoxWidth = false;
+
+const isSelectorVisible = computed(
+  () =>
+    showSelector.value &&
+    !selectorElementHidden.value &&
+    designer.state.selectedNode?.id !== 'root' &&
+    !linkMode.isActive.value &&
+    !pageManager.isInteractiveMode?.value,
+);
 
 const selectorPosition = ref<'bottom' | 'center' | 'top'>('top');
-let lastActionPlacement: '' | 'bottom' | 'center' | 'top' = '';
+let lastActionStyle = {
+  bottom: '',
+  left: '',
+  placement: '' as '' | 'bottom' | 'center' | 'top',
+  radius: '',
+  top: '',
+};
 
 const { canvasScale, disabledZoom } = useStore();
 
@@ -44,6 +72,7 @@ const editRangeElRef = shallowRef<HTMLDivElement | null>(null);
 const cachedEditRangeOffset = ref<null | {
   height: number;
   left: number;
+  offsetWidth: number;
   scrollLeft: number;
   scrollTop: number;
   top: number;
@@ -58,11 +87,29 @@ function readEditRangeOffset() {
   return {
     height: rect.height,
     left: rect.left,
+    offsetWidth: aigenEditRange.offsetWidth ?? 0,
     scrollLeft: aigenEditRange.scrollLeft ?? 0,
     scrollTop: aigenEditRange.scrollTop ?? 0,
     top: rect.top,
     width: rect.width,
   };
+}
+
+/**
+ * 解析画布实时缩放比例（优先取容器渲染宽与布局宽比值，避免缩放过渡动画期间读到目标值导致偏移）
+ */
+function resolveCanvasScale(
+  editRangeRect: { width: number },
+  offsetWidth = aigenEditRange?.offsetWidth ?? 0,
+): number {
+  const fallback = (disabledZoom.value ? 1 : canvasScale.value) || 1;
+  if (offsetWidth > 0 && editRangeRect.width > 0) {
+    const liveScale = editRangeRect.width / offsetWidth;
+    if (Number.isFinite(liveScale) && liveScale > 0) {
+      return liveScale;
+    }
+  }
+  return fallback;
 }
 
 function refreshEditRangeOffset() {
@@ -87,7 +134,25 @@ watch(
 let dragListenerParent: HTMLElement | null = null;
 let onDragStartHandler: (() => void) | null = null;
 let onDragEndHandler: (() => void) | null = null;
-let scrollHandler: (() => void) | null = null;
+let scrollHandler: ((event: Event) => void) | null = null;
+let transitionStartHandler: ((event: TransitionEvent) => void) | null = null;
+let transitionEndHandler: ((event: TransitionEvent) => void) | null = null;
+let transitionHostEl: HTMLElement | null = null;
+let transitionTrackRafId: null | number = null;
+const activeLayoutTransitions: ActiveLayoutTransitionMap = new Map();
+let canvasMutationObserver: MutationObserver | null = null;
+let ancestorResizeObserver: null | ResizeObserver = null;
+
+function stopTransitionTracking() {
+  activeLayoutTransitions.clear();
+  if (
+    transitionTrackRafId !== null &&
+    typeof cancelAnimationFrame === 'function'
+  ) {
+    cancelAnimationFrame(transitionTrackRafId);
+  }
+  transitionTrackRafId = null;
+}
 
 /**
  * 移除上一次挂载的拖拽监听
@@ -137,6 +202,19 @@ function findNodeInstance(id: string) {
   return null;
 }
 
+function isRenderableElement(el: unknown): el is HTMLElement {
+  if (!el || typeof (el as HTMLElement).getBoundingClientRect !== 'function') {
+    return false;
+  }
+  if (
+    aigenEditRange?.isConnected &&
+    (el as HTMLElement).isConnected === false
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * 获取组件DOM元素的通用函数
  */
@@ -154,12 +232,13 @@ const getComponentElement = (node: ComponentSchema) => {
   }
 
   // 对标 TinyEngine rootSelector：模态框收起时隐藏选框，展开时紧贴内部卡片本体
+  const escapedId = escapeSelectorAttr(id);
   if (componentConfig?.editConstraints?.isModal) {
     if (canvasModal && !canvasModal.isModalOpen(id)) {
       return null;
     }
     const modalCard = aigenEditRange?.querySelector(
-      `[data-aigen-id="${id}"] [data-aigen-modal-card]`,
+      `[data-aigen-id="${escapedId}"] [data-aigen-modal-card]`,
     ) as HTMLElement | null;
     if (modalCard) {
       return modalCard;
@@ -170,24 +249,21 @@ const getComponentElement = (node: ComponentSchema) => {
     const formItemEl = findNodeInstance(`${id}_formItem`)?.vnode.el as
       | HTMLElement
       | undefined;
-    if (formItemEl) {
+    if (isRenderableElement(formItemEl)) {
       return formItemEl;
     }
   }
 
   const dom = componentInstance?.vnode.el;
-  if (dom && typeof dom.getBoundingClientRect === 'function') {
-    return dom as HTMLElement;
+  if (isRenderableElement(dom)) {
+    return dom;
   }
-  if (
-    dom?.nextElementSibling &&
-    typeof dom.nextElementSibling.getBoundingClientRect === 'function'
-  ) {
-    return dom.nextElementSibling as HTMLElement;
+  if (isRenderableElement(dom?.nextElementSibling)) {
+    return dom.nextElementSibling;
   }
   return (
     (aigenEditRange?.querySelector(
-      `[data-aigen-id="${id}"]`,
+      `[data-aigen-id="${escapedId}"]`,
     ) as HTMLElement | null) ?? null
   );
 };
@@ -212,16 +288,37 @@ const getHoverComponentElement = computed<HTMLElement | null>(() => {
 
 const {
   cancelSchedule: cancelSelectorObserve,
-  mutationObserver,
-  observerConfig: selectorObserverConfig,
   schedule: scheduleSelectorStyle,
-} = initObserve(setSeletorStyle, {
-  attributeFilter: ['style', 'class'],
-  attributes: true,
-  subtree: false,
-});
+} = createRafScheduler(() => setSeletorStyle(false));
 
-const { startTimedQuery, stopTimedQuery } = useTimedQuery(setSeletorStyle);
+const { startTimedQuery, stopTimedQuery } = useTimedQuery(() =>
+  setSeletorStyle(false),
+);
+
+function observeSelectAncestors(el: HTMLElement | null) {
+  ancestorResizeObserver?.disconnect();
+  if (!el || !aigenEditRange || typeof ResizeObserver === 'undefined') {
+    return;
+  }
+  if (
+    typeof aigenEditRange.contains === 'function' &&
+    !aigenEditRange.contains(el)
+  ) {
+    return;
+  }
+  if (!ancestorResizeObserver) {
+    ancestorResizeObserver = new ResizeObserver(() => {
+      if (showSelector.value && getSelectComponentElement.value) {
+        scheduleSelectorStyle();
+      }
+    });
+  }
+  let current: HTMLElement | null = el.parentElement;
+  while (current && current !== aigenEditRange) {
+    ancestorResizeObserver.observe(current);
+    current = current.parentElement;
+  }
+}
 
 // 监听选中DOM元素变化：DOM 已就绪时当帧同步定位（post flush），不再多等下一轮 rAF 造成滞后
 watch(
@@ -229,8 +326,7 @@ watch(
   (selectComponentElement) => {
     if (selectComponentElement) {
       showSelector.value = true;
-      mutationObserver.disconnect();
-      mutationObserver.observe(selectComponentElement, selectorObserverConfig);
+      observeSelectAncestors(selectComponentElement);
 
       clearDragListeners();
       const parentNode = selectComponentElement.parentNode as HTMLElement;
@@ -246,11 +342,13 @@ watch(
         parentNode.addEventListener('dragend', onDragEndHandler);
       }
       cancelSelectorObserve();
-      setSeletorStyle();
+      setSeletorStyle(true);
     } else {
       showSelector.value = false;
+      selectorElementHidden.value = false;
+      hasRetriedZeroActionBoxWidth = false;
       cancelSelectorObserve();
-      mutationObserver.disconnect();
+      ancestorResizeObserver?.disconnect();
       clearDragListeners();
       stopTimedQuery();
     }
@@ -258,16 +356,27 @@ watch(
   { flush: 'post' },
 );
 
-const {
-  cancelSchedule: cancelHoverObserve,
-  mutationObserver: hoverMutationObserver,
-  observerConfig: hoverObserverConfig,
-  schedule: scheduleHoverStyle,
-} = initObserve(setHoverStyle, {
-  attributeFilter: ['style', 'class'],
-  attributes: true,
-  subtree: false,
-});
+// v-show 由 false 切换为 true（冷启动首次选中、root 切回子节点、退出关联/演练模式、隐藏面板展开）
+// 使用 nextTick 确保组件 render（v-show 移除 display:none）已真正写入 DOM 后再重新测量
+watch(
+  isSelectorVisible,
+  (visible) => {
+    if (visible) {
+      nextTick(() => {
+        cancelSelectorObserve();
+        if (isSelectorVisible.value && getSelectComponentElement.value) {
+          setSeletorStyle(false);
+        }
+      });
+    } else {
+      hasRetriedZeroActionBoxWidth = false;
+    }
+  },
+  { flush: 'post' },
+);
+
+const { cancelSchedule: cancelHoverObserve, schedule: scheduleHoverStyle } =
+  createRafScheduler(setHoverStyle);
 
 // 监听悬停DOM元素变化
 watch(
@@ -280,12 +389,9 @@ watch(
       ) {
         return;
       }
-      hoverMutationObserver.disconnect();
-      hoverMutationObserver.observe(hoverComponentElement, hoverObserverConfig);
       scheduleHoverStyle();
     } else {
       cancelHoverObserve();
-      hoverMutationObserver.disconnect();
       if (hoverWidgetRef.value) {
         hoverWidgetRef.value.style.width = '0px';
         hoverWidgetRef.value.style.height = '0px';
@@ -295,13 +401,157 @@ watch(
   },
 );
 
-let oldScrollTop = 0;
-let oldScrollLeft = 0;
+const ACTION_BAR_HEIGHT = 28;
+const ACTION_BAR_OFFSET = 32;
+const ACTION_BAR_CLEARANCE = 34;
+const ACTION_BAR_TOP_HEADROOM = 40;
+
+function isElementHiddenInLayout(el: HTMLElement, rect: DOMRect): boolean {
+  if (rect.width > 0 || rect.height > 0) {
+    return false;
+  }
+  return (
+    typeof el.getClientRects === 'function' && el.getClientRects().length === 0
+  );
+}
+
+function isScrollableAxis(
+  overflow: string,
+  scrollSize: number,
+  clientSize: number,
+): boolean {
+  return (
+    (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay') &&
+    scrollSize > clientSize
+  );
+}
+
+function getStickyAxesBefore(
+  el: HTMLElement,
+  stopAt: HTMLElement,
+): { x: boolean; y: boolean } {
+  let x = false;
+  let y = false;
+  let cur: HTMLElement | null = el;
+  while (cur && cur !== stopAt) {
+    const cs = window.getComputedStyle(cur);
+    if (cs.position === 'sticky') {
+      if (cs.left !== 'auto' || cs.right !== 'auto') x = true;
+      if (cs.top !== 'auto' || cs.bottom !== 'auto') y = true;
+    }
+    cur = cur.parentElement;
+  }
+  return { x, y };
+}
+
+/**
+ * 选中节点时最小化滚动其内部的滚动容器（如表格 .ant-table-body/.ant-table-content、弹窗内容区）
+ */
+function scrollInnerContainersIfNeeded(
+  element: HTMLElement,
+  scale: number,
+): boolean {
+  if (
+    !aigenEditRange ||
+    typeof window === 'undefined' ||
+    typeof window.getComputedStyle !== 'function'
+  ) {
+    return false;
+  }
+  if (
+    typeof aigenEditRange.contains === 'function' &&
+    !aigenEditRange.contains(element)
+  ) {
+    return false;
+  }
+  const safeScale = scale > 0 && Number.isFinite(scale) ? scale : 1;
+  const sticky = getStickyAxesBefore(element, aigenEditRange);
+  let scrolledAny = false;
+  let ancestor: HTMLElement | null = element.parentElement;
+
+  while (ancestor && ancestor !== aigenEditRange) {
+    const style = window.getComputedStyle(ancestor);
+    const canScrollY =
+      !sticky.y &&
+      isScrollableAxis(
+        style.overflowY,
+        ancestor.scrollHeight,
+        ancestor.clientHeight,
+      );
+    const canScrollX =
+      !sticky.x &&
+      isScrollableAxis(
+        style.overflowX,
+        ancestor.scrollWidth,
+        ancestor.clientWidth,
+      );
+
+    if (canScrollY || canScrollX) {
+      const ancestorRect = ancestor.getBoundingClientRect();
+      const elRect = element.getBoundingClientRect();
+      if (canScrollY) {
+        const visibleTop = ancestorRect.top + ancestor.clientTop * safeScale;
+        const visibleBottom = visibleTop + ancestor.clientHeight * safeScale;
+        const prevTop = ancestor.scrollTop;
+        if (elRect.top < visibleTop) {
+          ancestor.scrollTop = Math.max(
+            0,
+            prevTop + (elRect.top - visibleTop) / safeScale,
+          );
+        } else if (elRect.height >= visibleBottom - visibleTop) {
+          if (elRect.top >= visibleBottom) {
+            ancestor.scrollTop = Math.max(
+              0,
+              prevTop + (elRect.top - visibleTop) / safeScale,
+            );
+          }
+        } else if (elRect.bottom > visibleBottom) {
+          ancestor.scrollTop = Math.max(
+            0,
+            prevTop + (elRect.bottom - visibleBottom) / safeScale,
+          );
+        }
+        if (ancestor.scrollTop !== prevTop) {
+          scrolledAny = true;
+        }
+      }
+      if (canScrollX) {
+        const visibleLeft = ancestorRect.left + ancestor.clientLeft * safeScale;
+        const visibleRight = visibleLeft + ancestor.clientWidth * safeScale;
+        const prevLeft = ancestor.scrollLeft;
+        if (elRect.left < visibleLeft) {
+          ancestor.scrollLeft = Math.max(
+            0,
+            prevLeft + (elRect.left - visibleLeft) / safeScale,
+          );
+        } else if (elRect.width >= visibleRight - visibleLeft) {
+          if (elRect.left >= visibleRight) {
+            ancestor.scrollLeft = Math.max(
+              0,
+              prevLeft + (elRect.left - visibleLeft) / safeScale,
+            );
+          }
+        } else if (elRect.right > visibleRight) {
+          ancestor.scrollLeft = Math.max(
+            0,
+            prevLeft + (elRect.right - visibleRight) / safeScale,
+          );
+        }
+        if (ancestor.scrollLeft !== prevLeft) {
+          scrolledAny = true;
+        }
+      }
+    }
+    ancestor = ancestor.parentElement;
+  }
+
+  return scrolledAny;
+}
 
 /**
  * 测量并更新选中框坐标：严格先读后写，位置改用 translate3d 合成层定位避免触发布局动画
  */
-function setSeletorStyle() {
+function setSeletorStyle(autoScroll = false) {
   const element = getSelectComponentElement.value;
   if (!element || !aigenEditRange) return;
 
@@ -315,44 +565,71 @@ function setSeletorStyle() {
   }
   if (!rect) return;
 
-  const scale = disabledZoom.value ? 1 : canvasScale.value;
+  // 位于未激活 TabPane / 折叠面板等 display:none 区域时隐藏选框，避免落到负坐标或把画布滚回顶部
+  if (isElementHiddenInLayout(element, rect)) {
+    selectorElementHidden.value = true;
+    hasRetriedZeroActionBoxWidth = false;
+    return;
+  }
+  selectorElementHidden.value = false;
+
+  const scale = resolveCanvasScale(editRangeRect);
+  const actionBoxWidth = actionBoxRef.value?.offsetWidth ?? 0;
+
+  if (autoScroll && scrollInnerContainersIfNeeded(element, scale)) {
+    rect = element.getBoundingClientRect?.() ?? rect;
+  }
+
   const scrollTop = aigenEditRange.scrollTop ?? 0;
   const scrollLeft = aigenEditRange.scrollLeft ?? 0;
 
   // 若目标元素不在可视区，先计算并写入滚动偏移，再统一写选框定位
   const initialSelectorTop = rect.top - offsetY + scrollTop * scale;
   const initialSelectorLeft = rect.left - offsetX + scrollLeft * scale;
-  const didScroll = scrollIntoViewIfNeeded(
-    initialSelectorTop,
-    initialSelectorLeft,
-    editRangeRect,
-    rect,
-    scale,
-  );
+  const didScrollEditRange = autoScroll
+    ? scrollIntoViewIfNeeded(
+        initialSelectorTop,
+        initialSelectorLeft,
+        editRangeRect,
+        rect,
+        scale,
+      )
+    : false;
 
   let finalTop = initialSelectorTop;
   let finalLeft = initialSelectorLeft;
   let finalWidth = rect.width;
   let finalHeight = rect.height;
+  let finalScrollTop = scrollTop;
+  let finalScrollLeft = scrollLeft;
 
-  if (didScroll) {
+  if (didScrollEditRange) {
     const nextRect = element.getBoundingClientRect?.() ?? rect;
-    const nextScrollTop = aigenEditRange.scrollTop ?? 0;
-    const nextScrollLeft = aigenEditRange.scrollLeft ?? 0;
-    finalTop = nextRect.top - offsetY + nextScrollTop * scale;
-    finalLeft = nextRect.left - offsetX + nextScrollLeft * scale;
+    finalScrollTop = aigenEditRange.scrollTop ?? 0;
+    finalScrollLeft = aigenEditRange.scrollLeft ?? 0;
+    finalTop = nextRect.top - offsetY + finalScrollTop * scale;
+    finalLeft = nextRect.left - offsetX + finalScrollLeft * scale;
     finalWidth = nextRect.width;
     finalHeight = nextRect.height;
   }
 
+  const selectorWidth = finalWidth / scale;
   const selectorRefHeight = finalHeight / scale;
   const targetX = finalLeft / scale;
   const targetY = finalTop / scale;
+  const viewportHeight =
+    aigenEditRange.clientHeight > 0
+      ? aigenEditRange.clientHeight
+      : editRangeRect.height / scale;
+  const viewportWidth =
+    aigenEditRange.clientWidth > 0
+      ? aigenEditRange.clientWidth
+      : editRangeRect.width / scale;
 
   // Phase 2: 集中写入样式（绝不在写入后继续读几何属性）
   if (selectorRef.value) {
     const style = selectorRef.value.style;
-    style.width = `${finalWidth / scale}px`;
+    style.width = `${selectorWidth}px`;
     style.height = `${selectorRefHeight}px`;
     style.transform = `translate3d(${targetX}px, ${targetY}px, 0)`;
   }
@@ -361,35 +638,101 @@ function setSeletorStyle() {
     return;
   }
 
+  // 按可视区相对坐标决定操作栏（「选择父节点」等按钮）停靠位置，避免滚动或靠近顶部/右边缘时被裁剪
+  const viewportTop = targetY - finalScrollTop;
+  const viewportBottom = viewportTop + selectorRefHeight;
+  const hasRoomAbove = viewportTop >= ACTION_BAR_CLEARANCE;
+  const hasRoomBelow =
+    viewportHeight <= 0 ||
+    viewportBottom + ACTION_BAR_CLEARANCE <= viewportHeight;
+
   let nextPlacement: 'bottom' | 'center' | 'top' = 'top';
-  if (finalTop < 45 && selectorRefHeight < 800) {
-    nextPlacement = 'bottom';
-  } else if (finalTop < 45) {
-    nextPlacement = 'center';
+  let nextTop = `-${ACTION_BAR_OFFSET}px`;
+  let nextBottom = '';
+  let nextRadius = '4px';
+
+  if (viewportTop < 0 && viewportBottom > 0) {
+    if (selectorRefHeight >= 80 && viewportBottom >= ACTION_BAR_CLEARANCE) {
+      nextPlacement = 'center';
+      const pinnedTop = Math.min(
+        Math.max(0, -viewportTop),
+        Math.max(0, selectorRefHeight - ACTION_BAR_HEIGHT - 4),
+      );
+      nextTop = `${pinnedTop}px`;
+      nextRadius = '0px 0px 4px 0';
+    } else if (hasRoomBelow) {
+      nextPlacement = 'bottom';
+      nextTop = '';
+      nextBottom = `-${ACTION_BAR_OFFSET}px`;
+    } else {
+      nextPlacement = 'center';
+      nextTop = '0px';
+      nextRadius = '0px 0px 4px 0';
+    }
+  } else if (!hasRoomAbove && viewportTop >= 0) {
+    if (hasRoomBelow && selectorRefHeight < 800) {
+      nextPlacement = 'bottom';
+      nextTop = '';
+      nextBottom = `-${ACTION_BAR_OFFSET}px`;
+    } else {
+      nextPlacement = 'center';
+      nextTop = '0px';
+      nextRadius = '0px 0px 4px 0';
+    }
   }
 
-  if (nextPlacement !== lastActionPlacement) {
-    lastActionPlacement = nextPlacement;
+  let nextLeft = '';
+  if (actionBoxWidth > 0 && viewportWidth > 0) {
+    const actionBoxViewportLeft = targetX - finalScrollLeft + 2;
+    const overflowRight =
+      actionBoxViewportLeft + actionBoxWidth - viewportWidth;
+    if (overflowRight > 0) {
+      const clampedShift = Math.max(-actionBoxViewportLeft, -overflowRight);
+      nextLeft = `${clampedShift}px`;
+    } else if (
+      actionBoxViewportLeft < 0 &&
+      targetX - finalScrollLeft + selectorWidth > 0
+    ) {
+      const maxShift = Math.max(0, selectorWidth - 2 - actionBoxWidth);
+      const shiftRight = Math.min(-actionBoxViewportLeft, maxShift);
+      if (shiftRight > 0) {
+        nextLeft = `${shiftRight}px`;
+      }
+    }
+  }
+
+  if (
+    nextPlacement !== lastActionStyle.placement ||
+    nextTop !== lastActionStyle.top ||
+    nextBottom !== lastActionStyle.bottom ||
+    nextLeft !== lastActionStyle.left ||
+    nextRadius !== lastActionStyle.radius
+  ) {
+    lastActionStyle = {
+      bottom: nextBottom,
+      left: nextLeft,
+      placement: nextPlacement,
+      radius: nextRadius,
+      top: nextTop,
+    };
     selectorPosition.value = nextPlacement;
     const actionStyle = actionBoxRef.value.style;
-    if (nextPlacement === 'bottom') {
-      actionStyle.top = '';
-      actionStyle.bottom = '-32px';
-      actionStyle.borderRadius = '4px';
-    } else if (nextPlacement === 'center') {
-      actionStyle.top = '0px';
-      actionStyle.bottom = '';
-      actionStyle.borderRadius = '0px 0px 4px 0';
-    } else {
-      actionStyle.top = '-32px';
-      actionStyle.bottom = '';
-      actionStyle.borderRadius = '4px';
-    }
+    actionStyle.top = nextTop;
+    actionStyle.bottom = nextBottom;
+    actionStyle.left = nextLeft;
+    actionStyle.borderRadius = nextRadius;
+  }
+
+  if (actionBoxWidth > 0) {
+    hasRetriedZeroActionBoxWidth = false;
+  } else if (!hasRetriedZeroActionBoxWidth && isSelectorVisible.value) {
+    hasRetriedZeroActionBoxWidth = true;
+    nextTick(scheduleSelectorStyle);
   }
 }
 
 /**
- * 仅当元素处于可视区外时才执行滚动，返回是否发生了滚动写入
+ * 仅当元素处于可视区外时才执行滚动，统一使用未缩放画布坐标，返回是否发生了滚动写入
  */
 function scrollIntoViewIfNeeded(
   selectorTop: number,
@@ -402,44 +745,87 @@ function scrollIntoViewIfNeeded(
     return false;
   }
   if (!aigenEditRange) return false;
-  const { height, width } = elementRect;
 
-  const newScrollTop = selectorTop / scale - rect2.top;
-  let newScrollLeft = selectorLeft / scale - rect2.left + width / scale;
-  if (newScrollLeft < rect2.width) {
-    newScrollLeft = 0;
-  }
+  const safeScale = scale > 0 && Number.isFinite(scale) ? scale : 1;
+  const prevScrollTop = aigenEditRange.scrollTop ?? 0;
+  const prevScrollLeft = aigenEditRange.scrollLeft ?? 0;
 
-  if (
-    Math.abs(newScrollTop - oldScrollTop) < 10 &&
-    Math.abs(newScrollLeft - oldScrollLeft) < 10
-  ) {
+  const viewportHeight =
+    aigenEditRange.clientHeight > 0
+      ? aigenEditRange.clientHeight
+      : rect2.height / safeScale;
+  const viewportWidth =
+    aigenEditRange.clientWidth > 0
+      ? aigenEditRange.clientWidth
+      : rect2.width / safeScale;
+
+  if (viewportHeight <= 0 && viewportWidth <= 0) {
     return false;
   }
-  oldScrollTop = newScrollTop;
-  oldScrollLeft = newScrollLeft;
 
-  const containerTop = aigenEditRange.scrollTop;
-  const containerBottom = containerTop + rect2.height;
-  const containerLeft = aigenEditRange.scrollLeft;
-  const containerRight = containerLeft + rect2.width;
+  const elementTop = selectorTop / safeScale;
+  const elementHeight = elementRect.height / safeScale;
+  const elementBottom = elementTop + elementHeight;
 
-  const elementTop = selectorTop / scale;
-  const elementBottom = (selectorTop + height) / scale;
-  const elementLeft = selectorLeft / scale;
-  const elementRight = (selectorLeft + width) / scale;
+  const elementLeft = selectorLeft / safeScale;
+  const elementWidth = elementRect.width / safeScale;
+  const elementRight = elementLeft + elementWidth;
 
-  const isVisible =
-    elementBottom > containerTop &&
-    elementTop < containerBottom &&
-    elementRight > containerLeft &&
-    elementLeft < containerRight;
+  let nextScrollTop = prevScrollTop;
+  if (viewportHeight > 0) {
+    const containerBottom = prevScrollTop + viewportHeight;
+    const verticallyVisible =
+      elementBottom > prevScrollTop && elementTop < containerBottom;
+    if (!verticallyVisible) {
+      if (elementHeight >= viewportHeight) {
+        nextScrollTop = Math.max(0, elementTop);
+      } else if (elementTop < prevScrollTop) {
+        const headroom =
+          elementHeight + ACTION_BAR_TOP_HEADROOM <= viewportHeight
+            ? ACTION_BAR_TOP_HEADROOM
+            : 0;
+        nextScrollTop = Math.max(0, elementTop - headroom);
+      } else {
+        nextScrollTop = Math.max(0, elementBottom - viewportHeight);
+      }
+    }
+  }
 
-  if (isVisible) return false;
+  let nextScrollLeft = prevScrollLeft;
+  const overflowX =
+    typeof window !== 'undefined' &&
+    typeof window.getComputedStyle === 'function'
+      ? window.getComputedStyle(aigenEditRange).overflowX
+      : '';
+  const canScrollX =
+    overflowX !== 'hidden' && aigenEditRange.scrollWidth > viewportWidth;
+  if (canScrollX && viewportWidth > 0) {
+    const containerRight = prevScrollLeft + viewportWidth;
+    const horizontallyVisible =
+      elementRight > prevScrollLeft && elementLeft < containerRight;
+    if (!horizontallyVisible) {
+      nextScrollLeft =
+        elementWidth >= viewportWidth || elementLeft < prevScrollLeft
+          ? Math.max(0, elementLeft)
+          : Math.max(0, elementRight - viewportWidth);
+    }
+  }
 
-  aigenEditRange.scrollTop = newScrollTop;
-  aigenEditRange.scrollLeft = newScrollLeft;
-  return true;
+  if (nextScrollTop === prevScrollTop && nextScrollLeft === prevScrollLeft) {
+    return false;
+  }
+
+  if (nextScrollTop !== prevScrollTop) {
+    aigenEditRange.scrollTop = nextScrollTop;
+  }
+  if (nextScrollLeft !== prevScrollLeft) {
+    aigenEditRange.scrollLeft = nextScrollLeft;
+  }
+
+  return (
+    (aigenEditRange.scrollTop ?? 0) !== prevScrollTop ||
+    (aigenEditRange.scrollLeft ?? 0) !== prevScrollLeft
+  );
 }
 
 /**
@@ -465,9 +851,17 @@ function setHoverStyle() {
     rect = element.nextElementSibling.getBoundingClientRect();
   }
   if (!rect) return;
+  if (isElementHiddenInLayout(element, rect)) {
+    if (hoverWidgetRef.value) {
+      hoverWidgetRef.value.style.width = '0px';
+      hoverWidgetRef.value.style.height = '0px';
+      hoverWidgetRef.value.style.transform = 'translate3d(0px, 0px, 0)';
+    }
+    return;
+  }
 
   const { height, left, top, width } = rect;
-  const scale = disabledZoom.value ? 1 : canvasScale.value;
+  const scale = resolveCanvasScale(editOffset, editOffset.offsetWidth);
 
   const hoverTop =
     top - editOffset.top + (aigenEditRange.scrollTop ?? 0) * scale;
@@ -498,7 +892,7 @@ const dropIndicatorStyle = computed(() => {
     return { display: 'none' };
   }
   const { left: offsetX, scrollLeft, scrollTop, top: offsetY } = editOffset;
-  const scale = disabledZoom.value ? 1 : canvasScale.value;
+  const scale = resolveCanvasScale(editOffset, editOffset.offsetWidth);
   const rect = lineState.rect;
 
   const baseTop = (rect.top - offsetY + scrollTop * scale) / scale;
@@ -556,20 +950,35 @@ const dropIndicatorStyle = computed(() => {
 });
 
 const DEFAULT_OBSERVER_CONFIG: MutationObserverInit = {
+  attributeFilter: ['style', 'class'],
   attributes: true,
   childList: true,
   subtree: true,
 };
 
-/**
- * 实例化观察者对象（rAF 合并多次微任务变更，避免每帧重复触发强制布局）
- */
-function initObserve(
-  func: () => void,
-  observerConfig: MutationObserverInit = DEFAULT_OBSERVER_CONFIG,
-) {
-  const MutationObserver = window.MutationObserver;
+function isSelectorActive(): boolean {
+  return Boolean(
+    showSelector.value &&
+      designer.state.selectedNode?.id !== 'root' &&
+      !linkMode.isActive.value &&
+      !pageManager.isInteractiveMode?.value &&
+      getSelectComponentElement.value,
+  );
+}
 
+function isHoverActive(): boolean {
+  return Boolean(
+    designer.state.hoverNode &&
+      !linkMode.isActive.value &&
+      !pageManager.isInteractiveMode?.value &&
+      getHoverComponentElement.value,
+  );
+}
+
+/**
+ * 合并同一帧内多次回调，避免每帧重复触发强制布局
+ */
+function createRafScheduler(func: () => void) {
   let rafId: null | number = null;
   const schedule = () => {
     if (rafId !== null) return;
@@ -590,14 +999,25 @@ function initObserve(
     }
   };
 
-  const mutationObserver = new MutationObserver(schedule);
-
   return {
     cancelSchedule,
-    mutationObserver,
-    observerConfig,
     schedule,
   };
+}
+
+function handleCanvasMutations(mutations: MutationRecord[]) {
+  if (!isSelectorActive() && !isHoverActive()) return;
+  for (const mutation of mutations) {
+    if (!isIgnoredOverlayMutation(mutation.target)) {
+      if (isSelectorActive()) {
+        scheduleSelectorStyle();
+      }
+      if (isHoverActive()) {
+        scheduleHoverStyle();
+      }
+      return;
+    }
+  }
 }
 
 function isNodeLocked(schema: ComponentSchema | null | undefined): boolean {
@@ -659,36 +1079,237 @@ function handleSelectParentNode() {
   return true;
 }
 
-function handleWindowResize() {
+function syncOverlayAfterLayoutChange() {
   refreshEditRangeOffset();
+  if (canvasDrag.dragState.isDragging) {
+    refreshDropIndicatorRect(null);
+  }
+  if (isSelectorActive()) {
+    scheduleSelectorStyle();
+  }
+  if (isHoverActive()) {
+    scheduleHoverStyle();
+  }
+}
+
+function handleWindowResize() {
+  syncOverlayAfterLayoutChange();
 }
 
 useResizeObserver(editRangeElRef, () => {
-  refreshEditRangeOffset();
+  syncOverlayAfterLayoutChange();
 });
-useResizeObserver(getSelectComponentElement, scheduleSelectorStyle);
-useResizeObserver(getHoverComponentElement, scheduleHoverStyle);
+useResizeObserver(getSelectComponentElement, () => {
+  if (isSelectorActive()) {
+    scheduleSelectorStyle();
+  }
+});
+useResizeObserver(getHoverComponentElement, () => {
+  if (isHoverActive()) {
+    scheduleHoverStyle();
+  }
+});
+
+watch(
+  [canvasScale, disabledZoom],
+  () => {
+    syncOverlayAfterLayoutChange();
+  },
+  { flush: 'post' },
+);
+
+function refreshDropIndicatorRect(scrollTarget: EventTarget | null) {
+  const lineState = canvasDrag.lineState;
+  if (
+    !canvasDrag.dragState.isDragging ||
+    !lineState.id ||
+    !lineState.position ||
+    !aigenEditRange
+  ) {
+    return;
+  }
+  const escapedId = escapeSelectorAttr(lineState.id);
+  const candidates = aigenEditRange.querySelectorAll(
+    `[data-aigen-id="${escapedId}"]`,
+  );
+  if (candidates.length !== 1) {
+    return;
+  }
+  const rawEl = candidates[0] as HTMLElement;
+  const targetEl =
+    (rawEl.querySelector('[data-aigen-modal-card]') as HTMLElement | null) ??
+    rawEl;
+  if (
+    scrollTarget instanceof HTMLElement &&
+    scrollTarget !== aigenEditRange &&
+    !scrollTarget.contains(targetEl)
+  ) {
+    return;
+  }
+  const rect = targetEl.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) {
+    return;
+  }
+  if (lineState.rect.top !== rect.top) {
+    lineState.rect.top = rect.top;
+  }
+  if (lineState.rect.left !== rect.left) {
+    lineState.rect.left = rect.left;
+  }
+  if (lineState.rect.width !== rect.width) {
+    lineState.rect.width = rect.width;
+  }
+  if (lineState.rect.height !== rect.height) {
+    lineState.rect.height = rect.height;
+  }
+}
+
+function tickTransitionTracking() {
+  transitionTrackRafId = null;
+  pruneActiveLayoutTransitions(activeLayoutTransitions, Date.now());
+  const hasOverlayWork =
+    isSelectorActive() || isHoverActive() || canvasDrag.dragState.isDragging;
+  if (!hasOverlayWork) {
+    activeLayoutTransitions.clear();
+    return;
+  }
+  refreshEditRangeOffset();
+  if (canvasDrag.dragState.isDragging) {
+    refreshDropIndicatorRect(null);
+  }
+  if (isSelectorActive()) {
+    setSeletorStyle(false);
+  }
+  if (isHoverActive()) {
+    setHoverStyle();
+  }
+  if (activeLayoutTransitions.size > 0) {
+    transitionTrackRafId = requestAnimationFrame(tickTransitionTracking);
+  }
+}
+
+function cleanupEditRangeListeners() {
+  canvasMutationObserver?.disconnect();
+  canvasMutationObserver = null;
+  ancestorResizeObserver?.disconnect();
+  stopTransitionTracking();
+  if (scrollHandler) {
+    aigenEditRange?.removeEventListener('scroll', scrollHandler, true);
+    scrollHandler = null;
+  }
+  if (transitionStartHandler) {
+    transitionHostEl?.removeEventListener(
+      'transitionstart',
+      transitionStartHandler,
+    );
+    transitionStartHandler = null;
+  }
+  if (transitionEndHandler) {
+    transitionHostEl?.removeEventListener(
+      'transitionend',
+      transitionEndHandler,
+    );
+    transitionHostEl?.removeEventListener(
+      'transitioncancel',
+      transitionEndHandler,
+    );
+    transitionEndHandler = null;
+  }
+  transitionHostEl = null;
+  window.removeEventListener('resize', handleWindowResize);
+}
 
 // 初始化函数，传入一个指向 Aigen 编辑范围的引用
 function handleInit(aigenEditRangeRef: HTMLDivElement | null) {
+  cleanupEditRangeListeners();
   aigenEditRange = aigenEditRangeRef;
   editRangeElRef.value = aigenEditRangeRef;
   refreshEditRangeOffset();
-  scrollHandler = () => {
+  if (!aigenEditRange) {
+    return;
+  }
+  // 使用捕获阶段监听，确保表格横向/纵向滚动容器及弹窗内容区等内部滚动也能实时同步选框与悬停框
+  scrollHandler = (event: Event) => {
     if (canvasDrag.dragState.isDragging) {
       refreshEditRangeOffset();
+      refreshDropIndicatorRect(event.target);
     } else if (cachedEditRangeOffset.value && aigenEditRange) {
       cachedEditRangeOffset.value.scrollLeft = aigenEditRange.scrollLeft ?? 0;
       cachedEditRangeOffset.value.scrollTop = aigenEditRange.scrollTop ?? 0;
     }
-    scheduleSelectorStyle();
+    if (isSelectorActive()) {
+      scheduleSelectorStyle();
+    }
+    if (isHoverActive()) {
+      scheduleHoverStyle();
+    }
   };
-  aigenEditRange?.addEventListener('scroll', scrollHandler, { passive: true });
+  aigenEditRange.addEventListener('scroll', scrollHandler, {
+    capture: true,
+    passive: true,
+  });
+  transitionHostEl =
+    (aigenEditRange.closest?.('#canvasContainer') as HTMLElement | null) ??
+    aigenEditRange;
+  transitionStartHandler = (event: TransitionEvent) => {
+    if (!isLayoutTransitionProperty(event.propertyName)) {
+      return;
+    }
+    if (isIgnoredOverlayMutation(event.target)) {
+      return;
+    }
+    const hasOverlayWork =
+      isSelectorActive() || isHoverActive() || canvasDrag.dragState.isDragging;
+    if (!hasOverlayWork || !event.target) {
+      return;
+    }
+    recordLayoutTransition(
+      activeLayoutTransitions,
+      event.target,
+      event.propertyName,
+      Date.now(),
+    );
+    if (
+      transitionTrackRafId === null &&
+      typeof requestAnimationFrame === 'function'
+    ) {
+      transitionTrackRafId = requestAnimationFrame(tickTransitionTracking);
+    }
+  };
+  transitionEndHandler = (event: TransitionEvent) => {
+    if (!isLayoutTransitionProperty(event.propertyName)) {
+      return;
+    }
+    if (isIgnoredOverlayMutation(event.target)) {
+      return;
+    }
+    deleteLayoutTransition(
+      activeLayoutTransitions,
+      event.target,
+      event.propertyName,
+    );
+    if (activeLayoutTransitions.size === 0 && transitionTrackRafId !== null) {
+      cancelAnimationFrame(transitionTrackRafId);
+      transitionTrackRafId = null;
+    }
+    syncOverlayAfterLayoutChange();
+  };
+  transitionHostEl.addEventListener('transitionstart', transitionStartHandler);
+  transitionHostEl.addEventListener('transitionend', transitionEndHandler);
+  transitionHostEl.addEventListener('transitioncancel', transitionEndHandler);
+  if (window.MutationObserver !== undefined) {
+    canvasMutationObserver = new window.MutationObserver(handleCanvasMutations);
+    canvasMutationObserver.observe(aigenEditRange, DEFAULT_OBSERVER_CONFIG);
+  }
   window.addEventListener('resize', handleWindowResize, { passive: true });
 
   if (getSelectComponentElement.value) {
     showSelector.value = true;
-    setSeletorStyle();
+    observeSelectAncestors(getSelectComponentElement.value);
+    setSeletorStyle(true);
+  }
+  if (getHoverComponentElement.value) {
+    setHoverStyle();
   }
 }
 
@@ -742,15 +1363,10 @@ function handleHideModal() {
 onUnmounted(() => {
   cancelSelectorObserve();
   cancelHoverObserve();
-  mutationObserver.disconnect();
-  hoverMutationObserver.disconnect();
   clearDragListeners();
   stopTimedQuery();
-  if (scrollHandler) {
-    aigenEditRange?.removeEventListener('scroll', scrollHandler);
-    scrollHandler = null;
-  }
-  window.removeEventListener('resize', handleWindowResize);
+  cleanupEditRangeListeners();
+  ancestorResizeObserver = null;
   editRangeElRef.value = null;
   aigenEditRange = null;
 });
@@ -762,12 +1378,7 @@ defineExpose({
 <template>
   <!-- 选中高亮 start  -->
   <div
-    v-show="
-      showSelector &&
-      designer.state.selectedNode?.id !== 'root' &&
-      !linkMode.isActive.value &&
-      !pageManager.isInteractiveMode?.value
-    "
+    v-show="isSelectorVisible"
     ref="selectorRef"
     class="aigen-selected-widget z-999 pointer-events-none absolute"
     :class="[

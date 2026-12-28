@@ -72,4 +72,77 @@ describe('getMatchedById', () => {
 
     expect(result).toHaveLength(0);
   });
+
+  it('多插槽容器（如表格含多个列插槽/title/footer）命中前序插槽时不应继续追加后续插槽节点', () => {
+    const multiSlotSchemas = [
+      {
+        id: 'root',
+        type: 'page',
+        children: [
+          {
+            id: 'card_1',
+            type: 'card',
+            children: [
+              {
+                id: 'table_1',
+                type: 'table',
+                slots: {
+                  cell_s1: [
+                    {
+                      id: 'nested_card',
+                      type: 'card',
+                      children: [
+                        {
+                          id: 'inner_table',
+                          type: 'table',
+                          slots: {
+                            cell_inner_1: [
+                              { id: 'inner_btn_1', type: 'button' },
+                            ],
+                            cell_inner_2: [
+                              { id: 'inner_btn_2', type: 'button' },
+                            ],
+                            footer: [
+                              { id: 'inner_footer_btn', type: 'button' },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                  cell_s2: [{ id: 'btn_s2', type: 'button' }],
+                  footer: [{ id: 'btn_footer', type: 'button' }],
+                  invalidSlot: null as any,
+                  title: [{ id: 'btn_title', type: 'button' }],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'root_2',
+        type: 'page',
+        children: [{ id: 'other_root_child', type: 'button' }],
+      },
+    ];
+
+    const innerResult = getMatchedById(multiSlotSchemas, 'inner_btn_1');
+    expect(innerResult.map((item) => item.id)).toEqual([
+      'root',
+      'card_1',
+      'table_1',
+      'nested_card',
+      'inner_table',
+      'inner_btn_1',
+    ]);
+
+    const outerResult = getMatchedById(multiSlotSchemas, 'btn_s2');
+    expect(outerResult.map((item) => item.id)).toEqual([
+      'root',
+      'card_1',
+      'table_1',
+      'btn_s2',
+    ]);
+  });
 });
