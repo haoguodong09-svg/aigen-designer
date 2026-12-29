@@ -168,15 +168,84 @@ export interface UseModalAdapterOptions {
     ...args: any[]
   ) => void;
   props: {
-    cancelText?: string;
+    cancelButtonProps?: Record<string, any>;
+    cancelText?: null | string;
     componentSchema?: ComponentSchema;
     defaultOpen?: boolean;
     footer?: boolean;
-    okText?: string;
+    hideCancel?: boolean;
+    hideConfirm?: boolean;
+    okButtonProps?: Record<string, any>;
+    okText?: null | string;
     open?: boolean;
+    showCancel?: boolean;
+    showOk?: boolean;
     visible?: boolean;
     width?: string;
   };
+  slots?: Record<string, unknown>;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, any> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function isButtonHiddenByProps(btnProps: unknown): boolean {
+  if (!isPlainRecord(btnProps)) return false;
+  if (btnProps.hidden === true) return true;
+  const style = btnProps.style;
+  if (typeof style === 'string') {
+    return /(?:^|;)\s*display\s*:\s*none\b/i.test(style);
+  }
+  if (isPlainRecord(style) && typeof style.display === 'string') {
+    return style.display.trim().toLowerCase() === 'none';
+  }
+  return false;
+}
+
+function sanitizeButtonProps(btnProps: unknown): Record<string, any> {
+  if (!isPlainRecord(btnProps)) return {};
+  const { hidden: _hidden, ...rest } = btnProps;
+  return rest;
+}
+
+function resolveBooleanFlag(
+  propVal: boolean | undefined,
+  attrVal: unknown,
+  schemaVal: unknown,
+): boolean | undefined {
+  if (typeof propVal === 'boolean') return propVal;
+  if (typeof attrVal === 'boolean') return attrVal;
+  if (typeof schemaVal === 'boolean') return schemaVal;
+  return undefined;
+}
+
+function resolveFooterTextMeta(
+  schemaProps: Record<string, any> | undefined,
+  propVal: null | string | undefined,
+  attrVal: unknown,
+  key: 'cancelText' | 'okText',
+  fallback: string,
+): { explicitlyEmpty: boolean; text: string } {
+  const hasSchema = Boolean(
+    schemaProps && key in schemaProps && schemaProps[key] !== undefined,
+  );
+  const raw = hasSchema
+    ? schemaProps?.[key]
+    : attrVal === undefined
+      ? propVal
+      : attrVal;
+
+  if (raw === null) {
+    return { explicitlyEmpty: true, text: '' };
+  }
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') {
+      return { explicitlyEmpty: true, text: '' };
+    }
+    return { explicitlyEmpty: false, text: raw };
+  }
+  return { explicitlyEmpty: false, text: fallback };
 }
 
 /**
@@ -189,6 +258,7 @@ export function useModalAdapter({
   attrs,
   emit,
   props,
+  slots,
 }: UseModalAdapterOptions) {
   const inEditCanvas = useInEditCanvas();
   const canvasModal = useCanvasModalContext();
@@ -287,22 +357,173 @@ export function useModalAdapter({
       (props.componentSchema?.props?.width as string | undefined) ??
       (isDesignerShell.value ? undefined : '520px'),
   );
-  const resolvedFooter = computed(() => {
+  const resolvedFooterEnabled = computed(() => {
     const schemaFooter = props.componentSchema?.props?.footer;
     if (schemaFooter !== undefined) return Boolean(schemaFooter);
     return props.footer ?? true;
   });
-  const resolvedOkText = computed(
-    () =>
-      (props.componentSchema?.props?.okText as string | undefined) ??
-      props.okText ??
-      '确定',
+
+  const hasFooterSlot = computed(() =>
+    Boolean(slots?.footer || props.componentSchema?.slots?.footer),
   );
-  const resolvedCancelText = computed(
-    () =>
-      (props.componentSchema?.props?.cancelText as string | undefined) ??
-      props.cancelText ??
+
+  const okTextMeta = computed(() =>
+    resolveFooterTextMeta(
+      props.componentSchema?.props,
+      props.okText,
+      attrs.okText ?? attrs['ok-text'],
+      'okText',
+      '确定',
+    ),
+  );
+  const cancelTextMeta = computed(() =>
+    resolveFooterTextMeta(
+      props.componentSchema?.props,
+      props.cancelText,
+      attrs.cancelText ?? attrs['cancel-text'],
+      'cancelText',
       '关闭',
+    ),
+  );
+
+  const resolvedOkText = computed(() => okTextMeta.value.text);
+  const resolvedCancelText = computed(() => cancelTextMeta.value.text);
+
+  const rawOkButtonProps = computed(
+    () =>
+      props.okButtonProps ??
+      attrs.okButtonProps ??
+      attrs['ok-button-props'] ??
+      props.componentSchema?.props?.okButtonProps ??
+      props.componentSchema?.props?.['ok-button-props'],
+  );
+  const rawCancelButtonProps = computed(
+    () =>
+      props.cancelButtonProps ??
+      attrs.cancelButtonProps ??
+      attrs['cancel-button-props'] ??
+      props.componentSchema?.props?.cancelButtonProps ??
+      props.componentSchema?.props?.['cancel-button-props'],
+  );
+
+  const resolvedOkButtonProps = computed<Record<string, any>>(() =>
+    sanitizeButtonProps(rawOkButtonProps.value),
+  );
+  const resolvedCancelButtonProps = computed<Record<string, any>>(() =>
+    sanitizeButtonProps(rawCancelButtonProps.value),
+  );
+
+  const okVisibilityState = computed(() => {
+    const schemaProps = props.componentSchema?.props;
+    const hideConfirm = resolveBooleanFlag(
+      props.hideConfirm,
+      attrs.hideConfirm ?? attrs['hide-confirm'],
+      schemaProps?.hideConfirm ?? schemaProps?.['hide-confirm'],
+    );
+    const showOk = resolveBooleanFlag(
+      props.showOk,
+      attrs.showOk ?? attrs['show-ok'],
+      schemaProps?.showOk ?? schemaProps?.['show-ok'],
+    );
+    const hiddenByButtonProps = isButtonHiddenByProps(rawOkButtonProps.value);
+    const hasExplicit =
+      hideConfirm !== undefined ||
+      showOk !== undefined ||
+      okTextMeta.value.explicitlyEmpty ||
+      hiddenByButtonProps;
+
+    let show = true;
+    if (hideConfirm !== undefined) {
+      show = !hideConfirm;
+    } else if (showOk !== undefined) {
+      show = showOk;
+    }
+    if (okTextMeta.value.explicitlyEmpty || hiddenByButtonProps) {
+      show = false;
+    }
+    return { hasExplicit, show };
+  });
+
+  const cancelVisibilityState = computed(() => {
+    const schemaProps = props.componentSchema?.props;
+    const hideCancel = resolveBooleanFlag(
+      props.hideCancel,
+      attrs.hideCancel ?? attrs['hide-cancel'],
+      schemaProps?.hideCancel ?? schemaProps?.['hide-cancel'],
+    );
+    const showCancel = resolveBooleanFlag(
+      props.showCancel,
+      attrs.showCancel ?? attrs['show-cancel'],
+      schemaProps?.showCancel ?? schemaProps?.['show-cancel'],
+    );
+    const hiddenByButtonProps = isButtonHiddenByProps(
+      rawCancelButtonProps.value,
+    );
+    const hasExplicit =
+      hideCancel !== undefined ||
+      showCancel !== undefined ||
+      cancelTextMeta.value.explicitlyEmpty ||
+      hiddenByButtonProps;
+
+    let show = true;
+    if (hideCancel !== undefined) {
+      show = !hideCancel;
+    } else if (showCancel !== undefined) {
+      show = showCancel;
+    }
+    if (cancelTextMeta.value.explicitlyEmpty || hiddenByButtonProps) {
+      show = false;
+    }
+    return { hasExplicit, show };
+  });
+
+  const hasOkHandler = computed(() => {
+    if (typeof attrs.onOk === 'function') return true;
+    if (Array.isArray(attrs.onOk) && attrs.onOk.length > 0) return true;
+    const schemaOnOk = props.componentSchema?.on?.ok;
+    return Array.isArray(schemaOnOk) && schemaOnOk.length > 0;
+  });
+
+  // 详情/只读弹窗重复关闭按钮兜底：未显式控制显隐且无自定义 footer 插槽时，若确认/取消文案完全相同（如双「关闭」），收敛为单按钮
+  const shouldDedupeDuplicateFooterButtons = computed(() => {
+    if (isDesignerShell.value || hasFooterSlot.value) return false;
+    if (!okVisibilityState.value.show || !cancelVisibilityState.value.show) {
+      return false;
+    }
+    if (
+      okVisibilityState.value.hasExplicit ||
+      cancelVisibilityState.value.hasExplicit
+    ) {
+      return false;
+    }
+    const okLabel = resolvedOkText.value.trim();
+    const cancelLabel = resolvedCancelText.value.trim();
+    return Boolean(okLabel) && okLabel === cancelLabel;
+  });
+
+  const resolvedShowOk = computed(() => {
+    if (!okVisibilityState.value.show) return false;
+    if (shouldDedupeDuplicateFooterButtons.value && !hasOkHandler.value) {
+      return false;
+    }
+    return true;
+  });
+
+  const resolvedShowCancel = computed(() => {
+    if (!cancelVisibilityState.value.show) return false;
+    if (shouldDedupeDuplicateFooterButtons.value && hasOkHandler.value) {
+      return false;
+    }
+    return true;
+  });
+
+  const resolvedFooter = computed(
+    () =>
+      resolvedFooterEnabled.value &&
+      (resolvedShowOk.value || resolvedShowCancel.value),
+  );
+  const resolvedShowFooter = computed(
+    () => hasFooterSlot.value || resolvedFooter.value,
   );
   const resolvedMaskClosable = computed(() => {
     const val = props.componentSchema?.props?.maskClosable;
@@ -380,10 +601,15 @@ export function useModalAdapter({
     isDesignerShell,
     isInteractiveCanvasMode,
     open,
+    resolvedCancelButtonProps,
     resolvedCancelText,
     resolvedFooter,
     resolvedMaskClosable,
+    resolvedOkButtonProps,
     resolvedOkText,
+    resolvedShowCancel,
+    resolvedShowFooter,
+    resolvedShowOk,
     resolvedTitle,
     resolvedWidth,
     setConfirmLoading,
@@ -589,6 +815,22 @@ export function createModalComponentConfig(options: {
           field: 'props.footer',
           group: '外观与布局',
           label: '显示底部栏',
+          type: 'switch',
+        },
+        {
+          description: '隐藏底部确认按钮（适用于仅展示详情的只读弹窗）',
+          field: 'props.hideConfirm',
+          group: '外观与布局',
+          label: '隐藏确认按钮',
+          show: ({ values }) => values.props?.footer !== false,
+          type: 'switch',
+        },
+        {
+          description: '隐藏底部取消/关闭按钮',
+          field: 'props.hideCancel',
+          group: '外观与布局',
+          label: '隐藏取消按钮',
+          show: ({ values }) => values.props?.footer !== false,
           type: 'switch',
         },
         {

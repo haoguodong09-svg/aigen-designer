@@ -6,6 +6,7 @@ import type {
 
 export interface AccessorRuntimeContext {
   formData: Record<string, unknown>;
+  forms?: Record<string, unknown>;
   funcs: Record<string, unknown>;
   getVar: (key: string) => unknown;
   setVar: (key: string, value: unknown) => void;
@@ -89,6 +90,8 @@ function getOrCompileFactory(normalizedCode: string): Function {
     'funcs',
     'setVar',
     'getVar',
+    'forms',
+    '$forms',
     `"use strict"; return (${normalizedCode});`,
   );
   if (accessorFactoryCache.size >= ACCESSOR_FACTORY_CACHE_MAX) {
@@ -109,7 +112,7 @@ export function validateAccessorCode(code: string): null | string {
   try {
     const factory = getOrCompileFactory(normalized);
     const noop = () => undefined;
-    const probe = factory({}, {}, {}, noop, noop);
+    const probe = factory({}, {}, {}, noop, noop, {}, {});
     if (typeof probe !== 'function') {
       return '请输入有效的函数定义，例如：function getter() { return ...; }';
     }
@@ -133,12 +136,15 @@ export function compileAccessorFunction(
   try {
     const factory = getOrCompileFactory(normalized);
     return (ctx: AccessorRuntimeContext, ...args: unknown[]) => {
+      const forms = ctx.forms ?? {};
       const innerFn = factory(
         ctx.vars,
         ctx.formData,
         ctx.funcs,
         ctx.setVar,
         ctx.getVar,
+        forms,
+        forms,
       );
       if (typeof innerFn !== 'function') {
         return undefined;

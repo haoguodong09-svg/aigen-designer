@@ -4,8 +4,10 @@ import { FormulaEngine } from '../formula/formulaEngine';
 
 export interface PropBindingScope {
   $event?: unknown;
+  $forms?: Record<string, unknown>;
   event?: unknown;
   formData: Record<string, unknown>;
+  forms: Record<string, unknown>;
   funcs: Record<string, unknown>;
   record?: Record<string, unknown>;
   row?: Record<string, unknown>;
@@ -17,8 +19,10 @@ export interface PropBindingScope {
 
 export interface ResolveBoundValueContext {
   $event?: unknown;
+  $forms?: Record<string, unknown>;
   event?: unknown;
   formData?: Record<string, unknown>;
+  forms?: Record<string, unknown>;
   formulaContext?: FormulaContext;
   formulaEngine?: {
     calculate: (expression: string, context?: FormulaContext) => unknown;
@@ -175,16 +179,19 @@ export function resolveDeepBoundValue(
 }
 
 /**
- * 统一构造 props JSExpression 绑定求值上下文（形参顺序：formData, vars, funcs, state）
+ * 统一构造 props JSExpression 绑定求值上下文（形参顺序：formData, vars, funcs, state, ..., forms, $forms）
  */
 export function createPropBindingScope(
   parts: Partial<PropBindingScope> = {},
 ): PropBindingScope {
   const eventPayload = parts.$event === undefined ? parts.event : parts.$event;
+  const formsMap = parts.forms ?? parts.$forms ?? {};
   return {
     $event: eventPayload,
+    $forms: formsMap,
     event: eventPayload,
     formData: parts.formData ?? {},
+    forms: formsMap,
     funcs: parts.funcs ?? {},
     record: parts.record,
     row: parts.row,
@@ -223,6 +230,8 @@ function compileJSExpression(expr: string): Function {
     'text',
     '$event',
     'event',
+    'forms',
+    '$forms',
     `"use strict"; return (${expr});`,
   );
   if (jsExprCache.size >= JS_EXPR_CACHE_MAX) {
@@ -262,6 +271,8 @@ export function resolveBoundValue(
         scope.text,
         scope.$event,
         scope.event,
+        scope.forms,
+        scope.$forms,
       );
     } catch (error) {
       warnExpressionError('JSExpression', expr, error);
@@ -274,8 +285,11 @@ export function resolveBoundValue(
     if (!engine?.calculate) {
       return undefined;
     }
+    const formsMap = ctx.forms ?? ctx.$forms ?? {};
     const formulaCtx: FormulaContext = ctx.formulaContext ?? {
+      $forms: formsMap,
       formData: ctx.formData ?? {},
+      forms: formsMap,
       vars: ctx.vars ?? {},
     };
     try {
@@ -312,6 +326,10 @@ export function previewJSExpression(
       scope.record,
       scope.rowIndex,
       scope.text,
+      scope.$event,
+      scope.event,
+      scope.forms,
+      scope.$forms,
     );
     return { ok: true, value };
   } catch (error) {

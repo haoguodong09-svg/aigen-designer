@@ -13,11 +13,13 @@ import {
 } from '@aigen-designer/utils';
 
 export interface ActionExecutionOptions {
+  forms?: { value?: Record<string, unknown> };
   formulaEngine?: {
     calculate: (expression: string, context?: FormulaContext) => unknown;
   };
-  funcs?: { value: Record<string, (...args: never[]) => unknown> };
-  getFormData?: () => Record<string, unknown>;
+
+  funcs?: { value: Record<string, Function> };
+  getFormData?: (scopeName?: string) => Record<string, unknown>;
   pageEventBus?: { emit?: (event: string, ...args: unknown[]) => unknown };
   pageManager?: {
     find?: (id: string, queryField?: string, scopeName?: string) => unknown;
@@ -80,10 +82,11 @@ export class ActionExecutionEngine {
 
     const getFormDataSnapshot = (): Record<string, unknown> => {
       if (typeof this.options.getFormData === 'function') {
-        return this.options.getFormData();
+        return this.options.getFormData(scopeName);
       }
       return {};
     };
+    const formsObj = this.options.forms?.value ?? {};
 
     const ctx: PipelineContext = {
       activeStack: this.currentActiveStack,
@@ -160,11 +163,13 @@ export class ActionExecutionEngine {
       const currentContext = {
         $event: ctx.triggerEvent,
         $formData: ctx.formData,
+        $forms: formsObj,
         $prev: ctx.prevResult,
         $steps: ctx.stepResults,
         $vars: ctx.vars,
         event: ctx.triggerEvent,
         formData: ctx.formData,
+        forms: formsObj,
         prev: ctx.prevResult,
         steps: ctx.stepResults,
         vars: ctx.vars,
@@ -516,8 +521,16 @@ export class ActionExecutionEngine {
     const bindingCtx = {
       ...createPropBindingScope({
         $event: jsEventPayload,
+        $forms:
+          (formulaContext.$forms as Record<string, unknown>) ??
+          this.options.forms?.value ??
+          {},
         event: jsEventPayload,
         formData: (formulaContext.formData as Record<string, unknown>) ?? {},
+        forms:
+          (formulaContext.forms as Record<string, unknown>) ??
+          this.options.forms?.value ??
+          {},
         funcs: this.options.funcs?.value ?? {},
         record: maybeRowCtx?.record,
         row: maybeRowCtx?.row,

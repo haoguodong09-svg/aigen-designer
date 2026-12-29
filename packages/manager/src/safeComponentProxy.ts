@@ -1,17 +1,28 @@
 import type { ComponentSchema } from '@aigen-designer/types';
 
-import { findSchemaById } from '@aigen-designer/utils';
+import { findSchemaById, resolveFormScopeName } from '@aigen-designer/utils';
 
 export interface SafeProxyPageManager {
   enqueuePendingOperation?: (
     componentId: string,
-    op: { args: unknown[]; methodName: string; timestamp: number },
+    op: {
+      args: unknown[];
+      methodName: string;
+      supersedeFormState?: boolean;
+      timestamp: number;
+    },
   ) => void;
   findInstance?: (
     query: string,
     by?: string,
     scopeName?: string,
-  ) => null | undefined | { exposed?: null | Record<string, unknown> };
+  ) =>
+    | null
+    | undefined
+    | {
+        __isShellInstance?: boolean;
+        exposed?: null | Record<string, unknown>;
+      };
   forms?: { value?: Record<string, Record<string, unknown>> };
   pageSchema?: { schemas?: ComponentSchema[] };
   replaceFormData?: (data: Record<string, unknown>, formName?: string) => void;
@@ -54,10 +65,7 @@ function resolveUnmountedFormName(
   if (!Array.isArray(schemas) || schemas.length === 0) return null;
   const schema = findSchemaById(schemas, componentId);
   if (!schema || schema.type !== 'form') return null;
-  const rawName = schema.props?.name ?? schema.name;
-  return typeof rawName === 'string' && rawName.trim()
-    ? rawName.trim()
-    : 'default';
+  return resolveFormScopeName(schema, schemas);
 }
 
 /**
@@ -82,6 +90,10 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
       const liveInstance = pageManager.findInstance
         ? pageManager.findInstance(componentId, 'id', scopeName)
         : null;
+      const isShellInstance = Boolean(
+        liveInstance?.__isShellInstance ||
+          liveInstance?.exposed?.__isShellInstance,
+      );
 
       if (
         liveInstance?.exposed && // 如果是已暴露的真实属性/方法
@@ -94,10 +106,14 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
         return exposedItem;
       }
 
+      // AigenNode 早期壳实例尚未挂载真实子组件，缺少目标方法时按未挂载组件处理，
+      // 确保未挂载表单快路径与待决操作队列不会在异步组件加载窗口期内被静默丢弃
+      const treatAsUnmounted = !liveInstance || isShellInstance;
+
       // 3. 未挂载表单节点：同步读写 pageManager 表单 store，避免打开弹窗瞬间 getData() 返回 Promise/空对象
-      const unmountedFormName = liveInstance
-        ? null
-        : resolveUnmountedFormName(componentId, pageManager);
+      const unmountedFormName = treatAsUnmounted
+        ? resolveUnmountedFormName(componentId, pageManager)
+        : null;
 
       if (
         unmountedFormName !== null &&
@@ -124,10 +140,17 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
         'setFormData',
         'setSelection',
         'setOptions',
+        'setAttr',
+        'clearSort',
+        'clearFilters',
+        'clearFilter',
+        'clearSelection',
+        'resetState',
       ];
-      if (!liveInstance && QUEUEABLE_COMMANDS.includes(stringKey)) {
+      if (treatAsUnmounted && QUEUEABLE_COMMANDS.includes(stringKey)) {
         return async (...args: unknown[]) => {
-          // 未挂载表单立即同步写入 store，确保紧随其后的 getData()/计算方法同步可见，再入队回放校验同步
+          // 未挂载表单立即同步写入 store，确保紧随其后的 getData()/计算方法同步可见
+          let syncedToFormStore = false;
           if (unmountedFormName !== null) {
             if (
               stringKey === 'setData' &&
@@ -140,6 +163,7 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
                 unmountedFormName,
                 args[1] as undefined | { replace?: boolean },
               );
+              syncedToFormStore = true;
             } else if (
               stringKey === 'replaceData' &&
               typeof pageManager.replaceFormData === 'function'
@@ -148,13 +172,30 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
                 (args[0] as Record<string, unknown>) ?? {},
                 unmountedFormName,
               );
+              syncedToFormStore = true;
             } else if (
               stringKey === 'resetData' &&
               typeof pageManager.resetFormData === 'function'
             ) {
               pageManager.resetFormData(unmountedFormName);
+              syncedToFormStore = true;
             }
           }
+
+          if (syncedToFormStore) {
+            // store 已同步更新：仅入队 clearValidate（同时淘汰此前陈旧的表单写队列项），
+            // 避免弹窗重开挂载后重复回放或旧 resetData 覆盖新数据
+            if (typeof pageManager.enqueuePendingOperation === 'function') {
+              pageManager.enqueuePendingOperation(componentId, {
+                args: [],
+                methodName: 'clearValidate',
+                supersedeFormState: true,
+                timestamp: Date.now(),
+              });
+            }
+            return { queued: true, success: true };
+          }
+
           console.warn(
             `[Aigen Proxy]: Component '${componentId}' unmounted (v-if). Enqueuing operation '${stringKey}' for replay.`,
           );
@@ -172,7 +213,7 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
       // 策略 C: validate 缺失实例时必须 reject，防止 try { await form.validate() } 假阳性放行空表单
       if (stringKey === 'validate') {
         return async () => {
-          const isMounted = Boolean(liveInstance);
+          const isMounted = Boolean(liveInstance && !isShellInstance);
           const msg = isMounted
             ? `组件 '${componentId}' 未暴露 validate 方法`
             : `未找到或未挂载表单组件 '${componentId}'，无法完成校验`;
@@ -183,7 +224,7 @@ export function createSafeComponentProxy(options: SafeProxyOptions) {
 
       // 策略 D: 其它控制命令方法优雅失败，提供明确诊断，不使管道崩溃
       return async (..._args: unknown[]) => {
-        const isMounted = Boolean(liveInstance);
+        const isMounted = Boolean(liveInstance && !isShellInstance);
         console.warn(
           `[Aigen Proxy]: Method '${stringKey}' called on ${
             isMounted ? 'component lacking method' : 'unmounted component'

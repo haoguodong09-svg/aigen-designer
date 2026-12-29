@@ -13,6 +13,8 @@ export function initStore() {
   const canvasScale = ref(1);
   // 画布缩放启用状态
   const disabledZoom = ref(false);
+  // 画布行为透视开关（默认关闭，避免遮挡小组件；仅当前会话生效，不持久化）
+  const showEventBadges = ref(false);
 
   const { isDark } = useDark();
 
@@ -25,6 +27,7 @@ export function initStore() {
     pressCtrl,
     pressShift,
     pressSpace,
+    showEventBadges,
   };
 }
 

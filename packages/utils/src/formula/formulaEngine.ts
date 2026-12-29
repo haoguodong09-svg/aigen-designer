@@ -4,8 +4,10 @@ import jsep from 'jsep';
 
 // 定义上下文数据结构
 export interface FormulaContext {
+  $forms?: Record<string, any>;
   event?: Record<string, any>;
   formData?: Record<string, any>;
+  forms?: Record<string, any>;
   /** 上一步动作的返回值（动作管道） */
   prev?: unknown;
   /** 按动作 id 收集的各步返回值（动作管道） */

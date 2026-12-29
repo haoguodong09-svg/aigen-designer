@@ -97,4 +97,25 @@ describe('stateAccessor 工具函数', () => {
   it('语法错误时返回 null 而不抛出异常', () => {
     expect(compileAccessorFunction('function broken( {')).toBeNull();
   });
+
+  it('compileAccessorFunction 支持 forms / $forms 与 this.forms 读取多表单字段', () => {
+    const setVar = vi.fn();
+    const vars = {};
+    const ctx = {
+      formData: { orderNo: 'EDIT-2' },
+      forms: {
+        orderForm: { orderNo: 'EDIT-2' },
+        queryForm: { orderNo: 'QUERY-1' },
+      },
+      funcs: {},
+      getVar: () => undefined,
+      setVar,
+      vars,
+    };
+
+    const getter = compileAccessorFunction(
+      'function getter() { return forms.queryForm.orderNo + "/" + $forms.orderForm.orderNo + "/" + this.forms.queryForm.orderNo; }',
+    );
+    expect(getter?.(ctx)).toBe('QUERY-1/EDIT-2/QUERY-1');
+  });
 });

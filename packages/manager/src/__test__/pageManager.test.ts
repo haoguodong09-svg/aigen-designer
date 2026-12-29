@@ -564,7 +564,7 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
     expect(pageManager.getVar('selectedIds')).toEqual([]);
   });
 
-  it('V5-BUG-01：find(name, "props.name") 未挂载时仍返回 Proxy；setData/resetData/clearValidate 跨壳实例排队并在真实表单挂载后 FIFO 回放', async () => {
+  it('V5-BUG-01：find(name, "props.name") 未挂载时仍返回 Proxy；同步写入 forms store 且仅跨壳实例回放 clearValidate（不重复回放写操作）', async () => {
     const pageManager = createPageManager();
     pageManager.setPageSchema({
       schemas: [
@@ -598,13 +598,20 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
     });
     await proxy.clearValidate();
     expect(queuedRes).toEqual({ queued: true, success: true });
+    // forms store 已同步包含最新数据
+    expect(proxy.getData()).toEqual({
+      code: 'SUP-2024-039',
+      rating: 3,
+      status: '待审核',
+    });
 
     // 4) 模拟 AigenNode setup() 阶段先注册未暴露表单方法的壳实例 → 队列不得被丢弃
     pageManager.addComponentInstance('supplier_form', {
-      exposed: {},
+      __isShellInstance: true,
+      exposed: { __isShellInstance: true },
     } as any);
 
-    // 5) 模拟真实 AigenForm @vue:mounted 后注册完整 exposed → 队列按 FIFO 顺序回放
+    // 5) 模拟真实 AigenForm @vue:mounted 后注册完整 exposed → 仅回放 clearValidate，不重复回放 resetData/setData
     const calls: Array<[string, unknown?]> = [];
     pageManager.addComponentInstance('supplier_form', {
       exposed: {
@@ -615,11 +622,7 @@ describe('pageManager.setPageMethods 函数上下文 this 绑定与 this.vars', 
       },
     } as any);
 
-    expect(calls).toEqual([
-      ['resetData'],
-      ['setData', { code: 'SUP-2024-039', rating: 3, status: '待审核' }],
-      ['clearValidate'],
-    ]);
+    expect(calls).toEqual([['clearValidate']]);
     expect(pageManager.pendingOperations.value.supplier_form).toEqual([]);
   });
 
@@ -1113,20 +1116,368 @@ describe('P1-01 / P2-04 / P3-01：表单基线重置、作用域隔离与 $confi
       const formProxy = pageManager.find('purchase_form');
       await formProxy.replaceData({ amount: 268_000, taxRate: 6 });
 
-      // 应已同步写入 pageManager.forms 且同步 getData 可见（非 Promise / 非空对象）
+      // 应已同步写入 pageManager.forms 且同步 getData 可见（非 Promise / 非空对象），
+      // 仅入队 clearValidate（不再重复排队 replaceData）
       const data = formProxy.getData();
       expect(data).toEqual({ amount: 268_000, taxRate: 6 });
       expect(
-        pageManager.pendingOperations.value.purchase_form?.some(
-          (op) => op.methodName === 'replaceData',
+        pageManager.pendingOperations.value.purchase_form?.map(
+          (op: { methodName: string }) => op.methodName,
         ),
-      ).toBe(true);
+      ).toEqual(['clearValidate']);
 
-      // resetData 同样立即重置到 Schema 默认基线
+      // resetData 同样立即重置到 Schema 默认基线且不重复堆积 clearValidate
       await formProxy.resetData();
       expect(formProxy.getData()).toEqual({ taxRate: 13 });
+      expect(
+        pageManager.pendingOperations.value.purchase_form?.map(
+          (op: { methodName: string }) => op.methodName,
+        ),
+      ).toEqual(['clearValidate']);
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('Wave1B：findInstance 默认作用域回退查找具名表单内子组件；显式指定不匹配作用域仍返回 null', () => {
+    const pageManager = createPageManager();
+    const tableExposed = { clearSort: vi.fn(), resetState: vi.fn() };
+    pageManager.addComponentInstance(
+      'items_table',
+      { exposed: tableExposed } as any,
+      'orderForm',
+    );
+
+    // 默认作用域查找可命中具名表单内的已挂载实例
+    expect(pageManager.findInstance('items_table')?.exposed?.clearSort).toBe(
+      tableExposed.clearSort,
+    );
+    pageManager.find('items_table').clearSort();
+    expect(tableExposed.clearSort).toHaveBeenCalledTimes(1);
+
+    // 显式指定错误具名作用域时保持严格隔离
+    expect(
+      pageManager.findInstance('items_table', 'id', 'otherForm'),
+    ).toBeNull();
+  });
+
+  it('Wave1B：壳实例(__isShellInstance)窗口期内，表单快路径与表格/setAttr排队均不被吞并', async () => {
+    const pageManager = createPageManager();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      pageManager.setPageSchema({
+        schemas: [
+          {
+            id: 'order_form',
+            props: { name: 'orderForm' },
+            type: 'form',
+            children: [{ id: 'items_table', type: 'table' }],
+          },
+        ],
+      });
+
+      // 注册早期壳实例（模拟 AigenNode setup 阶段）
+      pageManager.addComponentInstance('order_form', {
+        __isShellInstance: true,
+        exposed: { __isShellInstance: true, schema: { id: 'order_form' } },
+      } as any);
+      pageManager.addComponentInstance(
+        'items_table',
+        {
+          __isShellInstance: true,
+          exposed: { __isShellInstance: true, schema: { id: 'items_table' } },
+        } as any,
+        'orderForm',
+      );
+
+      // 壳实例态下对表单 replaceData / getData 走未挂载 store 快路径
+      await pageManager
+        .find('order_form')
+        .replaceData({ customerName: '华为', orderNo: 'SO-202412999' });
+      expect(pageManager.find('order_form').getData()).toEqual({
+        customerName: '华为',
+        orderNo: 'SO-202412999',
+      });
+
+      // 壳实例态下表格 clearSort / clearFilters / resetState / setAttr 均正常排队并回放
+      await pageManager.find('items_table').clearSort();
+      await pageManager.find('items_table').clearFilters(['status']);
+      await pageManager.find('items_table').resetState();
+      await pageManager.find('items_table').setAttr('loading', false);
+
+      const replayed: string[] = [];
+      pageManager.addComponentInstance(
+        'items_table',
+        {
+          exposed: {
+            clearFilters: () => replayed.push('clearFilters'),
+            clearSort: () => replayed.push('clearSort'),
+            resetState: () => replayed.push('resetState'),
+            setAttr: () => replayed.push('setAttr'),
+          },
+        } as any,
+        'orderForm',
+      );
+      expect(replayed).toEqual([
+        'clearSort',
+        'clearFilters',
+        'resetState',
+        'setAttr',
+      ]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('Wave1B：pendingOperations 全量写(resetData/replaceData)淘汰更早的陈旧表单写', () => {
+    const pageManager = createPageManager();
+    pageManager.enqueuePendingOperation('custom_comp', {
+      args: [],
+      methodName: 'resetData',
+      timestamp: 1,
+    });
+    pageManager.enqueuePendingOperation('custom_comp', {
+      args: [{ a: 1 }],
+      methodName: 'setData',
+      timestamp: 2,
+    });
+    pageManager.enqueuePendingOperation('custom_comp', {
+      args: [{ b: 2 }],
+      methodName: 'replaceData',
+      timestamp: 3,
+    });
+
+    expect(
+      pageManager.pendingOperations.value.custom_comp?.map(
+        (op: { methodName: string }) => op.methodName,
+      ),
+    ).toEqual(['replaceData']);
+  });
+
+  it('Wave1B：setFormData 对嵌套数组/对象深拷贝（含首次建表与后续更新），不污染源 vars 记录', () => {
+    const pageManager = createPageManager();
+    const sourceRecord = {
+      meta: { tag: 'vip' },
+      orderNo: 'SO-1',
+      items: [{ qty: 2, sku: 'A1' }],
+    };
+
+    // 首次建表深拷贝
+    const formA = pageManager.setFormData(sourceRecord, 'orderForm');
+    (formA.items as Array<{ qty: number }>).push({ qty: 5 });
+    (formA.meta as { tag: string }).tag = 'changed';
+    expect(sourceRecord.items).toHaveLength(1);
+    expect(sourceRecord.meta.tag).toBe('vip');
+
+    // 后续更新同样深拷贝
+    const nextItems = [{ qty: 9, sku: 'B2' }];
+    pageManager.replaceFormData(
+      { orderNo: 'SO-2', items: nextItems },
+      'orderForm',
+    );
+    (formA.items as Array<{ qty: number }>).splice(0);
+    expect(nextItems).toHaveLength(1);
+  });
+
+  it('Wave1B：this.forms / this.deepClone、ActionExecutionEngine 作用域优先与 vars 访问器 forms 全面贯通', async () => {
+    const pageManager = createPageManager();
+    pageManager.setFormData({ orderNo: 'QUERY-001' }, 'queryForm');
+    pageManager.setFormData({ orderNo: 'EDIT-999' }, 'orderForm');
+
+    pageManager.setPageSchema({
+      methods: {
+        inspectForms: {
+          type: 'JSFunction',
+          value: `function inspectForms(argFromExpr) {
+            const copy = this.deepClone([this.forms.queryForm.orderNo, this.forms.orderForm.orderNo]);
+            return { argFromExpr, copy };
+          }`,
+        },
+      },
+      schemas: [
+        {
+          id: 'q_form',
+          props: { name: 'queryForm' },
+          type: 'form',
+          children: [{ field: 'orderNo', id: 'q_no', type: 'input' }],
+        },
+        {
+          id: 'e_form',
+          props: { name: 'orderForm' },
+          type: 'form',
+          children: [{ field: 'orderNo', id: 'e_no', type: 'input' }],
+        },
+      ],
+      vars: {
+        combinedOrderNos: {
+          accessor: {
+            getter: {
+              type: 'JSFunction',
+              value:
+                'function getter() { return (forms.queryForm?.orderNo || "") + "::" + (forms.orderForm?.orderNo || ""); }',
+            },
+          },
+          defaultValue: '',
+        },
+      },
+    });
+
+    // vars getter 可通过 forms 读取跨表单字段
+    expect(pageManager.getVar('combinedOrderNos')).toBe('QUERY-001::EDIT-999');
+
+    // 在 queryForm 作用域内触发动作：formData.orderNo 优先命中 queryForm，而非被 orderForm 覆盖
+    const res = await pageManager.doActions(
+      [
+        {
+          args: JSON.stringify([
+            {
+              type: 'JSExpression',
+              value: 'formData.orderNo + "|" + forms.orderForm.orderNo',
+            },
+          ]),
+          condition: {
+            logic: 'AND',
+            items: [{ field: 'orderNo', operator: '==', value: 'QUERY-001' }],
+          },
+          methodName: 'inspectForms',
+          type: 'custom',
+        },
+      ],
+      'queryForm',
+    );
+
+    expect(res.success).toBe(true);
+    expect(res.finalResult).toEqual({
+      argFromExpr: 'QUERY-001|EDIT-999',
+      copy: ['QUERY-001', 'EDIT-999'],
+    });
+  });
+
+  it('Audit P0#4：cloneFormValue 递归保留嵌套 Date 与 dayjs 类实例原型链（日期范围数组不崩溃）', () => {
+    class FakeDayjs {
+      public readonly iso: string;
+      constructor(iso: string) {
+        this.iso = iso;
+      }
+      clone() {
+        return new FakeDayjs(this.iso);
+      }
+      format() {
+        return this.iso;
+      }
+    }
+
+    const pageManager = createPageManager();
+    const d1 = new FakeDayjs('2026-01-01');
+    const d2 = new FakeDayjs('2026-01-31');
+    const nativeDate = new Date('2026-02-01T00:00:00.000Z');
+    const payload = {
+      nested: { createdAt: nativeDate, range: [d1, d2] },
+      range: [d1, d2],
+    };
+
+    const form = pageManager.setFormData(payload, 'dateForm');
+    const range = form.range as FakeDayjs[];
+    expect(range).not.toBe(payload.range);
+    expect(range[0]).toBeInstanceOf(FakeDayjs);
+    expect(range[0]).not.toBe(d1);
+    expect(range[0].format()).toBe('2026-01-01');
+    expect(range[1]).toBeInstanceOf(FakeDayjs);
+
+    const nested = form.nested as { createdAt: Date; range: FakeDayjs[] };
+    expect(nested.createdAt).toBeInstanceOf(Date);
+    expect(nested.createdAt).not.toBe(nativeDate);
+    expect(nested.createdAt.toISOString()).toBe('2026-02-01T00:00:00.000Z');
+    expect(nested.range[0]).toBeInstanceOf(FakeDayjs);
+  });
+
+  it('Audit P1#4 & P2#6：切换无 methods 页面同步清空旧 funcs，且 formsProxy 拦截误写并发出警告', async () => {
+    const pageManager = createPageManager();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      pageManager.setPageSchema({
+        methods: {
+          tryMutate: {
+            type: 'JSFunction',
+            value:
+              'function tryMutate() { this.forms.orderForm = { x: 1 }; delete this.forms.orderForm; return "ok"; }',
+          },
+        },
+        schemas: [{ id: 'root', type: 'page' }],
+      });
+      expect(typeof pageManager.funcs.value.tryMutate).toBe('function');
+
+      await pageManager.doActions([
+        { methodName: 'tryMutate', type: 'custom' },
+      ]);
+      expect(
+        warnSpy.mock.calls.some((args) =>
+          String(args[0]).includes('[Aigen:forms]'),
+        ),
+      ).toBe(true);
+
+      // 切换至无 methods 的新页面：立即同步清空旧 funcs
+      pageManager.setPageSchema({
+        schemas: [{ id: 'root_next', type: 'page' }],
+      });
+      expect(pageManager.funcs.value.tryMutate).toBeUndefined();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('Audit P1#5：reactiveRuleEngine 支持 JSExpression computedValue 读取 forms/vars 并在条件反转时重算', () => {
+    const pageManager = createPageManager();
+    const qForm = pageManager.setFormData({ prefix: 'SO' }, 'queryForm');
+    const eForm = pageManager.setFormData(
+      { code: '', enabled: true },
+      'editForm',
+    );
+    pageManager.setPageSchema({
+      reactiveRules: [
+        {
+          condition: {
+            logic: 'AND',
+            items: [{ field: 'enabled', operator: '==', value: true }],
+          },
+          effects: {
+            computedValue: {
+              type: 'JSExpression',
+              value:
+                'formData.enabled ? (forms.queryForm?.prefix + "-" + vars.seq) : "DISABLED"',
+            },
+          },
+          enabled: true,
+          id: 'rule_js_expr_computed',
+          scopeName: 'editForm',
+          targetField: 'code',
+        },
+      ],
+      schemas: [
+        {
+          id: 'qf',
+          props: { name: 'queryForm' },
+          type: 'form',
+          children: [{ field: 'prefix', id: 'qf_prefix', type: 'input' }],
+        },
+        {
+          id: 'ef',
+          props: { name: 'editForm' },
+          type: 'form',
+          children: [
+            { field: 'enabled', id: 'ef_enabled', type: 'switch' },
+            { field: 'code', id: 'ef_code', type: 'input' },
+          ],
+        },
+      ],
+      vars: { seq: 42 },
+    });
+
+    expect(eForm.code).toBe('SO-42');
+    // 条件反转：因 JSExpression 被识别为表达式而非静态常量，应重算 else 分支而非回滚成空串
+    eForm.enabled = false;
+    pageManager.reactiveEngine.evaluateAllRules();
+    expect(eForm.code).toBe('DISABLED');
+    expect(qForm.prefix).toBe('SO');
   });
 });

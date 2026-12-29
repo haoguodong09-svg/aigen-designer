@@ -10,10 +10,12 @@ import type { WatchStopHandle } from 'vue';
 
 import {
   getCurrentScope,
+  isProxy,
   onScopeDispose,
   reactive,
   ref,
   shallowRef,
+  toRaw,
   watch,
   watchEffect,
 } from 'vue';
@@ -35,6 +37,7 @@ import {
   isJSExpressionVar,
   isStateAccessorVar,
   resolveBoundValue,
+  resolveFormScopeName,
   setValueByPath,
   unwrapVarDefaultValue,
 } from '@aigen-designer/utils';
@@ -74,19 +77,45 @@ export function createPageManager() {
     >
   >({});
 
+  const FORM_STATE_OPS = new Set(['replaceData', 'resetData', 'setData']);
+  const FULL_STATE_OPS = new Set(['replaceData', 'resetData']);
+
   function enqueuePendingOperation(
     id: string,
-    op: { args: unknown[]; methodName: string; timestamp: number },
+    op: {
+      args: unknown[];
+      methodName: string;
+      supersedeFormState?: boolean;
+      timestamp: number;
+    },
   ) {
     if (!pendingOperations.value[id]) {
       pendingOperations.value[id] = [];
     }
     const queue = pendingOperations.value[id];
+    // 全量表单写（resetData / replaceData）或已同步写入 store 的表单操作，淘汰队列中更早的陈旧表单写
+    if (FULL_STATE_OPS.has(op.methodName) || op.supersedeFormState) {
+      for (let i = queue.length - 1; i >= 0; i--) {
+        if (FORM_STATE_OPS.has(queue[i].methodName)) {
+          queue.splice(i, 1);
+        }
+      }
+    }
+    if (
+      op.methodName === 'clearValidate' &&
+      queue.some((item) => item.methodName === 'clearValidate')
+    ) {
+      return;
+    }
     // 防止未挂载期间无限累积：保留最近 50 条待决操作
     if (queue.length >= 50) {
       queue.shift();
     }
-    queue.push(op);
+    queue.push({
+      args: op.args,
+      methodName: op.methodName,
+      timestamp: op.timestamp,
+    });
   }
 
   function replayPendingOperations(id: string, instance: AigenNodeInstance) {
@@ -160,8 +189,17 @@ export function createPageManager() {
   });
 
   function setPageSchema(schema: PageSchema) {
+    const hadSchemaMethods = Boolean(
+      pageSchema.methods && Object.keys(pageSchema.methods).length > 0,
+    );
     adaptLegacySchema(schema);
     rawSetPageSchema(schema);
+    if (schema.methods !== undefined) {
+      setPageMethods(schema.methods, !isDesignMode.value);
+    } else if (hadSchemaMethods) {
+      // 从含 methods 的页面切换至无 methods 页面时同步清空旧编译方法，避免残留旧 funcs
+      setPageMethods(undefined, !isDesignMode.value);
+    }
     applyVarsSchema(schema.vars);
     reactiveEngine.evaluateAllRules();
   }
@@ -170,7 +208,13 @@ export function createPageManager() {
     queryValue: string,
     scopeName = DEFAULT_SCOPE,
   ): string {
-    if (componentInstances.value[queryValue]?.[scopeName]) {
+    const scopedMap = componentInstances.value[queryValue];
+    if (
+      scopedMap?.[scopeName] ||
+      (scopeName === DEFAULT_SCOPE &&
+        scopedMap &&
+        Object.values(scopedMap).some(Boolean))
+    ) {
       return queryValue;
     }
     if (pageSchema.schemas?.length) {
@@ -259,10 +303,25 @@ export function createPageManager() {
     queryField = 'id',
     scopeName = DEFAULT_SCOPE,
   ): AigenNodeInstance | null {
+    const pickInstance = (id: string): AigenNodeInstance | null => {
+      const scopedMap = componentInstances.value[id];
+      if (!scopedMap) return null;
+      const exact = scopedMap[scopeName];
+      if (exact) return exact;
+      // 默认作用域按 id 查找位于具名表单内的子组件时，回退至唯一/首个已挂载作用域实例
+      if (scopeName === DEFAULT_SCOPE) {
+        const candidates = Object.values(scopedMap).filter(Boolean);
+        if (candidates.length > 0) {
+          return candidates[0];
+        }
+      }
+      return null;
+    };
+
     // 如果查询字段是 id，直接在组件实例映射中查找（未命中时兼容 props.name / schema.name）
     if (queryField === 'id') {
       const resolvedId = resolveNodeIdByIdOrName(queryValue, scopeName);
-      return componentInstances.value[resolvedId]?.[scopeName] ?? null;
+      return pickInstance(resolvedId);
     }
 
     // 通过递归查询所有组件 schema，找到第一个与指定字段和值匹配的 schema
@@ -278,7 +337,7 @@ export function createPageManager() {
     }
 
     // 返回组件实例
-    return componentInstances.value[matchingSchema.id]?.[scopeName] ?? null;
+    return pickInstance(matchingSchema.id);
   }
 
   /**
@@ -452,13 +511,49 @@ export function createPageManager() {
       return Promise.resolve(false);
     };
 
+    // 具名表单响应式只读透传代理：支持页面方法中直接读取 this.forms.<formName>.<field>
+    const formsProxy = new Proxy({} as Record<string, unknown>, {
+      deleteProperty(_target, prop) {
+        if (typeof prop === 'symbol') return false;
+        console.warn(
+          `[Aigen:forms] 不支持直接删除 this.forms.${String(prop)}，请改用 this.find('${String(prop)}').resetData() 操作表单`,
+        );
+        return true;
+      },
+      get(_target, prop) {
+        if (typeof prop === 'symbol') {
+          return (forms.value as Record<symbol, unknown>)[prop];
+        }
+        return forms.value[String(prop)];
+      },
+      getOwnPropertyDescriptor(_target, prop) {
+        const desc = Object.getOwnPropertyDescriptor(forms.value, prop);
+        return desc ? { ...desc, configurable: true } : undefined;
+      },
+      has(_target, prop) {
+        return prop in forms.value;
+      },
+      ownKeys() {
+        return Reflect.ownKeys(forms.value);
+      },
+      set(_target, prop) {
+        if (typeof prop === 'symbol') return false;
+        console.warn(
+          `[Aigen:forms] this.forms 为只读表单映射，禁止直接赋值 this.forms.${String(prop)} = ...，请改用 this.find('${String(prop)}').setData(...) 或 replaceData(...)`,
+        );
+        return true;
+      },
+    });
+
     const baseContext: Record<string, unknown> = {
       ...publicMethods,
       $confirm: confirmFn,
+      deepClone,
       find,
       findAll,
       findInstance,
       findInstanceAll,
+      forms: formsProxy,
       getComponent,
       pluginManager,
       publicMethods,
@@ -551,9 +646,10 @@ export function createPageManager() {
   }
 
   const actionExecutionEngine = new ActionExecutionEngine({
+    forms,
     formulaEngine,
     funcs,
-    getFormData: () => pageManagerApi.getFormData(),
+    getFormData: (scopeName?: string) => pageManagerApi.getFormData(scopeName),
     pageEventBus,
     pageManager: pageManagerApi,
     pluginManager,
@@ -646,7 +742,7 @@ export function createPageManager() {
       pageSchema.schemas,
       (schema) =>
         schema.type === 'form' &&
-        String(schema.props?.name ?? schema.name ?? DEFAULT_SCOPE) === formName,
+        resolveFormScopeName(schema, pageSchema.schemas) === formName,
       true,
     ) as ComponentSchema | false;
   }
@@ -731,9 +827,7 @@ export function createPageManager() {
         for (let i = ancestors.length - 2; i >= 0; i--) {
           const ancestor = ancestors[i];
           if (ancestor?.type === 'form') {
-            const formName = String(
-              ancestor.props?.name ?? ancestor.name ?? DEFAULT_SCOPE,
-            );
+            const formName = resolveFormScopeName(ancestor, pageSchema.schemas);
             return (
               (forms.value[formName] as Record<string, unknown>) ?? pageFormData
             );
@@ -747,10 +841,10 @@ export function createPageManager() {
 
   /**
    * 获取合并后的表单数据快照（页面级字段 + 所有表单字段）。
-   * 用于动作条件、公式 $formData 上下文与联动规则求值。
+   * 传入具名 scopeName 时优先覆盖该作用域表单的字段，避免同名跨表单字段被其他表单抢占。
    * 注意：返回新对象，避免引擎/表达式意外改写内部响应式容器。
    */
-  function getFormData(): Record<string, unknown> {
+  function getFormData(scopeName?: string): Record<string, unknown> {
     const formNames = Object.keys(forms.value);
     if (formNames.length === 0) return pageFormData as Record<string, unknown>;
     if (formNames.length === 1) {
@@ -761,10 +855,21 @@ export function createPageManager() {
     }
     const merged: Record<string, unknown> = { ...pageFormData };
     for (const name of formNames) {
+      if (scopeName && scopeName !== DEFAULT_SCOPE && name === scopeName) {
+        continue;
+      }
       const formObj = forms.value[name];
       if (formObj && typeof formObj === 'object') {
         Object.assign(merged, formObj);
       }
+    }
+    if (
+      scopeName &&
+      scopeName !== DEFAULT_SCOPE &&
+      forms.value[scopeName] &&
+      typeof forms.value[scopeName] === 'object'
+    ) {
+      Object.assign(merged, forms.value[scopeName]);
     }
     return { ...merged, ...forms.value };
   }
@@ -880,6 +985,47 @@ export function createPageManager() {
    * @param options 可选配置（replace: true 原子替换并清除陈旧键）
    * @returns 返回响应式的表单数据
    */
+  function cloneFormValue(
+    val: unknown,
+    seen = new WeakMap<object, unknown>(),
+  ): unknown {
+    if (val === null || typeof val !== 'object') return val;
+    const raw = isProxy(val) ? toRaw(val) : val;
+    if (seen.has(raw as object)) {
+      return seen.get(raw as object);
+    }
+    if (raw instanceof Date) {
+      return new Date(raw);
+    }
+    if (Array.isArray(raw)) {
+      const clonedArr: unknown[] = [];
+      seen.set(raw, clonedArr);
+      for (const item of raw) {
+        clonedArr.push(cloneFormValue(item, seen));
+      }
+      return clonedArr;
+    }
+    const proto = Object.getPrototypeOf(raw);
+    if (proto === Object.prototype || proto === null) {
+      const clonedObj: Record<string, unknown> = {};
+      seen.set(raw, clonedObj);
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        clonedObj[k] = cloneFormValue(v, seen);
+      }
+      return clonedObj;
+    }
+    // 保留非普通类实例（如 dayjs / Moment / File）原型链，优先调用实例 clone() 方法
+    const cloneable = raw as { clone?: () => unknown };
+    if (typeof cloneable.clone === 'function') {
+      try {
+        return cloneable.clone();
+      } catch {
+        return raw;
+      }
+    }
+    return raw;
+  }
+
   function setFormData(
     formData: Record<string, unknown>,
     formName: string = DEFAULT_SCOPE,
@@ -901,10 +1047,11 @@ export function createPageManager() {
       }
 
       Object.keys(formData).forEach((key) => {
-        if (!Object.is(reactiveFormData[key], formData[key])) {
+        const nextVal = cloneFormValue(formData[key]);
+        if (!Object.is(reactiveFormData[key], nextVal)) {
           changedKeys.add(key);
         }
-        reactiveFormData[key] = formData[key];
+        reactiveFormData[key] = nextVal;
       });
 
       if (changedKeys.size > 0 && pageSchema.schemas?.length) {
@@ -928,8 +1075,12 @@ export function createPageManager() {
 
       return reactiveFormData; // 返回已存在的响应式数据
     }
-    // 没有表单数据时，创建响应式数据
-    const reactiveFormData = reactive(formData);
+    // 没有表单数据时，创建响应式数据（深拷贝普通数组/对象，防止与 vars/源记录共享引用串改）
+    const clonedInitial: Record<string, unknown> = {};
+    Object.keys(formData).forEach((key) => {
+      clonedInitial[key] = cloneFormValue(formData[key]);
+    });
+    const reactiveFormData = reactive(clonedInitial);
     // shallowRef 容器只追踪 .value 整体替换，新增表单时替换容器以触发响应式
     forms.value = { ...forms.value, [formName]: reactiveFormData };
     return reactiveFormData; // 返回新创建的响应式数据
@@ -1003,6 +1154,7 @@ export function createPageManager() {
   function createAccessorContext() {
     return {
       formData: getFormData(),
+      forms: forms.value,
       funcs: funcs.value,
       getVar,
       setVar,
@@ -1110,6 +1262,7 @@ export function createPageManager() {
       nextVars[key] = isJSExpressionVar(rawDefault)
         ? resolveBoundValue(rawDefault, {
             formData: getFormData(),
+            forms: forms.value,
             funcs: funcs.value,
             vars: nextVars,
           })

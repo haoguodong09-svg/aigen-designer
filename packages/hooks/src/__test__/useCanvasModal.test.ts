@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, nextTick, ref } from 'vue';
 import { mount } from '@vue/test-utils';
+import { defineComponent, h, nextTick, ref } from 'vue';
+
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   collectModalHierarchy,
@@ -79,6 +80,8 @@ describe('useCanvasModal', () => {
     const hierarchy = collectModalHierarchy(
       [
         {
+          id: 'root',
+          type: 'page',
           children: [
             {
               children: [
@@ -93,8 +96,6 @@ describe('useCanvasModal', () => {
             },
             { id: 'm_sibling', type: 'modal' },
           ],
-          id: 'root',
-          type: 'page',
         },
       ],
       (type) => type === 'modal',
@@ -125,7 +126,7 @@ describe('useCanvasModal', () => {
   });
 
   it('在画布设计态中识别为 isCanvasDesignMode，收起时仅影响设计态状态', () => {
-    let adapterResult: ReturnType<typeof useModalAdapter> | null = null;
+    let adapterResult: null | ReturnType<typeof useModalAdapter> = null;
     const isInteractiveMode = ref(false);
 
     const Child = defineComponent({
@@ -147,7 +148,7 @@ describe('useCanvasModal', () => {
       },
     });
 
-    let modalCtx: ReturnType<typeof provideCanvasModalContext> | null = null;
+    let modalCtx: null | ReturnType<typeof provideCanvasModalContext> = null;
     const Parent = defineComponent({
       setup() {
         modalCtx = provideCanvasModalContext();
@@ -159,21 +160,25 @@ describe('useCanvasModal', () => {
 
     mount(Parent);
     expect(adapterResult).not.toBeNull();
-    expect(adapterResult!.isCanvasDesignMode.value).toBe(true);
-    expect(adapterResult!.isDesignerShell.value).toBe(false);
-    expect(adapterResult!.isCanvasModalExpanded.value).toBe(false);
+    expect(modalCtx).not.toBeNull();
+    if (!adapterResult || !modalCtx) return;
+    const adapter = adapterResult as ReturnType<typeof useModalAdapter>;
+    const ctx = modalCtx as ReturnType<typeof provideCanvasModalContext>;
+    expect(adapter.isCanvasDesignMode.value).toBe(true);
+    expect(adapter.isDesignerShell.value).toBe(false);
+    expect(adapter.isCanvasModalExpanded.value).toBe(false);
 
-    modalCtx!.openModal('modal_abc');
-    expect(adapterResult!.isCanvasModalExpanded.value).toBe(true);
-    expect(adapterResult!.resolvedTitle.value).toBe('测试模态框');
-    expect(adapterResult!.resolvedWidth.value).toBe('600px');
+    ctx.openModal('modal_abc');
+    expect(adapter.isCanvasModalExpanded.value).toBe(true);
+    expect(adapter.resolvedTitle.value).toBe('测试模态框');
+    expect(adapter.resolvedWidth.value).toBe('600px');
 
-    adapterResult!.collapseInCanvas();
-    expect(adapterResult!.isCanvasModalExpanded.value).toBe(false);
+    adapter.collapseInCanvas();
+    expect(adapter.isCanvasModalExpanded.value).toBe(false);
   });
 
   it('设计器外围弹窗壳识别为 isDesignerShell，且 handleClose 不会强制关闭内部状态', () => {
-    let adapterResult: ReturnType<typeof useModalAdapter> | null = null;
+    let adapterResult: null | ReturnType<typeof useModalAdapter> = null;
     let injectedCtx: ReturnType<typeof useCanvasModalContext> = null;
     const emit = vi.fn();
 
@@ -189,7 +194,7 @@ describe('useCanvasModal', () => {
       },
     });
 
-    let providedCtx: ReturnType<typeof provideCanvasModalContext> | null = null;
+    let providedCtx: null | ReturnType<typeof provideCanvasModalContext> = null;
     const Wrapper = defineComponent({
       setup() {
         providedCtx = provideCanvasModalContext();
@@ -199,18 +204,21 @@ describe('useCanvasModal', () => {
 
     mount(Wrapper);
     expect(injectedCtx).toBe(providedCtx);
-    expect(adapterResult!.isDesignerShell.value).toBe(true);
-    expect(adapterResult!.isCanvasDesignMode.value).toBe(false);
-    expect(adapterResult!.visible.value).toBe(true);
-    expect(adapterResult!.resolvedTitle.value).toBe('查看数据');
+    expect(adapterResult).not.toBeNull();
+    if (!adapterResult) return;
+    const adapter = adapterResult as ReturnType<typeof useModalAdapter>;
+    expect(adapter.isDesignerShell.value).toBe(true);
+    expect(adapter.isCanvasDesignMode.value).toBe(false);
+    expect(adapter.visible.value).toBe(true);
+    expect(adapter.resolvedTitle.value).toBe('查看数据');
 
-    adapterResult!.handleClose();
+    adapter.handleClose();
     expect(emit).toHaveBeenCalledWith('close');
     expect(emit).not.toHaveBeenCalledWith('update:modelValue', false);
   });
 
   it('运行态节点（无外部 v-model）支持 open/close/toggle 与 defaultOpen', async () => {
-    let adapterResult: ReturnType<typeof useModalAdapter> | null = null;
+    let adapterResult: null | ReturnType<typeof useModalAdapter> = null;
     const emit = vi.fn();
 
     const RuntimeModal = defineComponent({
@@ -232,22 +240,25 @@ describe('useCanvasModal', () => {
     });
 
     mount(RuntimeModal);
-    expect(adapterResult!.isDesignerShell.value).toBe(false);
-    expect(adapterResult!.isCanvasDesignMode.value).toBe(false);
-    expect(adapterResult!.visible.value).toBe(false);
+    expect(adapterResult).not.toBeNull();
+    if (!adapterResult) return;
+    const adapter = adapterResult as ReturnType<typeof useModalAdapter>;
+    expect(adapter.isDesignerShell.value).toBe(false);
+    expect(adapter.isCanvasDesignMode.value).toBe(false);
+    expect(adapter.visible.value).toBe(false);
 
-    adapterResult!.open();
+    adapter.open();
     await nextTick();
-    expect(adapterResult!.visible.value).toBe(true);
+    expect(adapter.visible.value).toBe(true);
 
-    adapterResult!.toggle();
+    adapter.toggle();
     await nextTick();
-    expect(adapterResult!.visible.value).toBe(false);
+    expect(adapter.visible.value).toBe(false);
 
-    adapterResult!.open();
-    adapterResult!.handleClose();
+    adapter.open();
+    adapter.handleClose();
     await nextTick();
-    expect(adapterResult!.visible.value).toBe(false);
+    expect(adapter.visible.value).toBe(false);
   });
 
   it('createModalComponentConfig 生成带 isModal 约束与完整动作/事件/属性配置', () => {
@@ -280,6 +291,207 @@ describe('useCanvasModal', () => {
       type: 'input',
     });
     expect(config.config.event?.map((e) => e.type)).toEqual(['ok', 'close']);
+    const hideConfirmAttr = config.config.attribute?.find(
+      (a) => a.field === 'props.hideConfirm',
+    );
+    const hideCancelAttr = config.config.attribute?.find(
+      (a) => a.field === 'props.hideCancel',
+    );
+    expect(hideConfirmAttr).toMatchObject({
+      group: '外观与布局',
+      label: '隐藏确认按钮',
+      type: 'switch',
+    });
+    expect(hideCancelAttr).toMatchObject({
+      group: '外观与布局',
+      label: '隐藏取消按钮',
+      type: 'switch',
+    });
+    expect(typeof hideConfirmAttr?.show).toBe('function');
+    expect(typeof hideCancelAttr?.show).toBe('function');
+    const showHideConfirm = hideConfirmAttr?.show as (params: {
+      values: Record<string, any>;
+    }) => boolean;
+    expect(showHideConfirm({ values: { props: { footer: true } } })).toBe(true);
+    expect(showHideConfirm({ values: { props: { footer: false } } })).toBe(
+      false,
+    );
+  });
+
+  it('详情/只读弹窗重复文案收敛为单按钮，且遵循 on.ok 绑定与显式 hide/show/buttonProps 控制', () => {
+    const mountAdapter = (options: {
+      attrs?: Record<string, any>;
+      props?: Record<string, any>;
+      slots?: Record<string, unknown>;
+    }) => {
+      let result!: ReturnType<typeof useModalAdapter>;
+      const Host = defineComponent({
+        setup(_, { attrs }) {
+          result = useModalAdapter({
+            attrs,
+            emit: vi.fn(),
+            props: options.props ?? {},
+            slots: options.slots,
+          });
+          return () => h('div');
+        },
+      });
+      mount(Host, { attrs: options.attrs ?? {} });
+      return result;
+    };
+
+    // 1. 双「关闭」且无 ok 事件 -> 隐藏确认按钮，仅保留取消关闭按钮
+    const detailNoOk = mountAdapter({
+      props: {
+        cancelText: '关闭',
+        componentSchema: {
+          id: 'modal_detail',
+          label: '订单详情',
+          props: { cancelText: '关闭', okText: '关闭' },
+          type: 'modal',
+        },
+        okText: '确定',
+      },
+    });
+    expect(detailNoOk.resolvedShowCancel.value).toBe(true);
+    expect(detailNoOk.resolvedShowOk.value).toBe(false);
+    expect(detailNoOk.resolvedFooter.value).toBe(true);
+    expect(detailNoOk.resolvedShowFooter.value).toBe(true);
+
+    // 2. 双「关闭」但绑定了 schema.on.ok -> 隐藏取消按钮，保留确认按钮触发 on.ok
+    const detailWithOk = mountAdapter({
+      props: {
+        componentSchema: {
+          id: 'modal_detail_ok',
+          label: '订单详情',
+          on: { ok: [{ methodName: 'closeDetail', type: 'custom' }] },
+          props: { cancelText: '关闭', okText: '关闭' },
+          type: 'modal',
+        },
+      },
+    });
+    expect(detailWithOk.resolvedShowCancel.value).toBe(false);
+    expect(detailWithOk.resolvedShowOk.value).toBe(true);
+    expect(detailWithOk.resolvedFooter.value).toBe(true);
+
+    // 3. 显式 hideConfirm: false 覆盖重复文案收敛，允许同时展示两个按钮
+    const explicitBoth = mountAdapter({
+      props: {
+        componentSchema: {
+          id: 'modal_explicit',
+          props: { cancelText: '关闭', hideConfirm: false, okText: '关闭' },
+          type: 'modal',
+        },
+      },
+    });
+    expect(explicitBoth.resolvedShowCancel.value).toBe(true);
+    expect(explicitBoth.resolvedShowOk.value).toBe(true);
+
+    // 4. 空文本 / null 与 buttonProps.{ hidden, style.display: none } 隐藏对应按钮并剥离 hidden
+    const hiddenByProps = mountAdapter({
+      props: {
+        componentSchema: {
+          id: 'modal_btn_props',
+          props: {
+            cancelButtonProps: { hidden: true, size: 'small' },
+            okButtonProps: { danger: true, hidden: false },
+          },
+          type: 'modal',
+        },
+      },
+    });
+    expect(hiddenByProps.resolvedShowCancel.value).toBe(false);
+    expect(hiddenByProps.resolvedShowOk.value).toBe(true);
+    expect(hiddenByProps.resolvedCancelButtonProps.value).toEqual({
+      size: 'small',
+    });
+    expect(hiddenByProps.resolvedOkButtonProps.value).toEqual({
+      danger: true,
+    });
+    expect('hidden' in hiddenByProps.resolvedOkButtonProps.value).toBe(false);
+
+    // 5. 两侧按钮均被隐藏时省略空 footer（但有 footer 插槽时仍保留）
+    const bothHidden = mountAdapter({
+      props: {
+        componentSchema: {
+          id: 'modal_empty_footer',
+          props: {
+            cancelText: '',
+            okButtonProps: { style: { display: 'none' } },
+          },
+          type: 'modal',
+        },
+      },
+    });
+    expect(bothHidden.resolvedShowCancel.value).toBe(false);
+    expect(bothHidden.resolvedShowOk.value).toBe(false);
+    expect(bothHidden.resolvedFooter.value).toBe(false);
+    expect(bothHidden.resolvedShowFooter.value).toBe(false);
+
+    const withFooterSlot = mountAdapter({
+      props: {
+        componentSchema: {
+          id: 'modal_slot_footer',
+          props: { hideCancel: true, hideConfirm: true },
+          slots: { footer: [] },
+          type: 'modal',
+        },
+      },
+    });
+    expect(withFooterSlot.resolvedFooter.value).toBe(false);
+    expect(withFooterSlot.resolvedShowFooter.value).toBe(true);
+
+    // 6. 设计器内置弹窗壳不受重复文案收敛影响
+    const shellModal = mountAdapter({
+      props: { cancelText: '关闭', okText: '关闭' },
+    });
+    expect(shellModal.isDesignerShell.value).toBe(true);
+    expect(shellModal.resolvedShowCancel.value).toBe(true);
+    expect(shellModal.resolvedShowOk.value).toBe(true);
+
+    // 7. null 文本、showOk/showCancel 与 attrs.onOk 均正常工作
+    const nullAndShowFlags = mountAdapter({
+      props: {
+        componentSchema: {
+          id: 'modal_null_show',
+          props: { cancelText: null, showOk: false },
+          type: 'modal',
+        },
+        okText: '确定',
+      },
+    });
+    expect(nullAndShowFlags.resolvedCancelText.value).toBe('');
+    expect(nullAndShowFlags.resolvedShowCancel.value).toBe(false);
+    expect(nullAndShowFlags.resolvedShowOk.value).toBe(false);
+    expect(nullAndShowFlags.resolvedFooter.value).toBe(false);
+
+    const dupWithAttrOnOk = mountAdapter({
+      attrs: { onOk: vi.fn() },
+      props: {
+        componentSchema: {
+          id: 'modal_attr_ok',
+          props: { cancelText: '关闭', okText: '关闭' },
+          type: 'modal',
+        },
+      },
+    });
+    expect(dupWithAttrOnOk.resolvedShowCancel.value).toBe(false);
+    expect(dupWithAttrOnOk.resolvedShowOk.value).toBe(true);
+
+    // 8. 显式组件布尔 prop 可覆盖 schema 默认值（hideConfirm: false / showOk: true）
+    const propOverridesSchema = mountAdapter({
+      props: {
+        componentSchema: {
+          id: 'modal_prop_override',
+          props: { hideConfirm: true, showCancel: false },
+          type: 'modal',
+        },
+        hideConfirm: false,
+        showCancel: true,
+      },
+    });
+    expect(propOverridesSchema.resolvedShowOk.value).toBe(true);
+    expect(propOverridesSchema.resolvedShowCancel.value).toBe(true);
   });
 
   it('resolveModalDisplayEntries 仅在存在同名弹窗时附加序号区分', () => {
@@ -298,7 +510,7 @@ describe('useCanvasModal', () => {
   });
 
   it('运行态支持受控 open / visible props 并同步派发 update:open', async () => {
-    let adapterResult: ReturnType<typeof useModalAdapter> | null = null;
+    let adapterResult: null | ReturnType<typeof useModalAdapter> = null;
     const emit = vi.fn();
 
     const OpenControlled = defineComponent({
@@ -314,11 +526,14 @@ describe('useCanvasModal', () => {
     });
 
     const wrapper = mount(OpenControlled, { props: { open: false } });
-    expect(adapterResult!.visible.value).toBe(false);
+    expect(adapterResult).not.toBeNull();
+    if (!adapterResult) return;
+    const adapter = adapterResult as ReturnType<typeof useModalAdapter>;
+    expect(adapter.visible.value).toBe(false);
 
     await wrapper.setProps({ open: true });
-    expect(adapterResult!.visible.value).toBe(true);
-    adapterResult!.close();
+    expect(adapter.visible.value).toBe(true);
+    adapter.close();
     expect(emit).toHaveBeenCalledWith('update:open', false);
     expect(emit).toHaveBeenCalledWith('update:modelValue', false);
   });

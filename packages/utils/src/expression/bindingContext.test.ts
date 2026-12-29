@@ -61,6 +61,32 @@ describe('bindingContext 统一表达式求值入口', () => {
     ).toBe(true);
   });
 
+  it('jSExpression 支持 forms / $forms 跨表单作用域读取与预览', () => {
+    const scope = createPropBindingScope({
+      formData: { orderNo: 'EDIT-001' },
+      forms: {
+        orderForm: { orderNo: 'EDIT-001' },
+        queryForm: { orderNo: 'QUERY-999' },
+      },
+    });
+
+    expect(
+      resolveBoundValue(
+        {
+          type: 'JSExpression',
+          value: 'forms.queryForm.orderNo + "|" + $forms.orderForm.orderNo',
+        },
+        scope,
+      ),
+    ).toBe('QUERY-999|EDIT-001');
+
+    expect(
+      previewJSExpression('forms.queryForm.orderNo', {
+        forms: { queryForm: { orderNo: 'PREVIEW-1' } },
+      }),
+    ).toEqual({ ok: true, value: 'PREVIEW-1' });
+  });
+
   it('__isExpression__ 协议走 FormulaEngine 求值并支持注入自定义引擎', () => {
     const engine = new FormulaEngine();
     expect(

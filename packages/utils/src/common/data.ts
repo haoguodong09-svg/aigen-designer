@@ -38,6 +38,95 @@ function getComponentConfig(type: string): ComponentConfigModel | undefined {
 
 /** 危险键名：直接赋值会触发原型链写入（原型污染向量），与 diff.ts 保持一致 */
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const NUMERIC_STYLE_KEY_RE = /^\d+$/;
+
+function splitCssDeclarations(cssText: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let parenDepth = 0;
+  let quote: "'" | '"' | '' = '';
+  for (let i = 0; i < cssText.length; i++) {
+    const ch = cssText[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+      } else if (ch === quote) {
+        quote = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      parenDepth++;
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth--;
+    } else if (ch === ';' && parenDepth === 0) {
+      parts.push(cssText.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < cssText.length) {
+    parts.push(cssText.slice(start));
+  }
+  return parts;
+}
+
+function normalizeStyleKey(rawKey: string): string {
+  const key = rawKey.trim();
+  if (!key || NUMERIC_STYLE_KEY_RE.test(key) || DANGEROUS_KEYS.has(key)) {
+    return '';
+  }
+  if (key.startsWith('--')) {
+    return key;
+  }
+  return key.replaceAll(/-([a-z])/gi, (_, ch: string) => ch.toUpperCase());
+}
+
+/**
+ * 将任意样式输入（CSS 字符串、样式数组、普通样式对象）规整为安全的对象形式：
+ * - 字符串样式按括号/引号安全的 `;` 拆分声明，保留 `--*` 自定义属性，将 kebab-case 转为 camelCase；
+ * - 数组样式递归合并；
+ * - 对象样式剔除数字索引键与危险键名，防止字符串误展开产生 `{ "0": "w", ... }` 触发 `CSSStyleDeclaration` 报错。
+ */
+export function normalizeStyleObject(style: unknown): Record<string, any> {
+  if (!style) return {};
+  if (typeof style === 'string') {
+    const result: Record<string, string> = {};
+    for (const rawDecl of splitCssDeclarations(style)) {
+      const decl = rawDecl.trim();
+      if (!decl) continue;
+      const colonIdx = decl.indexOf(':');
+      if (colonIdx <= 0) continue;
+      const key = normalizeStyleKey(decl.slice(0, colonIdx));
+      const val = decl.slice(colonIdx + 1).trim();
+      if (!key || !val) continue;
+      result[key] = val;
+    }
+    return result;
+  }
+  if (Array.isArray(style)) {
+    const merged: Record<string, any> = {};
+    for (const item of style) {
+      Object.assign(merged, normalizeStyleObject(item));
+    }
+    return merged;
+  }
+  if (typeof style === 'object') {
+    const result: Record<string, any> = {};
+    for (const [rawKey, val] of Object.entries(
+      style as Record<string, unknown>,
+    )) {
+      const key = normalizeStyleKey(rawKey);
+      if (!key) {
+        continue;
+      }
+      result[key] = val;
+    }
+    return result;
+  }
+  return {};
+}
 
 /**
  * 解析路径字符串为片段数组，支持点语法与数组索引语法
@@ -679,6 +768,40 @@ export function setValueByPath<T>(object: T, path: string, value: unknown): T {
 }
 
 /**
+ * 解析表单节点的运行时作用域名称（多表单冲突隔离 + 单/无冲突默认表单向后兼容）：
+ * - 若表单显式声明了非 `'default'` 的 `props.name` / `schema.name`，直接返回该名称；
+ * - 若未声明或为 `'default'`，仅当页面中存在 **≥ 2 个**同样缺省/`'default'` 的 `type === 'form'` 节点
+ *   发生真实 `'default'` 冲突且当前表单拥有非空 `id` 时，才自动以 `formSchema.id` 隔离作用域；
+ * - 单表单页面或「1 个默认表单 + N 个具名表单」无冲突场景均保留 `'default'`，确保完全向后兼容。
+ */
+export function resolveFormScopeName(
+  formSchema:
+    | null
+    | undefined
+    | { id?: string; name?: unknown; props?: Record<string, any> },
+  allSchemas?: ComponentSchema[],
+): string {
+  const rawName = formSchema?.props?.name ?? formSchema?.name;
+  const trimmedName = typeof rawName === 'string' ? rawName.trim() : '';
+  if (trimmedName && trimmedName !== 'default') {
+    return trimmedName;
+  }
+  const formId = typeof formSchema?.id === 'string' ? formSchema.id.trim() : '';
+  if (formId && Array.isArray(allSchemas) && allSchemas.length > 0) {
+    const defaultForms = findSchemas(allSchemas, (node) => {
+      if (node?.type !== 'form') return false;
+      const name = node.props?.name ?? node.name;
+      const normalized = typeof name === 'string' ? name.trim() : '';
+      return !normalized || normalized === 'default';
+    }) as ComponentSchema[];
+    if (defaultForms.length >= 2) {
+      return formId;
+    }
+  }
+  return trimmedName || 'default';
+}
+
+/**
  *  获取表单字段
  * @param schemas 页面结构数据
  * @param formName 表单name
@@ -706,7 +829,7 @@ export function getFormSchemas(
     (currentNode) => {
       return (
         currentNode.type === 'form' &&
-        (currentNode.props?.name ?? currentNode.name) === formName
+        resolveFormScopeName(currentNode, schemas) === formName
       );
     },
     true,

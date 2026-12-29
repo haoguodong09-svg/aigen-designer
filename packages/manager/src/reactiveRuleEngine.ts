@@ -12,7 +12,9 @@ import {
   evaluateCondition,
   FormulaEngine,
   isFormulaExpressionModel,
+  isJSExpressionBinding,
   resolveBoundValue,
+  resolveFormScopeName,
 } from '@aigen-designer/utils';
 
 export interface ReactiveEngineOptions {
@@ -122,9 +124,22 @@ export function createReactiveEngine(
       options.formulaEngine ||
       pageManager.formulaEngine ||
       defaultFormulaEngine;
+    const formsMap =
+      (context.forms as Record<string, unknown>) ??
+      (formsRef?.value as Record<string, unknown>) ??
+      {};
     return resolveBoundValue(value, {
+      $forms: formsMap,
+      formData: (context.formData as Record<string, unknown>) ?? {},
+      forms: formsMap,
       formulaContext: context,
       formulaEngine: engine,
+      funcs: pageManager?.funcs?.value ?? {},
+      state: pageManager,
+      vars:
+        (context.vars as Record<string, unknown>) ??
+        (varsRef?.value as Record<string, unknown>) ??
+        {},
     });
   }
 
@@ -159,11 +174,13 @@ export function createReactiveEngine(
     return { getValue, setValue };
   }
 
-  /** 是否为表达式对象（与 resolveValue 的判定保持一致） */
+  /** 是否为表达式对象（与 resolveValue 的判定保持一致：同时覆盖公式与 JSExpression） */
   function isExpressionValue(
     value: unknown,
-  ): value is { __isExpression__: true; content: string } {
-    return isFormulaExpressionModel(value);
+  ): value is
+    | { __isExpression__: true; content: string }
+    | { type: 'JSExpression'; value: string } {
+    return isFormulaExpressionModel(value) || isJSExpressionBinding(value);
   }
 
   /**
@@ -250,11 +267,7 @@ export function createReactiveEngine(
           recordOwner(fieldOwners, node.field, currentOwner);
           const nextOwner =
             node.type === 'form'
-              ? String(
-                  node.props?.name ??
-                    (node as { name?: unknown }).name ??
-                    'default',
-                ) || 'default'
+              ? resolveFormScopeName(node, pageSchema.schemas)
               : currentOwner;
           if (Array.isArray(node.children)) {
             collectNodeOwners(node.children, nextOwner);
