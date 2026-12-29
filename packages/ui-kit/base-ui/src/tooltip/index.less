@@ -10,7 +10,8 @@
   0 9px 28px 8px rgba(0, 0, 0, 0.05);
 @tooltip-arrow-size: 13px;
 
-.aigen-tooltip-wrapper, .aigen-tooltip-trigger {
+.aigen-tooltip-wrapper,
+.aigen-tooltip-trigger {
   display: contents;
 }
 
@@ -20,10 +21,53 @@
   max-width: @tooltip-max-width;
   pointer-events: none;
 
-  .aigen-tooltip-arrow .aigen-tooltip-arrow-content,
-    .aigen-tooltip-inner {
-      background-color: @tooltip-bg;
+  // 仅交互式气泡（interactive）开启指针交互与 10px 悬停桥接区，避免普通工具栏纯提示干扰相邻按钮
+  &.aigen-tooltip--interactive {
+    pointer-events: auto;
+
+    &::before {
+      content: '';
+      position: absolute;
+      background: transparent;
     }
+
+    &.aigen-tooltip-placement-top::before,
+    &.aigen-tooltip-placement-topLeft::before,
+    &.aigen-tooltip-placement-topRight::before {
+      left: 0;
+      right: 0;
+      bottom: -10px;
+      height: 10px;
+    }
+
+    &.aigen-tooltip-placement-bottom::before,
+    &.aigen-tooltip-placement-bottomLeft::before,
+    &.aigen-tooltip-placement-bottomRight::before {
+      left: 0;
+      right: 0;
+      top: -10px;
+      height: 10px;
+    }
+
+    &.aigen-tooltip-placement-left::before {
+      top: 0;
+      bottom: 0;
+      right: -10px;
+      width: 10px;
+    }
+
+    &.aigen-tooltip-placement-right::before {
+      top: 0;
+      bottom: 0;
+      left: -10px;
+      width: 10px;
+    }
+  }
+
+  .aigen-tooltip-arrow .aigen-tooltip-arrow-content,
+  .aigen-tooltip-inner {
+    background-color: @tooltip-bg;
+  }
 
   .aigen-tooltip-content {
     position: relative;
@@ -135,7 +179,6 @@
     }
   }
 }
-
 
 .aigen-tooltip-fade-enter-from,
 .aigen-tooltip-fade-leave-to {

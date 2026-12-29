@@ -1,23 +1,18 @@
 .aigen-outline {
-    overflow: auto;
-    height: 100%;
-    box-sizing: border-box;
+  overflow: auto;
+  height: 100%;
+  box-sizing: border-box;
 
-    .aigen-event-badge {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        padding: 0 4px;
-        font-size: var(--aigen-text-sm);
-        line-height: 1.4;
-        border-radius: var(--aigen-radius);
-        background-color: var(--aigen-secondary);
-        color: var(--aigen-primary);
-    }
+  .aigen-outline-item {
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
 
-    .aigen-tree-action {
+  .aigen-tree-action {
     display: none;
     align-items: center;
+    flex-shrink: 0;
 
     &.active {
       display: flex;
@@ -32,10 +27,9 @@
         display: inline-block;
       }
     }
-
   }
 
-   .aigen-outline-item:hover {
+  .aigen-outline-item:hover {
     .aigen-tree-action {
       display: flex;
     }
@@ -44,6 +38,4 @@
       display: inline-block;
     }
   }
-  }
-  
-  
+}

@@ -48,6 +48,7 @@ import {
   getValueByPath,
   isAnyExpressionBinding,
   isJSFunctionValue,
+  normalizeStyleObject,
   resolveDeepBoundValue,
   setValueByPath,
 } from '@aigen-designer/utils';
@@ -290,15 +291,22 @@ const fieldStateType = ref<FieldStateType | null>(null);
 const fieldRequired = ref<boolean | null | undefined>(null);
 
 if (!isPropMode) {
+  const resolveCurrentFieldState = () => {
+    const fieldName = innerSchema?.field;
+    if (!fieldName) return undefined;
+    const sn = scopeName.value;
+    if (sn && sn !== 'default') {
+      const scoped = fieldStateMap.value?.[`${sn}:${fieldName}`];
+      if (scoped) return scoped;
+    }
+    return fieldStateMap.value?.[fieldName];
+  };
+
   // 字段状态变化时更新 fieldStateType/fieldRequired。
   // 仅按当前节点自身字段 watch，fieldStateMap 重建但本节点状态对象未变时不触发，
   // 避免所有节点级联执行 condition（性能优化）。
   watch(
-    () => {
-      // 仅监听当前节点自身字段的状态对象；field 名变化时 getter 重新求值
-      const fieldName = innerSchema?.field;
-      return fieldName ? fieldStateMap.value?.[fieldName] : undefined;
-    },
+    resolveCurrentFieldState,
     (currentFieldState) => {
       if (!currentFieldState) {
         fieldStateType.value = null;
@@ -325,8 +333,7 @@ if (!isPropMode) {
   // 条件型字段状态依赖表单数据：仅存在 condition 的节点订阅 formData 变化，
   // 无规则节点不订阅数据变化，避免级联执行 condition（性能优化）。
   watchEffect(() => {
-    const fieldName = innerSchema?.field;
-    const currentFieldState = fieldName && fieldStateMap.value?.[fieldName];
+    const currentFieldState = resolveCurrentFieldState();
     if (
       !currentFieldState ||
       typeof currentFieldState.condition !== 'function'
@@ -468,6 +475,9 @@ const getFormItemProps = isPropMode
                   const result = runner(
                     {
                       formData: formData ?? {},
+                      forms:
+                        (pageManager.forms?.value as Record<string, unknown>) ??
+                        {},
                       funcs: pageManager.funcs.value ?? {},
                       getVar: (key: string) => pageManager.getVar?.(key),
                       setVar: (key: string, val: unknown) =>
@@ -544,7 +554,11 @@ const getFormItemProps = isPropMode
       // 派生显隐状态优先，防止 reactiveRules 设为显示时仍残留静态 .aigen-hidden class
       const resolvedHidden = derivedState.value?.hidden ?? staticHidden;
 
-      const style = schema.props?.style ?? {};
+      const rawStyle = schema.props?.style;
+      const resolvedStyle = isAnyExpressionBinding(rawStyle)
+        ? resolvePropBinding(rawStyle)
+        : rawStyle;
+      const style = normalizeStyleObject(resolvedStyle);
       const resolvedLabel = isAnyExpressionBinding(schema.label)
         ? resolvePropBinding(schema.label)
         : schema.label;
@@ -583,10 +597,13 @@ const hasFormItem = computed(() => {
 
 function resolvePropBinding(val: unknown): unknown {
   const rowCtx = tableRowScope?.value;
+  const formsMap = (pageManager.forms?.value as Record<string, unknown>) ?? {};
   return resolveDeepBoundValue(
     val,
     createPropBindingScope({
+      $forms: formsMap,
       formData,
+      forms: formsMap,
       funcs: pageManager.funcs.value,
       record: rowCtx?.record,
       row: rowCtx?.row,
@@ -623,7 +640,7 @@ const getProps = isPropMode
         disabled: Boolean(rawProps.disabled ?? attrs.disabled),
         hidden: !show.value,
         readonly: Boolean(rawProps.readonly ?? attrs.readonly),
-        style: style ?? {},
+        style: normalizeStyleObject(style),
       };
     })
   : computed(() => {
@@ -695,7 +712,7 @@ const getProps = isPropMode
 
       const useFormItemWrapper =
         hasFormItem.value && schema.noFormItem !== true;
-      const style = resolvedProps.style ?? {};
+      const style = normalizeStyleObject(resolvedProps.style);
       const finalStyle = useFormItemWrapper
         ? Object.fromEntries(
             (['height'] as const)
@@ -757,10 +774,12 @@ function handleCheck(payload: { message?: string; result?: boolean }) {
 }
 
 // 解析真实组件实例（穿透 AsyncComponentWrapper 获取已解析的子组件实例）
-function resolveTargetComponentInstance(
-  vNode?: null | VNode,
-): AigenNodeInstance {
+function resolveTargetComponentInstance(vNode?: null | VNode): {
+  instance: AigenNodeInstance;
+  isShell: boolean;
+} {
   let comp: any = vNode?.component ?? null;
+  let isShell = !vNode;
   if (comp?.type?.name === 'AsyncComponentWrapper') {
     const inner = comp.subTree?.component;
     if (
@@ -770,9 +789,15 @@ function resolveTargetComponentInstance(
       inner.type?.name !== 'AigenPanelSkeleton'
     ) {
       comp = inner;
+      isShell = false;
+    } else {
+      isShell = true;
     }
   }
-  return (comp ?? nodeInstance) as AigenNodeInstance;
+  return {
+    instance: (comp ?? nodeInstance) as AigenNodeInstance,
+    isShell,
+  };
 }
 
 // 添加组件实例
@@ -788,13 +813,22 @@ function handleAddComponentInstance(vNode?: VNode) {
     );
   }
 
-  const instance = resolveTargetComponentInstance(vNode);
+  const { instance, isShell } = resolveTargetComponentInstance(vNode);
   if (!innerSchema.id || !instance) {
     return;
   }
 
   // 确保 instance.exposed 对象存在
   instance.exposed ??= {};
+
+  // 标记 setup 早期/异步加载态壳实例，供 SafeComponentProxy 区分于真实已挂载子组件
+  if (isShell) {
+    (instance as any).__isShellInstance = true;
+    (instance.exposed as any).__isShellInstance = true;
+  } else {
+    delete (instance as any).__isShellInstance;
+    delete (instance.exposed as any).__isShellInstance;
+  }
 
   // 输入组件统一注入 setValue / getValue / reset / clear 方法
   if (innerSchema.input) {
@@ -1013,15 +1047,25 @@ if (!isPropMode) {
   handleAddComponentInstance();
 }
 
-// 过滤保留插槽名（避免与 node / edit-node 冲突），用于动态转发具名插槽
+// 过滤保留插槽名（避免与 node / edit-node 冲突），用于动态转发具名插槽；
+// 运行态跳过空数组插槽（避免 slots: { footer: [] } 吞掉 Modal/Card/Table 默认 UI），
+// 设计态（非交互演练）保留空数组插槽以渲染拖入占位区
 const namedSlots = isPropMode
   ? computed(() => undefined)
   : computed(() => {
       const rawSlots = innerSchema?.slots;
       if (!rawSlots) return undefined;
+      const keepEmptySlots =
+        pageManager.isDesignMode.value &&
+        pageManager.isInteractiveMode?.value !== true;
       const result: Record<string, ComponentSchema[]> = {};
       for (const [key, val] of Object.entries(rawSlots)) {
-        if (key !== 'node' && key !== 'edit-node' && Array.isArray(val)) {
+        if (
+          key !== 'node' &&
+          key !== 'edit-node' &&
+          Array.isArray(val) &&
+          (keepEmptySlots || val.length > 0)
+        ) {
           result[key] = val;
         }
       }

@@ -7,6 +7,9 @@
   "type": "module",
   "main": "./src/index.ts",
   "dependencies": {
+    "@aigen-designer/hooks": "workspace:*",
+    "@aigen-designer/manager": "workspace:*",
+    "@aigen-designer/types": "workspace:*",
     "@aigen-designer/utils": "workspace:*",
     "@vueuse/core": "catalog:",
     "monaco-editor": "catalog:",

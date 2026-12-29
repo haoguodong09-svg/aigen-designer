@@ -3,7 +3,11 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import { computed } from 'vue';
 
-import { AigenIcon, AigenTree } from '@aigen-designer/base-ui';
+import {
+  AigenBehaviorBadge,
+  AigenIcon,
+  AigenTree,
+} from '@aigen-designer/base-ui';
 import {
   useCanvasModalContext,
   useDesignerContext,
@@ -36,16 +40,6 @@ const selectedKeys = computed(() => {
   const id = designer.state.selectedNode?.id;
   return id ? [id] : [];
 });
-
-// 判断组件是否有绑定事件
-function hasBoundEvents(schema: any): boolean {
-  if (!schema.on) return false;
-  const eventKeys = Object.keys(schema.on);
-  return eventKeys.some((key) => {
-    const events = schema.on[key];
-    return Array.isArray(events) && events.length > 0;
-  });
-}
 
 // 设置选中节点（关联模式下优先作为选点传入；常规模式若为模态框则自动展开）
 function handleNodeClick(e: any) {
@@ -127,25 +121,24 @@ function handleDelete(schema: ComponentSchema) {
     >
       <template #tree-node="{ schema }">
         <div
-          class="aigen-outline-item aigen-text-padding flex"
+          class="aigen-outline-item aigen-text-padding flex items-center"
           :class="{ hidden: isNodeHidden(schema) }"
           @mouseenter.stop="designer.setHoverNode(schema)"
           @mouseleave.stop="designer.setHoverNode(null)"
         >
-          <span class="max-w-full truncate">
+          <span class="min-w-0 max-w-full truncate">
             <AigenIcon
               class="aigen-component-icon translate-y-2px"
               :name="pluginManager.component.getIcon(schema.type)"
             />
-            <span
-              v-if="hasBoundEvents(schema)"
-              class="aigen-event-badge ml-0.5"
-              title="已绑定事件"
-            >
-              事件
-            </span>
             {{ schema.label ?? pluginManager.component.getLabel(schema.type) }}
           </span>
+          <AigenBehaviorBadge
+            class="shrink-0"
+            :schema="schema"
+            variant="outline"
+            placement="right"
+          />
           <span class="aigen-node-type-text w-0 flex-1 truncate">
             {{ schema.id }}
           </span>

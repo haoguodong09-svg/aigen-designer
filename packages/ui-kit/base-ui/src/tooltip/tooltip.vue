@@ -3,6 +3,8 @@ import type { CSSProperties } from 'vue';
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
+import { normalizeStyleObject } from '@aigen-designer/utils';
+
 type TriggerType = 'click' | 'focus' | 'hover' | 'manual';
 type PlacementType = 'bottom' | 'left' | 'right' | 'top';
 type ColorType = 'default' | 'error' | 'primary' | 'success' | 'warning';
@@ -11,6 +13,7 @@ interface Props {
   arrow?: boolean;
   color?: ColorType;
   content?: string;
+  interactive?: boolean;
   mouseEnterDelay?: number;
   mouseLeaveDelay?: number;
   open?: boolean;
@@ -24,6 +27,7 @@ const props = withDefaults(defineProps<Props>(), {
   arrow: true,
   color: 'default',
   content: '',
+  interactive: false,
   mouseEnterDelay: 600,
   mouseLeaveDelay: 100,
   open: undefined,
@@ -92,9 +96,9 @@ const hideImmediately = () => {
 
 // 显示（hover 触发，支持 mouseEnterDelay 延迟）
 const show = () => {
-  if (visible.value) return;
   if (hasClicked.value) return; // 如果已经点击过，不显示
   clearTimers();
+  if (visible.value) return;
 
   const doShow = () => {
     visible.value = true;
@@ -146,6 +150,19 @@ const handleMouseEnter = () => {
 
 const handleMouseLeave = () => {
   if (props.trigger === 'hover') {
+    smartHide();
+  }
+};
+
+// 仅在 interactive 开启时允许鼠标移入提示气泡本体取消隐藏计时，避免普通工具栏纯提示气泡干扰相邻按钮
+const handleTooltipMouseEnter = () => {
+  if (props.interactive && props.trigger === 'hover') {
+    clearTimers();
+  }
+};
+
+const handleTooltipMouseLeave = () => {
+  if (props.interactive && props.trigger === 'hover') {
     smartHide();
   }
 };
@@ -243,7 +260,7 @@ const handleClickOutside = (event: MouseEvent) => {
 const tooltipStyle = computed<CSSProperties>(() => ({
   position: 'fixed',
   zIndex: 9999,
-  ...props.overlayStyle,
+  ...normalizeStyleObject(props.overlayStyle),
 }));
 
 // 滚动或窗口尺寸变化时重新定位 tooltip
@@ -295,6 +312,11 @@ watch(
     }
   },
 );
+
+defineExpose({
+  hide: hideImmediately,
+  show: showImmediately,
+});
 </script>
 <template>
   <!-- 使用 span 作为行内包装器 -->
@@ -320,9 +342,12 @@ watch(
           :class="[
             `aigen-tooltip-placement-${placement}`,
             `aigen-tooltip-${color}`,
+            { 'aigen-tooltip--interactive': props.interactive },
           ]"
           :style="tooltipStyle"
           role="tooltip"
+          @mouseenter="handleTooltipMouseEnter"
+          @mouseleave="handleTooltipMouseLeave"
         >
           <div class="aigen-tooltip-content">
             <div class="aigen-tooltip-arrow" v-if="arrow">
