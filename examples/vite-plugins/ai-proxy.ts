@@ -37,9 +37,45 @@ function isAllowedTargetUrl(rawUrl: string, protocol: string): boolean {
 function readRequestBody(req: NodeJS.ReadableStream): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    let ended = false;
+    let settled = false;
+    const listeners: Array<[string, (...args: any[]) => void]> = [];
+    const cleanup = () => {
+      for (const [evt, fn] of listeners) {
+        req.off(evt, fn);
+      }
+      listeners.length = 0;
+    };
+    const attach = (evt: string, fn: (...args: any[]) => void) => {
+      listeners.push([evt, fn]);
+      req.on(evt, fn);
+    };
+    attach('data', (chunk: Buffer | string) => {
+      chunks.push(Buffer.from(chunk));
+    });
+    attach('end', () => {
+      ended = true;
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    attach('error', (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+    const rejectAbort = () => {
+      if (settled || ended) return;
+      settled = true;
+      cleanup();
+      const abortErr = new Error('Client aborted request');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    attach('aborted', rejectAbort);
+    attach('close', rejectAbort);
   });
 }
 
@@ -227,19 +263,55 @@ export function aiDevProxyPlugin(): Plugin {
           headers.Authorization = `Bearer ${resolved.key}`;
         }
 
+        const upstreamController = new AbortController();
+        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+        let clientDisconnected = false;
+
+        const handleClientDisconnect = () => {
+          if (res.writableEnded) return;
+          clientDisconnected = true;
+          if (!upstreamController.signal.aborted) {
+            upstreamController.abort();
+          }
+          if (reader) {
+            void reader.cancel().catch(() => {});
+          }
+        };
+
+        res.on('close', handleClientDisconnect);
+        req.on('aborted', handleClientDisconnect);
+
         try {
           const method = req.method === 'GET' ? 'GET' : 'POST';
           const body =
             method === 'POST' ? await readRequestBody(req) : undefined;
+          if (clientDisconnected || res.destroyed) {
+            return;
+          }
+
           const upstream = await fetch(targetUrl, {
             body,
             headers,
             method,
+            signal: upstreamController.signal,
           });
+
+          if (clientDisconnected || res.destroyed) {
+            void upstream.body?.cancel().catch(() => {});
+            return;
+          }
 
           res.statusCode = upstream.status;
           const ct = upstream.headers.get('content-type');
           if (ct) res.setHeader('Content-Type', ct);
+          if (
+            ct &&
+            (ct.includes('text/event-stream') || ct.includes('ndjson'))
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders?.();
+          }
 
           // 仅在开发态上游返回 4xx/5xx 时打印安全结构元数据（零密钥、零提示正文）
           if (upstream.status >= 400 && method === 'POST' && body) {
@@ -297,18 +369,50 @@ export function aiDevProxyPlugin(): Plugin {
           }
 
           if (!upstream.body) {
-            res.end();
+            if (!res.writableEnded && !res.destroyed) {
+              res.end();
+            }
             return;
           }
 
-          const reader = upstream.body.getReader();
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            res.write(Buffer.from(value));
+          reader = upstream.body.getReader();
+          try {
+            while (true) {
+              if (clientDisconnected || res.writableEnded || res.destroyed) {
+                await reader.cancel().catch(() => {});
+                break;
+              }
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (clientDisconnected || res.writableEnded || res.destroyed) {
+                await reader.cancel().catch(() => {});
+                break;
+              }
+              res.write(Buffer.from(value));
+            }
+          } finally {
+            try {
+              reader.releaseLock();
+            } catch {
+              // ignore
+            }
+            reader = undefined;
           }
-          res.end();
+          if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
         } catch (error) {
+          const isAbort =
+            clientDisconnected ||
+            upstreamController.signal.aborted ||
+            res.destroyed ||
+            (error instanceof Error && error.name === 'AbortError');
+          if (isAbort || res.headersSent) {
+            if (!res.writableEnded && !res.destroyed) {
+              res.end();
+            }
+            return;
+          }
           res.statusCode = 502;
           res.setHeader('Content-Type', 'application/json');
           res.end(
@@ -318,6 +422,9 @@ export function aiDevProxyPlugin(): Plugin {
               },
             }),
           );
+        } finally {
+          res.off('close', handleClientDisconnect);
+          req.off('aborted', handleClientDisconnect);
         }
       });
     },

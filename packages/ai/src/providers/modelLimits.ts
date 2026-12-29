@@ -687,5 +687,6 @@ export async function fetchWithMaxTokensFallback(args: {
   const nextCap = pickNextFallbackMaxTokens(args.requestedMaxTokens, rawErr);
   effectiveMaxTokensCache.set(cacheKey(args.providerId, args.modelId), nextCap);
   applyMaxTokensToBody(args.body, args.field, nextCap);
+  void res.body?.cancel().catch(() => {});
   return args.send(args.body);
 }

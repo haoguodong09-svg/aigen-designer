@@ -1449,4 +1449,55 @@ describe('compactor & promptBuilder & knowledgeBase', () => {
     expect(prompt).toContain('（节点快照同上）');
     expect(prompt.split(bigSnapshot)).toHaveLength(2);
   });
+
+  it('pruneOldToolResults 支持 exemptToolNames 豁免 load_skill 工具输出不被截断', () => {
+    const bigSkill = `{"ok":true,"data":{"id":"table-pagination","body":"${'规'.repeat(800)}"}}`;
+    const bigSchema = `{"ok":true,"data":"${'X'.repeat(1200)}"}`;
+    const msgs: CanonicalMessage[] = [
+      { content: 'u1', createdAt: 1, id: 'u1', role: 'user' },
+      {
+        content: '',
+        createdAt: 2,
+        id: 'a1',
+        role: 'assistant',
+        toolCalls: [{ arguments: '{}', id: 'tc1', name: 'load_skill' }],
+      },
+      {
+        content: bigSkill,
+        createdAt: 3,
+        id: 't1',
+        role: 'tool',
+        toolCallId: 'tc1',
+        toolName: 'load_skill',
+      },
+      {
+        content: '',
+        createdAt: 4,
+        id: 'a2',
+        role: 'assistant',
+        toolCalls: [{ arguments: '{}', id: 'tc2', name: 'get_node_schema' }],
+      },
+      {
+        content: bigSchema,
+        createdAt: 5,
+        id: 't2',
+        role: 'tool',
+        toolCallId: 'tc2',
+        toolName: 'get_node_schema',
+      },
+      { content: 'u2', createdAt: 6, id: 'u2', role: 'user' },
+    ];
+
+    const pruned = pruneOldToolResults(msgs, {
+      exemptToolNames: new Set(['load_skill']),
+      keepRecentToolGroups: 1,
+      maxCharsPerResult: 200,
+      minCharsToPrune: 200,
+    });
+    expect(pruned.prunedCount).toBe(1);
+    expect(pruned.messages.find((m) => m.id === 't1')?.content).toBe(bigSkill);
+    expect(pruned.messages.find((m) => m.id === 't2')?.content).toContain(
+      '已截断',
+    );
+  });
 });

@@ -10,7 +10,7 @@ import type {
 } from '@aigen-designer/types';
 import type { PositionType } from '@aigen-designer/utils';
 
-import type { AiToolDefinition } from './toolRegistry';
+import type { AiToolDefinition, AiToolExecutionContext } from './toolRegistry';
 
 import {
   countAllVariableRefs,
@@ -204,6 +204,86 @@ function validateSubtreeTypes(
     }
   }
   return null;
+}
+
+function countDefaultScopeFormsInSchemaList(nodes?: ComponentSchema[]): number {
+  if (!Array.isArray(nodes)) return 0;
+  let count = 0;
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    if (node.type === 'form') {
+      const rawName =
+        typeof node.props?.name === 'string' ? node.props.name.trim() : '';
+      if (!rawName || rawName === 'default') {
+        count += 1;
+      }
+    }
+    if (Array.isArray(node.children)) {
+      count += countDefaultScopeFormsInSchemaList(node.children);
+    }
+    if (node.slots && typeof node.slots === 'object') {
+      for (const list of Object.values(node.slots)) {
+        if (Array.isArray(list)) {
+          count += countDefaultScopeFormsInSchemaList(list);
+        }
+      }
+    }
+  }
+  return count;
+}
+
+function commitMutationHistory(
+  bridge: DesignerHostBridge,
+  ctx: AiToolExecutionContext | undefined,
+  label: string,
+): void {
+  if (ctx?.deferHistoryPush) {
+    ctx.deferHistoryPush(label);
+    return;
+  }
+  bridge.pushHistory(label, true);
+}
+
+/**
+ * 写操作时的轻量即时结构告警（零额外 LLM 轮次，避免问题拖到全文总结后才被写后自检发现）
+ */
+function collectInlineNodeWarnings(node: ComponentSchema): string[] {
+  const warnings: string[] = [];
+  const visit = (n: ComponentSchema) => {
+    if (!n || typeof n !== 'object') return;
+    if (
+      (n.type === 'table' || n.type === 'tree-table') &&
+      Array.isArray(n.props?.columns)
+    ) {
+      const slotsObj =
+        n.slots && typeof n.slots === 'object' ? n.slots : undefined;
+      for (const rawCol of n.props.columns as unknown[]) {
+        if (!rawCol || typeof rawCol !== 'object') continue;
+        const col = rawCol as Record<string, unknown>;
+        if (col.customSlot === true && typeof col.slotName === 'string') {
+          const sn = col.slotName.trim();
+          const list = sn ? slotsObj?.[sn] : undefined;
+          if (sn && (!Array.isArray(list) || list.length === 0)) {
+            warnings.push(
+              `表格 ${n.type}#${n.id ?? '?'} 的自定义列插槽 "${sn}" 尚未填充 slots["${sn}"]（勿放 children）`,
+            );
+          }
+        }
+      }
+    }
+    if (Array.isArray(n.children)) {
+      for (const ch of n.children) visit(ch);
+    }
+    if (n.slots && typeof n.slots === 'object') {
+      for (const list of Object.values(n.slots)) {
+        if (Array.isArray(list)) {
+          for (const ch of list) visit(ch);
+        }
+      }
+    }
+  };
+  visit(node);
+  return warnings;
 }
 
 function assignIdsRecursively(node: ComponentSchema): void {
@@ -498,7 +578,7 @@ export function createBuiltinTools(
       description:
         '向指定目标节点内部或同级位置插入新组件节点（自动补全 id/field 并校验父子白名单）',
       domain: 'canvas',
-      execute(args) {
+      execute(args, ctx) {
         const targetId =
           typeof args.targetId === 'string' && args.targetId.trim()
             ? args.targetId.trim()
@@ -516,11 +596,17 @@ export function createBuiltinTools(
             ? args.slotName.trim()
             : undefined;
 
+        const inlineWarnings: string[] = [];
+        const existingDefaultFormCount = countDefaultScopeFormsInSchemaList(
+          bridge.pageSchema.schemas,
+        );
         let newNode: ComponentSchema;
         if (args.node && typeof args.node === 'object') {
-          const normalizedList = normalizeAiNodeList([
-            deepClone(args.node as ComponentSchema),
-          ]);
+          const cloned = deepClone(args.node as ComponentSchema);
+          assignIdsRecursively(cloned);
+          const normalizedList = normalizeAiNodeList([cloned], inlineWarnings, {
+            existingDefaultFormCount,
+          });
           if (normalizedList.length === 0) {
             return {
               error:
@@ -547,6 +633,15 @@ export function createBuiltinTools(
               ...(args.props as Record<string, unknown>),
             };
           }
+          assignIdsRecursively(newNode);
+          const normalizedList = normalizeAiNodeList(
+            [newNode],
+            inlineWarnings,
+            { existingDefaultFormCount },
+          );
+          if (normalizedList.length > 0) {
+            newNode = normalizedList[0];
+          }
         }
         const subtreeError = validateSubtreeTypes(newNode);
         if (subtreeError) {
@@ -571,14 +666,16 @@ export function createBuiltinTools(
             ok: false,
           };
         }
+        inlineWarnings.push(...collectInlineNodeWarnings(newNode));
         bridge.setSelectedNode(newNode);
-        bridge.pushHistory('AI 添加组件', true);
+        commitMutationHistory(bridge, ctx, 'AI 添加组件');
         return {
           data: {
             field: newNode.field,
             id: newNode.id,
             label: newNode.label,
             type: newNode.type,
+            ...(inlineWarnings.length > 0 ? { warnings: inlineWarnings } : {}),
             ...getSchemaCounts(bridge.pageSchema),
           },
           mutated: true,
@@ -629,7 +726,7 @@ export function createBuiltinTools(
       description:
         '向同一目标节点批量插入多个组件节点（一次调用完成多字段搭建，仅产生一条撤销记录并返回逐项结果）',
       domain: 'canvas',
-      execute(args) {
+      execute(args, ctx) {
         const targetId =
           typeof args.targetId === 'string' && args.targetId.trim()
             ? args.targetId.trim()
@@ -659,6 +756,24 @@ export function createBuiltinTools(
           ok: boolean;
           type?: string;
         }> = [];
+        const inlineWarnings: string[] = [];
+        const baseDefaultFormCount = countDefaultScopeFormsInSchemaList(
+          bridge.pageSchema.schemas,
+        );
+        // 仅统计缺省/'default' 表单数量，按真实 default 作用域冲突判定是否自动补齐 props.name
+        let batchDefaultFormEstimate = 0;
+        for (const raw of rawItems) {
+          const it = (raw ?? {}) as Record<string, unknown>;
+          const candidate =
+            it.node && typeof it.node === 'object'
+              ? (it.node as ComponentSchema)
+              : (it as unknown as ComponentSchema);
+          batchDefaultFormEstimate += countDefaultScopeFormsInSchemaList([
+            candidate,
+          ]);
+        }
+        const existingDefaultFormCountHint =
+          baseDefaultFormCount + Math.max(0, batchDefaultFormEstimate - 1);
         let addedCount = 0;
         let lastAdded: ComponentSchema | undefined;
         let cursorTargetId = targetId;
@@ -685,9 +800,13 @@ export function createBuiltinTools(
               });
               continue;
             }
-            const normalizedList = normalizeAiNodeList([
-              deepClone(item.node as ComponentSchema),
-            ]);
+            const cloned = deepClone(item.node as ComponentSchema);
+            assignIdsRecursively(cloned);
+            const normalizedList = normalizeAiNodeList(
+              [cloned],
+              inlineWarnings,
+              { existingDefaultFormCount: existingDefaultFormCountHint },
+            );
             if (normalizedList.length === 0) {
               results.push({
                 error: '不能插入空的 form-item 节点，请直接插入输入控件',
@@ -727,12 +846,20 @@ export function createBuiltinTools(
             if (item.on && typeof item.on === 'object') {
               newNode.on = deepClone(item.on) as ComponentSchema['on'];
             }
+            if (item.slots && typeof item.slots === 'object') {
+              newNode.slots = deepClone(item.slots) as ComponentSchema['slots'];
+            }
             if (Array.isArray(item.children)) {
-              const warnings: string[] = [];
-              newNode.children = normalizeAiNodeList(
-                deepClone(item.children) as ComponentSchema[],
-                warnings,
-              );
+              newNode.children = deepClone(item.children) as ComponentSchema[];
+            }
+            assignIdsRecursively(newNode);
+            const normalizedList = normalizeAiNodeList(
+              [newNode],
+              inlineWarnings,
+              { existingDefaultFormCount: existingDefaultFormCountHint },
+            );
+            if (normalizedList.length > 0) {
+              newNode = normalizedList[0];
             }
           }
 
@@ -763,6 +890,7 @@ export function createBuiltinTools(
             });
             continue;
           }
+          inlineWarnings.push(...collectInlineNodeWarnings(newNode));
           // 同级向后插入（bottom/right）时推进游标，保持 items 原始顺序不被反转
           if ((position === 'bottom' || position === 'right') && newNode.id) {
             cursorTargetId = newNode.id;
@@ -780,7 +908,11 @@ export function createBuiltinTools(
 
         if (addedCount > 0) {
           if (lastAdded) bridge.setSelectedNode(lastAdded);
-          bridge.pushHistory(`AI 批量添加 ${addedCount} 个组件`, true);
+          commitMutationHistory(
+            bridge,
+            ctx,
+            `AI 批量添加 ${addedCount} 个组件`,
+          );
         }
 
         const failedCount = rawItems.length - addedCount;
@@ -791,6 +923,7 @@ export function createBuiltinTools(
             position,
             results,
             targetId,
+            ...(inlineWarnings.length > 0 ? { warnings: inlineWarnings } : {}),
             ...getSchemaCounts(bridge.pageSchema),
           },
           ...(addedCount === 0 ? { error: '批量插入全部失败' } : {}),
@@ -811,7 +944,7 @@ export function createBuiltinTools(
           targetId: { description: '目标节点 ID，默认为 root', type: 'string' },
           items: {
             description:
-              '待插入的节点数组（建议单次控制在 6~10 个节点以内，复杂页面按区块分批插入以防输出截断），每项可传 id/type/label/field/props/rules/on/children 或完整 node 对象',
+              '待插入的节点数组（复杂页面按区块分批插入：高输出上限模型单次建议 15~25 个节点，低上限模型 6~10 个以防输出截断），每项可传 id/type/label/field/props/rules/on/slots/children 或完整 node 对象',
             type: 'array',
             items: {
               properties: {
@@ -822,6 +955,7 @@ export function createBuiltinTools(
                 on: { type: 'object' },
                 props: { type: 'object' },
                 rules: { type: 'array' },
+                slots: { type: 'object' },
                 type: { type: 'string' },
                 children: { type: 'array' },
               },
@@ -860,7 +994,7 @@ export function createBuiltinTools(
       description:
         '更新指定节点的属性（支持 patch 对象按点路径合并，如 props.placeholder、label、rules）',
       domain: 'canvas',
-      execute(args) {
+      execute(args, ctx) {
         const id = String(args.id ?? '').trim();
         const updates = args.updates as Record<string, unknown>;
         const node = findSchemaById(bridge.pageSchema.schemas, id);
@@ -875,7 +1009,7 @@ export function createBuiltinTools(
           }
           setValueByPath(node, path, deepClone(value));
         }
-        bridge.pushHistory('AI 修改组件属性', true);
+        commitMutationHistory(bridge, ctx, 'AI 修改组件属性');
         return {
           data: {
             id: node.id,
@@ -903,9 +1037,139 @@ export function createBuiltinTools(
     },
     {
       description:
+        '批量更新多个节点的属性（一次调用完成多节点补丁，仅产生一条撤销记录并返回逐项结果）',
+      domain: 'canvas',
+      execute(args, ctx) {
+        const rawItems = Array.isArray(args.items) ? args.items : [];
+        if (rawItems.length === 0) {
+          return { error: 'items 不能为空数组', ok: false };
+        }
+        const results: Array<{
+          error?: string;
+          id: string;
+          index: number;
+          ok: boolean;
+          updatedKeys?: string[];
+        }> = [];
+        let updatedCount = 0;
+
+        for (const [index, raw] of rawItems.entries()) {
+          const item = (raw ?? {}) as Record<string, unknown>;
+          const id = String(item.id ?? '').trim();
+          const updates =
+            item.updates &&
+            typeof item.updates === 'object' &&
+            !Array.isArray(item.updates)
+              ? (item.updates as Record<string, unknown>)
+              : null;
+          if (!id || !updates) {
+            results.push({
+              error: '缺少合法的 id 或 updates 对象',
+              id,
+              index,
+              ok: false,
+            });
+            continue;
+          }
+          const node = findSchemaById(bridge.pageSchema.schemas, id);
+          if (!node) {
+            results.push({
+              error: `未找到节点: ${id}`,
+              id,
+              index,
+              ok: false,
+            });
+            continue;
+          }
+          let invalidErr: null | string = null;
+          for (const path of Object.keys(updates)) {
+            if (hasDangerousSegment(path)) {
+              invalidErr = `禁止修改危险属性路径: ${path}`;
+              break;
+            }
+            if (path === 'id' || path === 'type') {
+              invalidErr = `禁止通过此工具修改 ${path}`;
+              break;
+            }
+          }
+          if (invalidErr) {
+            results.push({ error: invalidErr, id, index, ok: false });
+            continue;
+          }
+          for (const [path, value] of Object.entries(updates)) {
+            setValueByPath(node, path, deepClone(value));
+          }
+          updatedCount += 1;
+          results.push({
+            id,
+            index,
+            ok: true,
+            updatedKeys: Object.keys(updates),
+          });
+        }
+
+        if (updatedCount > 0) {
+          commitMutationHistory(
+            bridge,
+            ctx,
+            `AI 批量修改 ${updatedCount} 个组件属性`,
+          );
+        }
+        return {
+          data: {
+            failedCount: rawItems.length - updatedCount,
+            results,
+            updatedCount,
+            ...getSchemaCounts(bridge.pageSchema),
+          },
+          ...(updatedCount === 0 ? { error: '批量更新属性全部失败' } : {}),
+          mutated: updatedCount > 0,
+          ok: updatedCount > 0,
+        };
+      },
+      name: 'batch_update_node_props',
+      parameters: {
+        properties: {
+          items: {
+            description: '待更新节点列表：[{ id, updates }]',
+            type: 'array',
+            items: {
+              properties: {
+                id: { description: '节点 ID', type: 'string' },
+                updates: {
+                  description: '点路径键值更新映射',
+                  type: 'object',
+                },
+              },
+              required: ['id', 'updates'],
+              type: 'object',
+            },
+          },
+        },
+        required: ['items'],
+        type: 'object',
+      },
+      riskLevel: 'write',
+      summarizeImpact(args) {
+        const items = Array.isArray(args.items) ? args.items : [];
+        return {
+          details: [
+            `待更新节点数: ${items.length}`,
+            `节点列表: ${items
+              .slice(0, 8)
+              .map((i) => String((i as Record<string, unknown>)?.id ?? '?'))
+              .join(', ')}${items.length > 8 ? '…' : ''}`,
+          ],
+          headline: `批量修改 ${items.length} 个组件属性`,
+          riskLevel: 'write',
+        };
+      },
+    },
+    {
+      description:
         '将已有节点移动到目标节点内部或同级位置（含防环与父子约束校验）',
       domain: 'canvas',
-      execute(args) {
+      execute(args, ctx) {
         const sourceId = String(args.sourceId ?? '').trim();
         const targetId = String(args.targetId ?? '').trim();
         const position = (
@@ -933,7 +1197,7 @@ export function createBuiltinTools(
             ok: false,
           };
         }
-        bridge.pushHistory('AI 移动组件', true);
+        commitMutationHistory(bridge, ctx, 'AI 移动组件');
         return {
           data: {
             position,
@@ -1275,7 +1539,7 @@ export function createBuiltinTools(
       description:
         '新增或更新页面状态变量（校验 JS 标识符与保留关键字；严禁非标准 spell 字段，JSExpression 初值访问其他变量须加 vars. 前缀）',
       domain: 'vars',
-      execute(args) {
+      execute(args, ctx) {
         const name = String(args.name ?? '').trim();
         if (!IDENTIFIER_REGEX.test(name) || RESERVED_KEYWORDS.has(name)) {
           return {
@@ -1293,7 +1557,7 @@ export function createBuiltinTools(
         }
         bridge.pageSchema.vars[name] = deepClone(coercedValue);
         bridge.applyVarsSchema?.(bridge.pageSchema.vars);
-        bridge.pushHistory('AI 修改变量', true);
+        commitMutationHistory(bridge, ctx, 'AI 修改变量');
         return {
           data: {
             name,
@@ -1321,7 +1585,7 @@ export function createBuiltinTools(
       description:
         '批量新增或更新多个页面状态变量（一次调用完成全部变量初始化，仅触发一次 applyVarsSchema 与一条撤销记录；严禁 spell 字段与缺少 vars. 前缀的裸变量引用）',
       domain: 'vars',
-      execute(args) {
+      execute(args, ctx) {
         const rawItems = Array.isArray(args.items) ? args.items : [];
         if (rawItems.length === 0) {
           return { error: 'items 不能为空数组', ok: false };
@@ -1369,7 +1633,11 @@ export function createBuiltinTools(
         }
         if (updatedCount > 0) {
           bridge.applyVarsSchema?.(bridge.pageSchema.vars);
-          bridge.pushHistory(`AI 批量修改 ${updatedCount} 个变量`, true);
+          commitMutationHistory(
+            bridge,
+            ctx,
+            `AI 批量修改 ${updatedCount} 个变量`,
+          );
         }
         return {
           data: {
@@ -1472,7 +1740,7 @@ export function createBuiltinTools(
       description:
         '新增或修改页面 JS 方法（强约束为 { type: "JSFunction", value: string }）。方法内 this 提供兄弟方法（如 this.refreshTable()）、this.vars、this.find(id)/find(value, field)、state、pluginManager、publicMethods（严禁使用 this.$form / this.$message / this.$refs）；绑定事件请写入节点 node.on: { eventName: [{ type: "custom", methodName }] }',
       domain: 'methods',
-      execute(args) {
+      execute(args, ctx) {
         const name = String(args.name ?? '').trim();
         const code = String(args.code ?? '');
         if (!IDENTIFIER_REGEX.test(name) || RESERVED_KEYWORDS.has(name)) {
@@ -1488,7 +1756,7 @@ export function createBuiltinTools(
           value: code.trim(),
         };
         bridge.setPageMethods?.(bridge.pageSchema.methods, false);
-        bridge.pushHistory('AI 修改页面 JS', true);
+        commitMutationHistory(bridge, ctx, 'AI 修改页面 JS');
         return {
           data: {
             name,
@@ -1516,7 +1784,7 @@ export function createBuiltinTools(
       description:
         '批量新增或更新多个页面 JS 方法（一次调用完成全部方法定义并仅编译一次，大幅减少 CRUD 轮数；支持 this.<methodName>() 兄弟方法互调与 this.vars）',
       domain: 'methods',
-      execute(args) {
+      execute(args, ctx) {
         const rawItems = Array.isArray(args.items) ? args.items : [];
         if (rawItems.length === 0) {
           return { error: 'items 不能为空数组', ok: false };
@@ -1554,7 +1822,11 @@ export function createBuiltinTools(
         }
         if (updatedCount > 0) {
           bridge.setPageMethods?.(bridge.pageSchema.methods, false);
-          bridge.pushHistory(`AI 批量修改 ${updatedCount} 个页面方法`, true);
+          commitMutationHistory(
+            bridge,
+            ctx,
+            `AI 批量修改 ${updatedCount} 个页面方法`,
+          );
         }
         return {
           data: {
@@ -1655,7 +1927,7 @@ export function createBuiltinTools(
     {
       description: '新增或更新声明式响应式联动规则（pageSchema.reactiveRules）',
       domain: 'linkage',
-      execute(args) {
+      execute(args, ctx) {
         const checked = validateReactiveRuleInput(args.rule);
         if (!checked.ok) {
           return { error: checked.error, ok: false };
@@ -1671,7 +1943,7 @@ export function createBuiltinTools(
           bridge.pageSchema.reactiveRules[idx] = normalized;
         }
         bridge.evaluateAllRules?.();
-        bridge.pushHistory('AI 配置联动规则', true);
+        commitMutationHistory(bridge, ctx, 'AI 配置联动规则');
         return {
           data: {
             id: normalized.id,
@@ -1700,7 +1972,7 @@ export function createBuiltinTools(
       description:
         '批量新增或更新多条声明式响应式联动规则（一次调用完成全部规则写入并仅重算一次）',
       domain: 'linkage',
-      execute(args) {
+      execute(args, ctx) {
         const rawRules = Array.isArray(args.rules) ? args.rules : [];
         if (rawRules.length === 0) {
           return { error: 'rules 不能为空数组', ok: false };
@@ -1733,7 +2005,11 @@ export function createBuiltinTools(
         }
         if (updatedCount > 0) {
           bridge.evaluateAllRules?.();
-          bridge.pushHistory(`AI 批量配置 ${updatedCount} 条联动规则`, true);
+          commitMutationHistory(
+            bridge,
+            ctx,
+            `AI 批量配置 ${updatedCount} 条联动规则`,
+          );
         }
         return {
           data: {
@@ -1820,7 +2096,7 @@ export function createBuiltinTools(
       description:
         '更新页面级 CSS 样式或画布设备模式（desktop / tablet / mobile）',
       domain: 'designer',
-      execute(args) {
+      execute(args, ctx) {
         const changed: string[] = [];
         if (typeof args.css === 'string') {
           bridge.pageSchema.css = args.css;
@@ -1840,7 +2116,7 @@ export function createBuiltinTools(
         if (changed.length === 0) {
           return { error: '未提供可更新的 css 或 canvasMode 字段', ok: false };
         }
-        bridge.pushHistory('AI 更新页面设置', true);
+        commitMutationHistory(bridge, ctx, 'AI 更新页面设置');
         return { data: { changed }, mutated: true, ok: true };
       },
       name: 'update_page_meta',

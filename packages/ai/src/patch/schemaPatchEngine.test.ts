@@ -221,4 +221,178 @@ describe('schemaPatchEngine', () => {
       step2.warnings.some((w) => w.includes('props.rules 提升至顶层 rules')),
     ).toBe(true);
   });
+
+  it('单默认表单与「1默认+1具名」保持 default；仅多个缺省表单冲突时补齐 props.name，且规整弹窗双关闭与固定列表格默认值', () => {
+    // 1. 单表单页面不强制写入 props.name（保持 default 兼容）
+    const singleForm = buildSchemaPatchProposal(
+      baseSchema,
+      JSON.stringify([
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: {
+            id: 'only_form',
+            props: {},
+            type: 'form',
+            children: [],
+          },
+        },
+      ]),
+    );
+    expect(
+      singleForm.nextSchema.schemas[0].children?.[0].props?.name,
+    ).toBeUndefined();
+
+    // 1b. 「1 缺省表单 + 1 具名表单」不存在 default 作用域冲突，缺省表单必须保持 default
+    const mixedForm = buildSchemaPatchProposal(
+      baseSchema,
+      JSON.stringify([
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: { id: 'main_form', props: {}, type: 'form', children: [] },
+        },
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: {
+            id: 'modal_form',
+            props: { name: 'orderForm' },
+            type: 'form',
+            children: [],
+          },
+        },
+      ]),
+    );
+    expect(
+      mixedForm.nextSchema.schemas[0].children?.[0].props?.name,
+    ).toBeUndefined();
+    expect(mixedForm.nextSchema.schemas[0].children?.[1].props?.name).toBe(
+      'orderForm',
+    );
+
+    // 2. 多个缺省表单发生 default 作用域冲突时自动补齐 props.name = node.id；同时规整 modal 与 fixed table
+    const multiSchema = buildSchemaPatchProposal(
+      baseSchema,
+      JSON.stringify([
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: { id: 'query_form', props: {}, type: 'form', children: [] },
+        },
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: { id: 'edit_form', props: {}, type: 'form', children: [] },
+        },
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: {
+            id: 'detail_modal',
+            label: '订单详情',
+            props: { cancelText: '关闭', okText: '关闭' },
+            type: 'modal',
+            children: [],
+          },
+        },
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: {
+            id: 'explicit_hidden_modal',
+            label: '显式隐藏取消弹窗',
+            props: { cancelText: '关闭', hideCancel: true, okText: '关闭' },
+            type: 'modal',
+            children: [],
+          },
+        },
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: {
+            id: 'orders_table',
+            props: {
+              columns: [
+                {
+                  dataIndex: 'orderNo',
+                  fixed: 'left',
+                  key: 'orderNo',
+                  title: '订单号',
+                },
+                {
+                  dataIndex: 'action',
+                  fixed: 'right',
+                  key: 'action',
+                  title: '操作',
+                },
+              ],
+              rowSelectionEnabled: true,
+            },
+            type: 'table',
+          },
+        },
+      ]),
+    );
+
+    const children = multiSchema.nextSchema.schemas[0].children ?? [];
+    expect(children[0].props?.name).toBe('query_form');
+    expect(children[1].props?.name).toBe('edit_form');
+    expect(children[2].props?.hideConfirm).toBe(true);
+    // 已显式配置 hideCancel: true 时不应再自动写入 hideConfirm: true
+    expect(children[3].props?.hideConfirm).toBeUndefined();
+    expect(children[4].props?.columns?.[0]?.width).toBe(140);
+    expect(children[4].props?.columns?.[1]?.width).toBe(160);
+    expect(children[4].props?.scroll?.x).toBe('max-content');
+    expect(children[4].props?.rowSelectionConfig).toMatchObject({
+      columnWidth: 48,
+      fixed: 'left',
+    });
+  });
+
+  it('自动将字符串 props.style 规整为样式对象，且保留 JSExpression 动态样式绑定', () => {
+    const proposal = buildSchemaPatchProposal(
+      baseSchema,
+      JSON.stringify([
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: {
+            field: 'query_order_no',
+            id: 'query_order_no',
+            input: true,
+            label: '订单编号',
+            props: {
+              style: 'width: 180px; margin-right: 8px',
+            },
+            type: 'input',
+          },
+        },
+        {
+          op: 'add',
+          path: '/schemas/0/children/-',
+          value: {
+            id: 'dynamic_box',
+            props: {
+              style: {
+                type: 'JSExpression',
+                value: '{ width: vars.w }',
+              },
+            },
+            type: 'card',
+          },
+        },
+      ]),
+    );
+
+    const children = proposal.nextSchema.schemas[0].children ?? [];
+    expect(children[0].props?.style).toEqual({
+      marginRight: '8px',
+      width: '180px',
+    });
+    expect(children[1].props?.style).toEqual({
+      type: 'JSExpression',
+      value: '{ width: vars.w }',
+    });
+  });
 });

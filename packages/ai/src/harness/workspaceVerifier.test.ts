@@ -1116,8 +1116,8 @@ describe('verifyWorkspaceSchema', () => {
     );
   });
 
-  it('检测多表单重名 field 并提示使用 forms.<formName>.<field>', () => {
-    const schema = {
+  it('多表单重名 field：独立命名且无裸规则引用时不误报；同作用域或未限定联动规则时告警', () => {
+    const cleanScopedSchema = {
       methods: {},
       reactiveRules: [],
       schemas: [
@@ -1156,12 +1156,91 @@ describe('verifyWorkspaceSchema', () => {
       ],
     } as unknown as PageSchema;
 
-    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    // 独立命名表单且无未限定跨表单联动规则：不应产生误报引发无谓修复轮次
+    const cleanIssues = verifyWorkspaceSchemaIssues(
+      cleanScopedSchema,
+      noopConfig,
+    );
     expect(
-      issues.some(
+      cleanIssues.some((i) => i.message.includes('forms.<formName>.status')),
+    ).toBe(false);
+
+    // 存在未限定表单作用域的裸字段联动规则：应触发 Contract 11
+    const unscopedRuleSchema = {
+      ...cleanScopedSchema,
+      reactiveRules: [
+        {
+          condition: {
+            logic: 'AND',
+            items: [{ field: 'status', operator: '==', value: 'paid' }],
+          },
+          effects: { hidden: false },
+          id: 'r_status',
+          targetField: 'e_status',
+        },
+      ],
+    } as unknown as PageSchema;
+    const ruleIssues = verifyWorkspaceSchemaIssues(
+      unscopedRuleSchema,
+      noopConfig,
+    );
+    expect(
+      ruleIssues.some(
         (i) =>
           i.message.includes('status') &&
           i.message.includes('forms.<formName>.status') &&
+          i.recommendedSkill === 'reactive-linkage',
+      ),
+    ).toBe(true);
+
+    // 两个未命名表单均落入 default 作用域发生真实冲突：应触发 Contract 11
+    const collidingDefaultSchema = {
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              children: [
+                {
+                  field: 'orderNo',
+                  id: 'q_order',
+                  input: true,
+                  type: 'input',
+                },
+              ],
+              id: 'query_form',
+              props: {},
+              type: 'form',
+            },
+            {
+              children: [
+                {
+                  field: 'orderNo',
+                  id: 'e_order',
+                  input: true,
+                  type: 'input',
+                },
+              ],
+              id: 'edit_form',
+              props: {},
+              type: 'form',
+            },
+          ],
+        },
+      ],
+    } as unknown as PageSchema;
+    const collisionIssues = verifyWorkspaceSchemaIssues(
+      collidingDefaultSchema,
+      noopConfig,
+    );
+    expect(
+      collisionIssues.some(
+        (i) =>
+          i.message.includes('orderNo') &&
+          i.message.includes('相同表单作用域名称') &&
           i.recommendedSkill === 'reactive-linkage',
       ),
     ).toBe(true);
@@ -1676,5 +1755,235 @@ describe('verifyWorkspaceSchema', () => {
     expect(cleanIssues.some((i) => i.message.includes('口径不一致'))).toBe(
       false,
     );
+  });
+
+  it('零成本检测：弹窗双关闭按钮/双页脚、编辑弹窗嵌套明细表未回填/浅引用、固定列缺宽/scroll.x 与重置未清排序', () => {
+    const buggySchema = {
+      methods: {
+        closeModal: {
+          type: 'JSFunction',
+          value:
+            'function closeModal() { this.vars.editItems.splice(0); this.find("edit_modal").close(); }',
+        },
+        onReset: {
+          type: 'JSFunction',
+          value:
+            'function onReset() { this.find("query_form").resetData(); this.refreshTable(); }',
+        },
+        openDetail: {
+          type: 'JSFunction',
+          value: 'function openDetail() { this.find("detail_modal").open(); }',
+        },
+        openEdit: {
+          type: 'JSFunction',
+          value:
+            'function openEdit(row) { this.find("edit_form").replaceData(row); this.find("edit_modal").open(); }',
+        },
+        refreshTable: {
+          type: 'JSFunction',
+          value:
+            'function refreshTable() { this.vars.tableData = this.vars.allData; }',
+        },
+        submitOrder: {
+          type: 'JSFunction',
+          value:
+            'function submitOrder() { const data = this.find("edit_form").getData(); this.vars.allData = [...this.vars.allData, data]; }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              children: [
+                { field: 'keyword', id: 'q_kw', input: true, type: 'input' },
+              ],
+              id: 'query_form',
+              props: { layout: 'inline', name: 'queryForm' },
+              type: 'form',
+            },
+            {
+              id: 'order_table',
+              props: {
+                columns: [
+                  {
+                    dataIndex: 'orderNo',
+                    fixed: 'left',
+                    key: 'orderNo',
+                    title: '订单号',
+                  },
+                  {
+                    dataIndex: 'amount',
+                    key: 'amount',
+                    sorter: true,
+                    title: '金额',
+                  },
+                ],
+                dataSource: { type: 'JSExpression', value: 'vars.tableData' },
+              },
+              type: 'table',
+            },
+            {
+              children: [
+                {
+                  id: 'detail_desc',
+                  props: { column: 2, items: [] },
+                  type: 'descriptions',
+                },
+                {
+                  children: [
+                    { id: 'btn_close', label: '关闭', type: 'button' },
+                  ],
+                  id: 'detail_footer_bar',
+                  type: 'space',
+                },
+              ],
+              id: 'detail_modal',
+              label: '订单详情',
+              props: { cancelText: '关闭', footer: true, okText: '关闭' },
+              type: 'modal',
+            },
+            {
+              children: [
+                {
+                  children: [
+                    {
+                      field: 'orderNo',
+                      id: 'e_order',
+                      input: true,
+                      type: 'input',
+                    },
+                  ],
+                  id: 'edit_form',
+                  props: { name: 'editForm' },
+                  type: 'form',
+                },
+                {
+                  id: 'edit_items_table',
+                  props: {
+                    columns: [{ dataIndex: 'sku', key: 'sku', title: '商品' }],
+                    dataSource: {
+                      type: 'JSExpression',
+                      value: 'vars.editItems',
+                    },
+                  },
+                  type: 'table',
+                },
+              ],
+              id: 'edit_modal',
+              label: '编辑订单',
+              props: {},
+              type: 'modal',
+            },
+          ],
+        },
+      ],
+      vars: { allData: [], editItems: [], tableData: [] },
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(buggySchema, noopConfig);
+    expect(issues.some((i) => i.message.includes('未设置明确数值 width'))).toBe(
+      true,
+    );
+    expect(issues.some((i) => i.message.includes('缺少 props.scroll.x'))).toBe(
+      true,
+    );
+    expect(
+      issues.some((i) => i.message.includes('okText 与 cancelText 均为')),
+    ).toBe(true);
+    expect(
+      issues.some((i) => i.message.includes('正文末尾放置了关闭/取消按钮')),
+    ).toBe(true);
+    expect(
+      issues.some((i) =>
+        i.message.includes('编辑打开方法未回填 this.vars.editItems'),
+      ),
+    ).toBe(true);
+    expect(
+      issues.some((i) =>
+        i.message.includes('提交方法未读取 this.vars.editItems'),
+      ),
+    ).toBe(true);
+    expect(issues.some((i) => i.message.includes('未清理表格排序状态'))).toBe(
+      true,
+    );
+
+    // 浅引用检测：直接赋值 row.items 且存在 splice 清空
+    const aliasSchema = {
+      ...buggySchema,
+      methods: {
+        ...buggySchema.methods,
+        onReset: {
+          type: 'JSFunction',
+          value:
+            'function onReset() { this.find("query_form").resetData(); this.find("order_table").clearSort(); this.refreshTable(); }',
+        },
+        openEdit: {
+          type: 'JSFunction',
+          value:
+            'function openEdit(row) { this.find("edit_form").replaceData(row); this.vars.editItems = row.items; this.find("edit_modal").open(); }',
+        },
+        submitOrder: {
+          type: 'JSFunction',
+          value:
+            'function submitOrder() { const data = { ...this.find("edit_form").getData(), items: this.vars.editItems }; this.vars.allData = [...this.vars.allData, data]; }',
+        },
+      },
+    } as unknown as PageSchema;
+    const aliasIssues = verifyWorkspaceSchemaIssues(aliasSchema, noopConfig);
+    expect(aliasIssues.some((i) => i.message.includes('直接浅引用'))).toBe(
+      true,
+    );
+    expect(
+      aliasIssues.some((i) => i.message.includes('未清理表格排序状态')),
+    ).toBe(false);
+
+    // P2 #7: 弹窗已显式配置 showOk: false / hideCancel: true / showCancel: false 时不误报双关闭按钮
+    const hiddenFooterModalSchema = {
+      methods: {
+        openDetail: {
+          type: 'JSFunction',
+          value:
+            'function openDetail() { this.find("m_showok").open(); this.find("m_hidecancel").open(); this.find("m_showcancel").open(); }',
+        },
+      },
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'm_showok',
+              label: '详情1',
+              props: { cancelText: '关闭', okText: '关闭', showOk: false },
+              type: 'modal',
+            },
+            {
+              id: 'm_hidecancel',
+              label: '详情2',
+              props: { cancelText: '关闭', hideCancel: true, okText: '关闭' },
+              type: 'modal',
+            },
+            {
+              id: 'm_showcancel',
+              label: '详情3',
+              props: { cancelText: '关闭', okText: '关闭', showCancel: false },
+              type: 'modal',
+            },
+          ],
+        },
+      ],
+      vars: {},
+    } as unknown as PageSchema;
+    const hiddenIssues = verifyWorkspaceSchemaIssues(
+      hiddenFooterModalSchema,
+      noopConfig,
+    );
+    expect(
+      hiddenIssues.some((i) => i.message.includes('okText 与 cancelText 均为')),
+    ).toBe(false);
   });
 });

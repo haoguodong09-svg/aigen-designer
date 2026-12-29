@@ -77,9 +77,17 @@ export function estimateTextTokens(text: string): number {
   return Math.ceil(wide * 1.35 + emoji * 2 + densePunct * 0.45 + other * 0.27);
 }
 
-export function estimateMessageTokens(msg: CanonicalMessage): number {
+export interface EstimateTokenOptions {
+  /** 是否计入历史消息中的 reasoningContent（非 DeepSeek 等适配器发包时会剥离思考正文，应传 false） */
+  includeReasoning?: boolean;
+}
+
+export function estimateMessageTokens(
+  msg: CanonicalMessage,
+  options?: EstimateTokenOptions,
+): number {
   let total = 4 + estimateTextTokens(msg.content);
-  if (msg.reasoningContent) {
+  if (options?.includeReasoning !== false && msg.reasoningContent) {
     total += estimateTextTokens(msg.reasoningContent);
   }
   if (msg.toolCalls) {
@@ -93,8 +101,12 @@ export function estimateMessageTokens(msg: CanonicalMessage): number {
 
 export function estimateConversationTokens(
   messages: CanonicalMessage[],
+  options?: EstimateTokenOptions,
 ): number {
-  return messages.reduce((sum, msg) => sum + estimateMessageTokens(msg), 0);
+  return messages.reduce(
+    (sum, msg) => sum + estimateMessageTokens(msg, options),
+    0,
+  );
 }
 
 /**
@@ -136,12 +148,15 @@ export interface TokenUsageAnchor {
  */
 export function estimateAnchoredPromptTokens(params: {
   anchor?: TokenUsageAnchor;
+  includeReasoning?: boolean;
   messages: CanonicalMessage[];
   systemPrompt?: string;
   toolSchemasJsonLength?: number;
 }): number {
   const currentEst =
-    estimateConversationTokens(params.messages) +
+    estimateConversationTokens(params.messages, {
+      includeReasoning: params.includeReasoning,
+    }) +
     estimateRequestOverheadTokens(
       params.systemPrompt,
       params.toolSchemasJsonLength,
@@ -291,6 +306,7 @@ export function resolveTokenBudget(
 export interface ShouldCompactOptions {
   anchor?: TokenUsageAnchor;
   extraTokens?: number;
+  includeReasoning?: boolean;
   realPromptTokens?: number;
   systemPrompt?: string;
   toolSchemaChars?: number;
@@ -321,11 +337,14 @@ export function shouldCompactContext(
   const used = options?.anchor
     ? estimateAnchoredPromptTokens({
         anchor: options.anchor,
+        includeReasoning: options.includeReasoning,
         messages,
         systemPrompt: options.systemPrompt,
         toolSchemasJsonLength: options.toolSchemaChars,
       }) + extraTokens
-    : estimateConversationTokens(messages) +
+    : estimateConversationTokens(messages, {
+        includeReasoning: options?.includeReasoning,
+      }) +
       estimateRequestOverheadTokens(
         options?.systemPrompt,
         options?.toolSchemaChars,

@@ -5,6 +5,7 @@ export const TOOL_LABELS: Record<string, string> = {
   ask_user: '等待用户决策',
   batch_add_nodes: '批量新增组件',
   batch_delete_nodes: '批量删除节点',
+  batch_update_node_props: '批量更新节点属性',
   batch_upsert_methods: '批量保存页面方法',
   batch_upsert_reactive_rules: '批量保存联动规则',
   batch_upsert_vars: '批量保存状态变量',

@@ -11,7 +11,7 @@ export const DEFAULT_AGENT_LOOP_BUDGET: Required<AgentLoopBudget> = {
   maxToolCalls: 96,
   maxTotalTokens: 1_024_000,
   maxTurns: 48,
-  maxWallClockMs: 420_000,
+  maxWallClockMs: 600_000,
   softWrapUpTurnsLeft: 2,
 };
 
@@ -117,6 +117,7 @@ export class LoopGuard {
 
   checkPreTurnBudget(state: {
     now?: number;
+    suppressSoftWrapUp?: boolean;
     toolCallCount: number;
     totalTokens: number;
     turnCount: number;
@@ -189,8 +190,9 @@ export class LoopGuard {
 
     const turnsLeft = this.budget.maxTurns - state.turnCount;
     const msLeft = this.budget.maxWallClockMs - elapsedMs;
-    const softTimeWindowMs = Math.min(45_000, this.budget.maxWallClockMs * 0.2);
+    const softTimeWindowMs = Math.min(20_000, this.budget.maxWallClockMs * 0.1);
     if (
+      !state.suppressSoftWrapUp &&
       !this.softBudgetNotified &&
       this.budget.softWrapUpTurnsLeft > 0 &&
       turnsLeft <= this.budget.softWrapUpTurnsLeft
@@ -204,6 +206,7 @@ export class LoopGuard {
       };
     }
     if (
+      !state.suppressSoftWrapUp &&
       !this.softBudgetNotified &&
       this.budget.maxWallClockMs > 0 &&
       msLeft <= softTimeWindowMs

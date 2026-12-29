@@ -424,8 +424,9 @@ export function createAiRuntime(
   const harness = new AgentHarness({
     budget: options.budget,
     checkpoints,
+    commitTurnHistory: (label, immediate) => host.pushHistory(label, immediate),
     dataDictionary: options.dataDictionary,
-    enableLlmCompaction: true,
+    enableLlmCompaction: false,
     getComponentConfig: bridge.getComponentConfig,
     getOverview: () => computePageOverview(bridge),
     getPageSchema: () => host.pageSchema,
@@ -997,7 +998,7 @@ export function createAiRuntime(
       conv.title = initialText.slice(0, 22);
     }
 
-    const maxAutoContinues = isResume ? 0 : 1;
+    const maxAutoContinues = isResume ? 1 : 2;
     let currentInput = initialText;
     let currentIsResume = isResume;
     let autoContinued = 0;
@@ -1016,6 +1017,7 @@ export function createAiRuntime(
       const result = await harness.runTurn({
         compactionState: conv.compactionState,
         contextAttachments: currentIsResume ? undefined : sanitizedAttachments,
+        hasAutoContinueBudget: autoContinued < maxAutoContinues,
         initialActiveSkills: conv.activeSkillIds ?? [],
         input: currentInput,
         isResume: currentIsResume,

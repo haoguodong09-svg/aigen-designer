@@ -126,6 +126,8 @@ export type HarnessEvent =
 export interface RunTurnParams {
   compactionState?: AiCompactionState;
   contextAttachments?: AiContextAttachment[];
+  /** 调用方是否仍保留自动续跑预算；为 true 时跳过段末软收束提醒与冗余 wrap-up 回合 */
+  hasAutoContinueBudget?: boolean;
   initialActiveSkills?: SkillActivation[];
   input: string;
   isResume?: boolean;

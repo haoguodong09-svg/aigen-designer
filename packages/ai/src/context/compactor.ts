@@ -36,6 +36,8 @@ export interface CompactConversationOptions {
 }
 
 export interface PruneToolResultsOptions {
+  /** 豁免剪枝的工具名集合（如 load_skill，避免剪枝截断按需加载的技能规范正文） */
+  exemptToolNames?: ReadonlySet<string>;
   keepRecentToolGroups?: number;
   maxCharsPerResult?: number;
   minCharsToPrune?: number;
@@ -219,6 +221,7 @@ export function pruneOldToolResults(
     options.minCharsToPrune ?? maxCharsPerResult,
   );
 
+  const exemptToolNames = options.exemptToolNames;
   const units = groupAtomicUnits(messages);
   const protectedStartUnit = Math.max(0, units.length - keepRecentToolGroups);
 
@@ -228,6 +231,7 @@ export function pruneOldToolResults(
     if (unitIdx >= protectedStartUnit) return unit;
     return unit.map((msg) => {
       if (msg.role !== 'tool') return msg;
+      if (msg.toolName && exemptToolNames?.has(msg.toolName)) return msg;
       if (Array.from(msg.content).length <= minCharsToPrune) return msg;
       const truncated = truncateToolOutput(msg.content, maxCharsPerResult);
       if (!truncated.truncated) return msg;

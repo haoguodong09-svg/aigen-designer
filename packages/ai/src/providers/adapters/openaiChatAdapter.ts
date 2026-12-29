@@ -136,12 +136,22 @@ export const openaiChatAdapter: ProviderAdapter = {
       },
     );
 
+    const modelMeta = request.provider.fetchedModels.find(
+      (m) => m.id === request.model,
+    );
+    const thinkingProfile = resolveThinkingProfile(
+      request.provider,
+      request.model,
+      modelMeta?.capabilities,
+    );
     const isDeepSeekFamily =
       /deepseek/i.test(request.model) ||
       /deepseek/i.test(request.provider.baseUrl || '') ||
       /deepseek/i.test(request.provider.presetId || '');
     const preserveReasoningContent =
-      isDeepSeekFamily && Boolean(request.thinkingEnabled);
+      isDeepSeekFamily &&
+      (thinkingProfile.mode === 'always-on' ||
+        Boolean(request.thinkingEnabled));
 
     const body: Record<string, unknown> = {
       messages: toOpenAiChatMessages(request.messages, {
@@ -153,9 +163,6 @@ export const openaiChatAdapter: ProviderAdapter = {
     };
     if (request.temperature !== undefined)
       body.temperature = request.temperature;
-    const modelMeta = request.provider.fetchedModels.find(
-      (m) => m.id === request.model,
-    );
     const modelLimits = resolveModelLimits(
       request.model,
       modelMeta?.capabilities,
@@ -173,11 +180,6 @@ export const openaiChatAdapter: ProviderAdapter = {
     if (request.jsonMode) {
       body.response_format = { type: 'json_object' };
     }
-    const thinkingProfile = resolveThinkingProfile(
-      request.provider,
-      request.model,
-      modelMeta?.capabilities,
-    );
     const injectedThinking =
       request.thinkingEnabled === undefined
         ? false
@@ -255,6 +257,7 @@ export const openaiChatAdapter: ProviderAdapter = {
           if (shouldStripStreamOptions) {
             delete recoveryBody1.stream_options;
           }
+          void res.body?.cancel().catch(() => {});
           res = await fetch(url, {
             body: JSON.stringify(recoveryBody1),
             headers,
@@ -277,6 +280,7 @@ export const openaiChatAdapter: ProviderAdapter = {
             ...recoveryBody1,
             max_tokens: fallbackCap,
           };
+          void res.body?.cancel().catch(() => {});
           res = await fetch(url, {
             body: JSON.stringify(recoveryBody2),
             headers,

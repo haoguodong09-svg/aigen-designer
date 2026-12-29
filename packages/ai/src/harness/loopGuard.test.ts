@@ -94,22 +94,34 @@ describe('loopGuard', () => {
     }
   });
 
-  it('defaults maxWallClockMs to 420s / maxTurns 48 / maxToolCalls 96 and nudges before wall-clock exhaustion', () => {
-    expect(DEFAULT_AGENT_LOOP_BUDGET.maxWallClockMs).toBe(420_000);
+  it('defaults maxWallClockMs to 600s / maxTurns 48 / maxToolCalls 96, nudges before exhaustion, and supports suppressSoftWrapUp', () => {
+    expect(DEFAULT_AGENT_LOOP_BUDGET.maxWallClockMs).toBe(600_000);
     expect(DEFAULT_AGENT_LOOP_BUDGET.maxTurns).toBe(48);
     expect(DEFAULT_AGENT_LOOP_BUDGET.maxToolCalls).toBe(96);
     expect(DEFAULT_AGENT_LOOP_BUDGET.maxTotalTokens).toBe(1_024_000);
     const guard = new LoopGuard({
       budget: {
         maxTurns: 48,
-        maxWallClockMs: 420_000,
+        maxWallClockMs: 600_000,
         softWrapUpTurnsLeft: 2,
       },
       now: 0,
     });
 
+    // 当存在自动续跑预算（suppressSoftWrapUp=true）时，段末 15s 不应提前触发软收束提醒
+    expect(
+      guard.checkPreTurnBudget({
+        now: 585_000,
+        suppressSoftWrapUp: true,
+        toolCallCount: 5,
+        totalTokens: 1000,
+        turnCount: 4,
+      }),
+    ).toEqual({ action: 'continue' });
+
+    // 无自动续跑预算时在最后 20s 触发软收束提醒
     const softTime = guard.checkPreTurnBudget({
-      now: 380_000,
+      now: 585_000,
       toolCallCount: 5,
       totalTokens: 1000,
       turnCount: 4,
@@ -119,6 +131,16 @@ describe('loopGuard', () => {
       expect(softTime.reason).toBe('approaching_budget');
       expect(softTime.message).toContain('totalVars/totalMethods');
     }
+
+    // 到达硬上限时即使 suppressSoftWrapUp=true 仍须暂停分段
+    const hardStop = guard.checkPreTurnBudget({
+      now: 600_000,
+      suppressSoftWrapUp: true,
+      toolCallCount: 5,
+      totalTokens: 1000,
+      turnCount: 5,
+    });
+    expect(hardStop.action).toBe('pause');
   });
 
   it('nudges once on duplicate call before pausing with loop_detected', () => {

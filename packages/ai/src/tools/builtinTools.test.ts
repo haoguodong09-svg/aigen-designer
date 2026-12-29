@@ -98,18 +98,21 @@ function createCtx(bridge: DesignerHostBridge) {
   };
 }
 
-describe('builtinTools (29 tools)', () => {
-  it('注册恰好 29 个工具，且 ask 模式仅暴露 read 工具', () => {
+describe('builtinTools (30 tools)', () => {
+  it('注册恰好 30 个工具，且 ask 模式仅暴露 read 工具', () => {
     const bridge = createTestBridge();
     const registry = new ToolRegistry();
     registry.registerAll(createBuiltinTools(bridge));
-    expect(registry.list()).toHaveLength(29);
+    expect(registry.list()).toHaveLength(30);
     const askTools = registry.toProviderTools('ask');
     expect(
       askTools.every((t) => registry.get(t.name)?.riskLevel === 'read'),
     ).toBe(true);
     expect(askTools.some((t) => t.name === 'add_node')).toBe(false);
     expect(askTools.some((t) => t.name === 'batch_add_nodes')).toBe(false);
+    expect(askTools.some((t) => t.name === 'batch_update_node_props')).toBe(
+      false,
+    );
     expect(askTools.some((t) => t.name === 'batch_upsert_vars')).toBe(false);
     expect(askTools.some((t) => t.name === 'batch_upsert_methods')).toBe(false);
     expect(askTools.some((t) => t.name === 'batch_upsert_reactive_rules')).toBe(
@@ -792,5 +795,95 @@ describe('builtinTools (29 tools)', () => {
       type: 'JSExpression',
       value: 'vars.filteredData.length',
     });
+  });
+
+  it('batch_update_node_props 一次性更新多节点属性、拦截危险键并支持 deferHistoryPush', async () => {
+    const bridge = createTestBridge({
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          label: '页面',
+          props: {},
+          type: 'page',
+          children: [
+            { id: 'ipt_a', input: true, label: 'A', props: {}, type: 'input' },
+            { id: 'ipt_b', input: true, label: 'B', props: {}, type: 'input' },
+          ],
+        },
+      ],
+      vars: {},
+    });
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const batchUpdate = getTool(registry, 'batch_update_node_props');
+
+    const deferred: string[] = [];
+    const res = await batchUpdate.execute(
+      {
+        items: [
+          {
+            id: 'ipt_a',
+            updates: { label: '客户名称', 'props.allowClear': true },
+          },
+          { id: 'ipt_b', updates: { '__proto__.polluted': 1 } },
+          { id: 'ipt_b', updates: { 'props.placeholder': '请输入' } },
+          { id: 'missing_id', updates: { label: 'X' } },
+        ],
+      },
+      { ...createCtx(bridge), deferHistoryPush: (l) => deferred.push(l) },
+    );
+
+    expect(res.ok).toBe(true);
+    expect(res.mutated).toBe(true);
+    expect(res.data).toMatchObject({ failedCount: 2, updatedCount: 2 });
+    expect(bridge.pageSchema.schemas[0].children?.[0].label).toBe('客户名称');
+    expect(bridge.pageSchema.schemas[0].children?.[1].props?.placeholder).toBe(
+      '请输入',
+    );
+    expect(bridge.pushHistory).not.toHaveBeenCalled();
+    expect(deferred).toHaveLength(1);
+  });
+
+  it('batch_add_nodes 在返回结果中附带轻量即时结构 warnings（如表格缺失自定义插槽）', async () => {
+    const bridge = createTestBridge();
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const batchAdd = getTool(registry, 'batch_add_nodes');
+
+    const res = await batchAdd.execute(
+      {
+        targetId: 'root',
+        items: [
+          {
+            node: {
+              id: 'tbl_1',
+              props: {
+                columns: [
+                  {
+                    customSlot: true,
+                    dataIndex: 'amount',
+                    fixed: 'left',
+                    key: 'amount',
+                    slotName: 'cell_amount',
+                    title: '金额',
+                  },
+                ],
+              },
+              type: 'table',
+            },
+          },
+        ],
+      },
+      createCtx(bridge),
+    );
+
+    expect(res.ok).toBe(true);
+    const data = res.data as { warnings?: string[] };
+    expect(data.warnings?.some((w) => w.includes('cell_amount'))).toBe(true);
+    const insertedTable = bridge.pageSchema.schemas[0].children?.[0];
+    expect(insertedTable?.props?.scroll?.x).toBe('max-content');
+    expect(insertedTable?.props?.columns?.[0]?.width).toBe(140);
   });
 });

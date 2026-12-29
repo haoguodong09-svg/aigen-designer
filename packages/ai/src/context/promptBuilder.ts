@@ -15,6 +15,8 @@ export interface BuildPromptInput {
   currentPlan?: HarnessPlanStep[];
   dataDictionary?: AiAssistantOptions['dataDictionary'];
   knowledgeBase: ComponentKnowledgeBase;
+  /** 当前模型单次安全输出上限，用于自适应批量工具分片建议（Token 零增量） */
+  maxOutputTokens?: number;
   mode: AiMode;
   /** 为 true 时省略易变块（画布快照/计划/自检反馈/调度提醒），保持系统前缀字节级稳定以命中 Prompt Cache */
   omitVolatileBlocks?: boolean;
@@ -151,6 +153,7 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     currentPlan,
     dataDictionary,
     knowledgeBase,
+    maxOutputTokens,
     mode,
     omitVolatileBlocks = false,
     overview,
@@ -159,6 +162,9 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     transientDirective,
     verificationFeedback,
   } = input;
+  const highOutputBudget = (maxOutputTokens ?? 0) >= 32_768;
+  const nodeBatchRange = highOutputBudget ? '15~25' : '6~10';
+  const methodBatchRange = highOutputBudget ? '8~12' : '4~6';
   const manifest = knowledgeBase.formatManifestForPrompt(60);
   const dictBlock = formatDataDictionary(dataDictionary);
   const attachmentsBlock = formatContextAttachments(contextAttachments);
@@ -235,7 +241,7 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     '## 工作准则',
     '1. 多步构建任务先调用 `update_plan` 拆分步骤；每完成一步或结束前务必将对应步骤更新为 `completed`。',
     '2. **读操作并行**：需要查询多个组件详情时，在**同一轮**并行发出全部 `get_component_detail` 调用。',
-    '3. **优先批量构建（且合理分片防截断）**：往同一容器添加 2 个及以上节点时优先调用 `batch_add_nodes` 一次插入（**严禁在同一项中同时传 `node` 与 `children`/`props`**），但**单次 `batch_add_nodes` 请控制在 6~10 个节点以内**（复杂页面按 KPI / 查询栏 / 表格 / 弹窗等区块分批写入）；创建/更新 2 个及以上变量、方法或联动规则时，**必须优先调用 `batch_upsert_vars` / `batch_upsert_methods`（单次建议 4~6 个方法） / `batch_upsert_reactive_rules`** 一次性写入，兼顾轮数预算与防输出截断；**向表单/容器内追加节点必须同时显式传入 `targetId`（如 `targetId: "leave_form"`）和 `position: "in"`**（`bottom` 表示同级下方兄弟节点，会跑到容器外！）。',
+    `3. **优先批量构建（且合理分片防截断）**：往同一容器添加 2 个及以上节点时优先调用 \`batch_add_nodes\` 一次插入（**严禁在同一项中同时传 \`node\` 与 \`children\`/\`props\`**），单次 \`batch_add_nodes\` 建议控制在 ${nodeBatchRange} 个节点以内（复杂页面按 KPI / 查询栏 / 表格 / 弹窗等区块分批写入）；批量改属性优先 \`batch_update_node_props\`；创建/更新 2 个及以上变量、方法或联动规则时，**必须优先调用 \`batch_upsert_vars\` / \`batch_upsert_methods\`（单次建议 ${methodBatchRange} 个方法） / \`batch_upsert_reactive_rules\`** 一次性写入，兼顾轮数预算与防输出截断；**向表单/容器内追加节点必须同时显式传入 \`targetId\`（如 \`targetId: "leave_form"\`）和 \`position: "in"\`**（\`bottom\` 表示同级下方兄弟节点，会跑到容器外！）。`,
     '4. **先查再改 / 非空画布整页替换**：添加或修改节点前先确认父节点 ID 与组件属性/插槽/约束；**替换非空画布时优先调用 `reset_canvas_content`（单次确认、级联清空旧节点/变量/方法/规则）或先调用 `get_reactive_rules` + `get_vars` + `get_methods` 获取精确 ID 后再使用 `batch_delete_nodes` / 删除工具，严禁靠猜测 ID 删除联动规则**。',
     '5. **需要用户决策时必须调用 `ask_user`**：遇到互斥方案（如「直接删除替换」vs「隐藏保留」）、关键取舍或缺失业务默认值时，**禁止只用纯文本输出 `1. ... 2. ...` 并停下等待用户重打字**，必须调用 `ask_user` 弹出可点击选项与手动自定义输入的决策面板（最优方案标 `recommended: true`，默认保留 `allowCustom: true`）；收到结果后在同一回合直接按用户选择或手动输入继续执行。',
     '6. 若某个写/删操作被用户拒绝，立刻尊重用户决定；若拒绝结果中包含 `note`（用户填写的替代指令），直接按 `note` 改道执行，不要反复重试被拒操作。',

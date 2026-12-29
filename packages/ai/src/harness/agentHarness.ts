@@ -87,6 +87,7 @@ import {
   resolveModelLimits,
   resolveSafeMaxOutputTokens,
 } from '../providers/modelLimits';
+import { resolveThinkingProfile } from '../providers/thinkingProfile';
 import { redactSecrets, summarizeRedactedArgs } from '../security/redactor';
 import { LoopGuard, reconcilePlanSteps, resolveLoopBudget } from './loopGuard';
 import { verifyWorkspaceSchema } from './workspaceVerifier';
@@ -124,6 +125,8 @@ export interface AgentHarnessOptions {
   /** 标准多维运行预算 */
   budget?: AgentLoopBudget;
   checkpoints: CheckpointManager;
+  /** 可选：提供后将单轮内多次写工具的历史快照合并为本轮结束一次性提交 */
+  commitTurnHistory?: (label: string, immediate?: boolean) => void;
   dataDictionary?: import('@aigen-designer/types').AiAssistantOptions['dataDictionary'];
   /** 是否在自动压缩触发时调用当前模型生成结构化交接摘要（默认 false 以保持确定性，manual compactNow 仍默认尝试 LLM） */
   enableLlmCompaction?: boolean;
@@ -863,11 +866,56 @@ export class AgentHarness {
     };
     const getSkillCatalog = () =>
       skillRegistry?.formatCatalogForPrompt() || undefined;
-    const getActiveSkillsPrompt = () =>
-      skillRegistry?.buildActiveSkillsSection(
-        Array.from(activeSkills.values()),
-        { afterCompaction: this.compactedInSession },
-      ) || undefined;
+    const hasIntactLoadSkillResult = (skillId: string): boolean => {
+      for (let i = conversation.length - 1; i >= 0; i--) {
+        const msg = conversation[i];
+        if (
+          msg.role !== 'tool' ||
+          msg.toolName !== 'load_skill' ||
+          msg.toolError
+        ) {
+          continue;
+        }
+        if (
+          msg.content.includes('... [JSON 已截断') ||
+          msg.content.includes('... [输出已截断')
+        ) {
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(msg.content) as {
+            data?: { body?: unknown; id?: unknown };
+            ok?: unknown;
+          };
+          if (
+            parsed?.ok === true &&
+            parsed?.data?.id === skillId &&
+            typeof parsed?.data?.body === 'string' &&
+            parsed.data.body.length > 0
+          ) {
+            return true;
+          }
+        } catch {
+          // 忽略非标准 JSON
+        }
+      }
+      return false;
+    };
+    const getActiveSkillsPrompt = () => {
+      // 压缩前，通过当前对话中未截断的 load_skill 工具返回已携带正文，避免在 messages[0] 重复注入破坏 Prompt Cache；
+      // 但 pinned 技能、通过 initialActiveSkills 注入且历史中无工具返回的 loaded 技能，以及被剪枝/压缩后需重注入的技能必须保留在 system prompt。
+      const activationsToInject = this.compactedInSession
+        ? Array.from(activeSkills.values())
+        : Array.from(activeSkills.values()).filter(
+            (act) =>
+              act.mode === 'pinned' || !hasIntactLoadSkillResult(act.skillId),
+          );
+      return (
+        skillRegistry?.buildActiveSkillsSection(activationsToInject, {
+          afterCompaction: this.compactedInSession,
+        }) || undefined
+      );
+    };
     const getEnabledActiveSkillIds = () => {
       const ids = Array.from(activeSkills.keys());
       return skillRegistry ? skillRegistry.filterEnabledSkillIds(ids) : ids;
@@ -964,9 +1012,25 @@ export class AgentHarness {
       const adapter = this.options.providerRegistry.get(
         params.provider.protocol,
       );
-      const tools = this.options.toolRegistry.toProviderTools(params.mode);
-      const toolSchemaChars =
-        tools.length > 0 ? JSON.stringify(tools).length : 0;
+      const thinkingProfile = resolveThinkingProfile(
+        params.provider,
+        params.model,
+        modelMeta?.capabilities,
+      );
+      const isAlwaysOnThinking = thinkingProfile.mode === 'always-on';
+      const isDeepSeekFamily =
+        /deepseek/i.test(params.model) ||
+        /deepseek/i.test(params.provider.baseUrl || '') ||
+        /deepseek/i.test(params.provider.presetId || '');
+      const resolveIncludeReasoningInPrompt = (turnThinking?: boolean) =>
+        isDeepSeekFamily && (isAlwaysOnThinking || Boolean(turnThinking));
+      const getCurrentTools = () =>
+        this.options.toolRegistry.toProviderTools(params.mode, {
+          activeSkillIds: new Set(getEnabledActiveSkillIds()),
+        });
+      const getToolSchemaChars = (
+        currentTools: ReturnType<typeof getCurrentTools>,
+      ) => (currentTools.length > 0 ? JSON.stringify(currentTools).length : 0);
 
       const composeSystemPrompt = () =>
         buildSystemPrompt({
@@ -974,6 +1038,7 @@ export class AgentHarness {
           contextAttachments: nonSkillAttachments,
           dataDictionary: this.options.dataDictionary,
           knowledgeBase: this.options.knowledgeBase,
+          maxOutputTokens: safeMaxOutputTokens,
           mode: params.mode,
           omitVolatileBlocks: true,
           overview: this.options.getOverview(),
@@ -1001,13 +1066,21 @@ export class AgentHarness {
 
       const performCompaction = async (opts: {
         forceOverflow?: boolean;
+        includeReasoning?: boolean;
         systemPrompt?: string;
+        toolSchemaChars?: number;
       }): Promise<boolean> => {
         const activeSkillIds = getEnabledActiveSkillIds();
+        const currentToolSchemaChars =
+          opts.toolSchemaChars ?? getToolSchemaChars(getCurrentTools());
+        const includeReasoning =
+          opts.includeReasoning ??
+          resolveIncludeReasoningInPrompt(params.thinkingEnabled);
         let didChange = false;
 
         if (!opts.forceOverflow) {
           const pruned = pruneOldToolResults(conversation, {
+            exemptToolNames: new Set(['load_skill']),
             keepRecentToolGroups: 4,
           });
           if (pruned.prunedCount > 0) {
@@ -1029,22 +1102,24 @@ export class AgentHarness {
             }
             const stillOver = shouldCompactContext(conversation, tokenBudget, {
               anchor: tokenAnchor,
+              includeReasoning,
               realPromptTokens:
                 lastPromptTokens > 0 ? lastPromptTokens : undefined,
               systemPrompt: opts.systemPrompt,
-              toolSchemaChars,
+              toolSchemaChars: currentToolSchemaChars,
             });
             if (!stillOver) {
               this.updateContextPressure({
                 anchor: tokenAnchor,
                 cachedTokens: trace.usage.cachedTokens,
                 compactions: trace.compactions,
+                includeReasoning,
                 messages: conversation,
                 realPromptTokens:
                   lastPromptTokens > 0 ? lastPromptTokens : undefined,
                 systemPrompt: opts.systemPrompt,
                 tokenBudget,
-                toolSchemaChars,
+                toolSchemaChars: currentToolSchemaChars,
               });
               return true;
             }
@@ -1124,10 +1199,11 @@ export class AgentHarness {
           this.updateContextPressure({
             cachedTokens: trace.usage.cachedTokens,
             compactions: trace.compactions,
+            includeReasoning,
             messages: conversation,
             systemPrompt: composeSystemPrompt(),
             tokenBudget,
-            toolSchemaChars,
+            toolSchemaChars: currentToolSchemaChars,
           });
         }
 
@@ -1175,6 +1251,7 @@ export class AgentHarness {
           trace.usage.totalTokens - (trace.usage.cachedTokens ?? 0),
         );
         const preCheck = guard.checkPreTurnBudget({
+          suppressSoftWrapUp: Boolean(params.hasAutoContinueBudget),
           toolCallCount: trace.toolCallCount,
           totalTokens: effectiveTokens,
           turnCount: trace.turnCount,
@@ -1198,18 +1275,33 @@ export class AgentHarness {
         trace.turnCount += 1;
         this.options.traceCollector.recordTrace(trace);
 
-        // 2. 上下文预算检查与先剪后压
+        // 写后自检修复轮次自动关闭可切换模型的 thinking，消除机械修复的推理延迟；always-on 推理模型保持历史 reasoning_content 兼容
+        const turnThinkingEnabled =
+          repairAttempts > 0 && !isAlwaysOnThinking
+            ? false
+            : params.thinkingEnabled;
+        const turnIncludeReasoning =
+          resolveIncludeReasoningInPrompt(turnThinkingEnabled);
+
+        // 2. 上下文预算检查与先剪后压（按当前已激活技能动态导出工具列表以门控技能专属工具 Schema）
+        const tools = getCurrentTools();
+        const toolSchemaChars = getToolSchemaChars(tools);
         const previewSystemPrompt = composeSystemPrompt();
         if (
           shouldCompactContext(conversation, tokenBudget, {
             anchor: tokenAnchor,
+            includeReasoning: turnIncludeReasoning,
             realPromptTokens:
               lastPromptTokens > 0 ? lastPromptTokens : undefined,
             systemPrompt: previewSystemPrompt,
             toolSchemaChars,
           })
         ) {
-          await performCompaction({ systemPrompt: previewSystemPrompt });
+          await performCompaction({
+            includeReasoning: turnIncludeReasoning,
+            systemPrompt: previewSystemPrompt,
+            toolSchemaChars,
+          });
         }
 
         const systemPrompt = composeSystemPrompt();
@@ -1263,7 +1355,7 @@ export class AgentHarness {
               model: params.model,
               provider: params.provider,
               signal: controller.signal,
-              thinkingEnabled: params.thinkingEnabled,
+              thinkingEnabled: turnThinkingEnabled,
               tools,
             })) {
               switch (evt.type) {
@@ -1310,7 +1402,9 @@ export class AgentHarness {
                       ? conversation.slice(0, -1)
                       : conversation;
                     const baseEstimatedTokens =
-                      estimateConversationTokens(msgsForAnchor) +
+                      estimateConversationTokens(msgsForAnchor, {
+                        includeReasoning: turnIncludeReasoning,
+                      }) +
                       estimateRequestOverheadTokens(
                         systemPrompt,
                         toolSchemaChars,
@@ -1324,6 +1418,7 @@ export class AgentHarness {
                     anchor: tokenAnchor,
                     cachedTokens: evt.usage.cachedTokens,
                     compactions: trace.compactions,
+                    includeReasoning: turnIncludeReasoning,
                     messages: assistantAdded
                       ? conversation.slice(0, -1)
                       : conversation,
@@ -1356,7 +1451,9 @@ export class AgentHarness {
               overflowRetries += 1;
               const didCompact = await performCompaction({
                 forceOverflow: true,
+                includeReasoning: turnIncludeReasoning,
                 systemPrompt,
+                toolSchemaChars,
               });
               if (didCompact) {
                 tokenAnchor = undefined;
@@ -1401,7 +1498,7 @@ export class AgentHarness {
 
         if (!assistantMessage.reasoningContent) {
           delete assistantMessage.reasoningContent;
-        } else if (!params.thinkingEnabled) {
+        } else if (!turnThinkingEnabled && !isAlwaysOnThinking) {
           assistantMessage.reasoningImplicit = true;
         }
         if (toolCalls.length > 0) {
@@ -1482,68 +1579,90 @@ export class AgentHarness {
           }
         }
 
-        for (const batch of batches) {
-          if (pauseReason) break;
-          if (controller.signal.aborted) {
-            throw new DOMException('已中止', 'AbortError');
-          }
-
-          if (batch.kind === 'parallel') {
-            await runWithConcurrency(
-              batch.calls,
-              MAX_PARALLEL_TOOL_CALLS,
-              async (tc) => {
-                const outcome = await this.executeSingleToolCall({
-                  assistantId,
-                  assistantMessage,
-                  controller,
-                  getCreatedCheckpointId: () => createdCheckpointId,
-                  guard,
-                  mode: params.mode,
-                  onCheckpointCreated: (id) => {
-                    createdCheckpointId = id;
-                  },
-                  onSkillLoaded: handleSkillLoaded,
-                  paramsInput: params.input,
-                  runId,
-                  seenNovelToolFingerprints,
-                  tc,
-                  toolOutputMaxChars,
-                  trace,
-                  turnFinishReason,
-                });
-                resultsByCallId.set(tc.id, outcome);
-                if (!pauseReason && outcome.pauseDecision) {
-                  pauseReason = outcome.pauseDecision;
-                }
-              },
-            );
-            if (pauseReason) break;
-          } else {
-            const outcome = await this.executeSingleToolCall({
-              assistantId,
-              assistantMessage,
-              controller,
-              getCreatedCheckpointId: () => createdCheckpointId,
-              guard,
-              mode: params.mode,
-              onCheckpointCreated: (id) => {
-                createdCheckpointId = id;
-              },
-              onSkillLoaded: handleSkillLoaded,
-              paramsInput: params.input,
-              runId,
-              seenNovelToolFingerprints,
-              tc: batch.call,
-              toolOutputMaxChars,
-              trace,
-              turnFinishReason,
-            });
-            resultsByCallId.set(batch.call.id, outcome);
-            if (outcome.pauseDecision) {
-              pauseReason = outcome.pauseDecision;
-              break;
+        const deferredHistoryLabels: string[] = [];
+        const deferHistoryPush = this.options.commitTurnHistory
+          ? (label: string) => {
+              deferredHistoryLabels.push(label);
             }
+          : undefined;
+
+        try {
+          for (const batch of batches) {
+            if (pauseReason) break;
+            if (controller.signal.aborted) {
+              throw new DOMException('已中止', 'AbortError');
+            }
+
+            if (batch.kind === 'parallel') {
+              await runWithConcurrency(
+                batch.calls,
+                MAX_PARALLEL_TOOL_CALLS,
+                async (tc) => {
+                  const outcome = await this.executeSingleToolCall({
+                    assistantId,
+                    assistantMessage,
+                    controller,
+                    deferHistoryPush,
+                    getCreatedCheckpointId: () => createdCheckpointId,
+                    guard,
+                    mode: params.mode,
+                    onCheckpointCreated: (id) => {
+                      createdCheckpointId = id;
+                    },
+                    onSkillLoaded: handleSkillLoaded,
+                    paramsInput: params.input,
+                    runId,
+                    seenNovelToolFingerprints,
+                    tc,
+                    toolOutputMaxChars,
+                    trace,
+                    turnFinishReason,
+                  });
+                  resultsByCallId.set(tc.id, outcome);
+                  if (!pauseReason && outcome.pauseDecision) {
+                    pauseReason = outcome.pauseDecision;
+                  }
+                },
+              );
+              if (pauseReason) break;
+            } else {
+              const outcome = await this.executeSingleToolCall({
+                assistantId,
+                assistantMessage,
+                controller,
+                deferHistoryPush,
+                getCreatedCheckpointId: () => createdCheckpointId,
+                guard,
+                mode: params.mode,
+                onCheckpointCreated: (id) => {
+                  createdCheckpointId = id;
+                },
+                onSkillLoaded: handleSkillLoaded,
+                paramsInput: params.input,
+                runId,
+                seenNovelToolFingerprints,
+                tc: batch.call,
+                toolOutputMaxChars,
+                trace,
+                turnFinishReason,
+              });
+              resultsByCallId.set(batch.call.id, outcome);
+              if (outcome.pauseDecision) {
+                pauseReason = outcome.pauseDecision;
+                break;
+              }
+            }
+          }
+        } finally {
+          if (
+            deferredHistoryLabels.length > 0 &&
+            this.options.commitTurnHistory
+          ) {
+            const coalescedLabel =
+              deferredHistoryLabels.length === 1
+                ? deferredHistoryLabels[0]
+                : `AI 批量操作 (${deferredHistoryLabels.length} 项)`;
+            this.options.commitTurnHistory(coalescedLabel, true);
           }
         }
 
@@ -1620,25 +1739,34 @@ export class AgentHarness {
         }
       }
 
-      // 6. 暂停态：结算计划 + 执行无工具优雅收束轮次
+      // 6. 暂停态：结算计划 + 若不再自动续跑则执行无工具优雅收束轮次
       if (pauseReason) {
         finalizePlan(pauseReason.stopReason);
-        const summary = await this.executeWrapUpTurn({
-          activeSkillsPrompt: getActiveSkillsPrompt(),
-          adapter,
-          controller,
-          conversation,
-          maxTokens: safeMaxOutputTokens,
-          params: {
-            ...params,
-            contextAttachments: nonSkillAttachments,
-          },
-          pauseMessage: pauseReason.message,
-          runId,
-          skillCatalog: getSkillCatalog(),
-          stopReason: pauseReason.stopReason,
-          trace,
-        });
+        const willAutoContinue =
+          Boolean(params.hasAutoContinueBudget) &&
+          pauseReason.stopReason === 'budget_exhausted' &&
+          trace.toolCallCount > 0 &&
+          this.planSteps.some(
+            (s) => s.status === 'pending' || s.status === 'blocked',
+          );
+        const summary = willAutoContinue
+          ? pauseReason.message
+          : await this.executeWrapUpTurn({
+              activeSkillsPrompt: getActiveSkillsPrompt(),
+              adapter,
+              controller,
+              conversation,
+              maxTokens: safeMaxOutputTokens,
+              params: {
+                ...params,
+                contextAttachments: nonSkillAttachments,
+              },
+              pauseMessage: pauseReason.message,
+              runId,
+              skillCatalog: getSkillCatalog(),
+              stopReason: pauseReason.stopReason,
+              trace,
+            });
         finishWithMetrics('paused', pauseReason.stopReason);
         this.setStatus(runId, 'paused');
         this.emit({
@@ -1970,6 +2098,7 @@ export class AgentHarness {
     assistantId: string;
     assistantMessage: CanonicalMessage;
     controller: AbortController;
+    deferHistoryPush?: (label: string) => void;
     getCreatedCheckpointId: () => string | undefined;
     guard: LoopGuard;
     mode: AiMode;
@@ -2186,6 +2315,9 @@ export class AgentHarness {
 
     const requestUserInputFn = this.options.requestUserInput;
     const execCtx: AiToolExecutionContext = {
+      ...(args.deferHistoryPush
+        ? { deferHistoryPush: args.deferHistoryPush }
+        : {}),
       getOverview: this.options.getOverview,
       getPageSchema: this.options.getPageSchema,
       getSelectedNode: this.options.getSelectedNode,
@@ -2650,6 +2782,7 @@ export class AgentHarness {
     anchor?: TokenUsageAnchor;
     cachedTokens?: number;
     compactions: number;
+    includeReasoning?: boolean;
     messages: CanonicalMessage[];
     realPromptTokens?: number;
     systemPrompt?: string;
@@ -2658,6 +2791,7 @@ export class AgentHarness {
   }): void {
     const estimatedTokens = estimateAnchoredPromptTokens({
       anchor: args.anchor,
+      includeReasoning: args.includeReasoning,
       messages: args.messages,
       systemPrompt: args.systemPrompt,
       toolSchemasJsonLength: args.toolSchemaChars,

@@ -9,6 +9,7 @@ import {
   applyPatch,
   deepClone,
   normalizeImportedPageSchema,
+  normalizeStyleObject,
 } from '@aigen-designer/utils';
 
 const DANGEROUS_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -31,10 +32,53 @@ const FORM_INPUT_TYPES = new Set([
   'upload-image',
 ]);
 
+interface NormalizeNodeContext {
+  shouldDefaultFormName: boolean;
+}
+
+function countDefaultScopeFormsInNodes(nodes: ComponentSchema[]): number {
+  let count = 0;
+  for (const raw of nodes) {
+    if (!raw || typeof raw !== 'object') continue;
+    if (raw.type === 'form') {
+      const rawName =
+        typeof raw.props?.name === 'string' ? raw.props.name.trim() : '';
+      if (!rawName || rawName === 'default') {
+        count += 1;
+      }
+    }
+    if (Array.isArray(raw.children)) {
+      count += countDefaultScopeFormsInNodes(raw.children);
+    }
+    if (raw.slots && typeof raw.slots === 'object') {
+      for (const list of Object.values(raw.slots)) {
+        if (Array.isArray(list)) {
+          count += countDefaultScopeFormsInNodes(list);
+        }
+      }
+    }
+  }
+  return count;
+}
+
 function normalizeSingleNode(
   node: ComponentSchema,
   warnings: string[],
+  ctx: NormalizeNodeContext,
 ): ComponentSchema {
+  if (
+    node.props &&
+    typeof node.props === 'object' &&
+    typeof node.props.style === 'string'
+  ) {
+    const trimmedStyle = node.props.style.trim();
+    if (trimmedStyle) {
+      node.props.style = normalizeStyleObject(trimmedStyle);
+    } else {
+      delete node.props.style;
+    }
+  }
+
   if (node.type === 'button' && node.props && typeof node.props === 'object') {
     const rawText = node.props.text;
     if (typeof rawText === 'string' && rawText.trim()) {
@@ -77,38 +121,136 @@ function normalizeSingleNode(
     }
   }
 
+  if (node.type === 'form') {
+    if (
+      node.props &&
+      typeof node.props === 'object' &&
+      node.props.labelWidth !== undefined &&
+      !node.props.labelLayout
+    ) {
+      node.props.labelLayout = 'fixed';
+    }
+    // 多表单场景下自动为缺省/default 的 form 补齐 props.name = node.id，避免共享 'default' 表单作用域串数据；
+    // 单表单页面保持 'default' 以完全兼容既有契约。
+    if (ctx.shouldDefaultFormName && typeof node.id === 'string' && node.id) {
+      const rawName =
+        typeof node.props?.name === 'string' ? node.props.name.trim() : '';
+      if (!rawName || rawName === 'default') {
+        node.props =
+          node.props && typeof node.props === 'object' ? node.props : {};
+        node.props.name = node.id;
+      }
+    }
+  }
+
+  // 只读详情弹窗双关闭按钮零成本规整：未配置 on.ok 且 okText 与 cancelText（默认「关闭」）相同时自动 hideConfirm
   if (
-    node.type === 'form' &&
+    node.type === 'modal' &&
     node.props &&
     typeof node.props === 'object' &&
-    node.props.labelWidth !== undefined &&
-    !node.props.labelLayout
+    node.props.footer !== false &&
+    !(Array.isArray(node.slots?.footer) && node.slots.footer.length > 0) &&
+    node.props.hideConfirm === undefined &&
+    node.props.showOk !== false &&
+    node.props.hideCancel !== true &&
+    node.props.showCancel !== false &&
+    !(Array.isArray(node.on?.ok) && node.on.ok.length > 0)
   ) {
-    node.props.labelLayout = 'fixed';
+    const cancelText =
+      typeof node.props.cancelText === 'string' && node.props.cancelText.trim()
+        ? node.props.cancelText.trim()
+        : '关闭';
+    const okText =
+      typeof node.props.okText === 'string' && node.props.okText.trim()
+        ? node.props.okText.trim()
+        : '';
+    if (okText && okText === cancelText) {
+      node.props.hideConfirm = true;
+      warnings.push(
+        `已自动为只读弹窗 modal#${node.id ?? ''} 设置 props.hideConfirm=true（避免渲染两个「${cancelText}」按钮）`,
+      );
+    }
+  }
+
+  // 固定列表格防重叠零成本规整：补全固定列默认数值宽、scroll.x 与左侧勾选列固定对齐
+  if (
+    (node.type === 'table' || node.type === 'tree-table') &&
+    node.props &&
+    typeof node.props === 'object' &&
+    Array.isArray(node.props.columns)
+  ) {
+    const cols = node.props.columns as Array<Record<string, unknown>>;
+    let hasFixed = false;
+    let hasFixedLeft = false;
+    for (const col of cols) {
+      if (!col || typeof col !== 'object') continue;
+      if (col.fixed === 'left' || col.fixed === 'right') {
+        hasFixed = true;
+        if (col.fixed === 'left') hasFixedLeft = true;
+        const w = col.width;
+        const hasValidWidth =
+          (typeof w === 'number' && Number.isFinite(w) && w > 0) ||
+          (typeof w === 'string' && /^\d+(?:px)?$/.test(w.trim()));
+        if (!hasValidWidth) {
+          col.width =
+            col.columnType === 'index' ? 64 : col.fixed === 'right' ? 160 : 140;
+        }
+      }
+    }
+    if (hasFixed) {
+      const existingScroll =
+        node.props.scroll &&
+        typeof node.props.scroll === 'object' &&
+        !Array.isArray(node.props.scroll)
+          ? (node.props.scroll as Record<string, unknown>)
+          : {};
+      if (
+        existingScroll.x === undefined ||
+        existingScroll.x === null ||
+        existingScroll.x === ''
+      ) {
+        node.props.scroll = { ...existingScroll, x: 'max-content' };
+      }
+      if (hasFixedLeft && node.props.rowSelectionEnabled === true) {
+        const existingSel =
+          node.props.rowSelectionConfig &&
+          typeof node.props.rowSelectionConfig === 'object' &&
+          !Array.isArray(node.props.rowSelectionConfig)
+            ? (node.props.rowSelectionConfig as Record<string, unknown>)
+            : {};
+        const nextSel: Record<string, unknown> = { ...existingSel };
+        if (nextSel.fixed === undefined || nextSel.fixed === '') {
+          nextSel.fixed = 'left';
+        }
+        if (
+          nextSel.columnWidth === undefined ||
+          nextSel.columnWidth === null ||
+          nextSel.columnWidth === ''
+        ) {
+          nextSel.columnWidth = 48;
+        }
+        node.props.rowSelectionConfig = nextSel;
+      }
+    }
   }
 
   if (Array.isArray(node.children)) {
-    node.children = normalizeAiNodeList(node.children, warnings);
+    node.children = normalizeAiNodeListInternal(node.children, warnings, ctx);
   }
   if (node.slots && typeof node.slots === 'object') {
     for (const [slotName, list] of Object.entries(node.slots)) {
       if (Array.isArray(list)) {
-        node.slots[slotName] = normalizeAiNodeList(list, warnings);
+        node.slots[slotName] = normalizeAiNodeListInternal(list, warnings, ctx);
       }
     }
   }
   return node;
 }
 
-/**
- * 规整大模型生成的组件树：
- * - 展开设计器内部封装节点 form-item / formItem（其组件本身不渲染 children）
- * - 将按钮 props.text 迁移到顶层 label
- * - 为表单输入组件补齐 input: true 并从 props.name 回填 field
- */
-export function normalizeAiNodeList(
+function normalizeAiNodeListInternal(
   nodes: ComponentSchema[],
-  warnings: string[] = [],
+  warnings: string[],
+  ctx: NormalizeNodeContext,
 ): ComponentSchema[] {
   const result: ComponentSchema[] = [];
   for (const raw of nodes) {
@@ -160,7 +302,7 @@ export function normalizeAiNodeList(
               },
             ];
           }
-          result.push(normalizeSingleNode(lifted, warnings));
+          result.push(normalizeSingleNode(lifted, warnings, ctx));
         }
         warnings.push(
           `已自动展开内部节点 ${raw.type}#${raw.id ?? ''}，将子控件直接挂载到父容器（避免画布空白）`,
@@ -172,9 +314,29 @@ export function normalizeAiNodeList(
       );
       continue;
     }
-    result.push(normalizeSingleNode(raw, warnings));
+    result.push(normalizeSingleNode(raw, warnings, ctx));
   }
   return result;
+}
+
+/**
+ * 规整大模型生成的组件树：
+ * - 展开设计器内部封装节点 form-item / formItem（其组件本身不渲染 children）
+ * - 将按钮 props.text 迁移到顶层 label
+ * - 为表单输入组件补齐 input: true 并从 props.name 回填 field
+ * - 多表单页面自动补齐缺省 form.props.name；规整只读弹窗双关闭按钮与固定列表格安全默认值
+ */
+export function normalizeAiNodeList(
+  nodes: ComponentSchema[],
+  warnings: string[] = [],
+  options?: { existingDefaultFormCount?: number },
+): ComponentSchema[] {
+  const defaultScopeForms =
+    (options?.existingDefaultFormCount ?? 0) +
+    countDefaultScopeFormsInNodes(nodes);
+  return normalizeAiNodeListInternal(nodes, warnings, {
+    shouldDefaultFormName: defaultScopeForms >= 2,
+  });
 }
 
 function ensureContainer(

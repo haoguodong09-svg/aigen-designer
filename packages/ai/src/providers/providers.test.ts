@@ -590,4 +590,92 @@ describe('provider adapters', () => {
     expect(secondBody.thinking).toBeUndefined();
     expect(secondBody.stream_options).toEqual({ include_usage: true });
   });
+
+  it('openai-chat 在收到 [DONE] 提前退出流时自动取消未读完的 ReadableStream 防止悬空连接', async () => {
+    const encoder = new TextEncoder();
+    const cancelSpy = vi.fn();
+    let sentDone = false;
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelSpy();
+      },
+      pull(controller) {
+        if (!sentDone) {
+          sentDone = true;
+          controller.enqueue(
+            encoder.encode(
+              'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
+            ),
+          );
+          // 刻意不立即 close，模拟上游代理尚未断开长连接
+        }
+      },
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(stream, { status: 200 }),
+    );
+
+    const events = [];
+    for await (const evt of createDefaultProviderRegistry()
+      .get('openai-chat')
+      .streamChat({
+        messages: [{ content: 'hi', createdAt: 1, id: '1', role: 'user' }],
+        model: 'glm-5.3-flash',
+        provider: makeProvider({ protocol: 'openai-chat' }),
+      })) {
+      events.push(evt);
+    }
+
+    expect(events).toContainEqual({ delta: 'ok', type: 'text_delta' });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('deepseek-reasoner（always-on）即使 thinkingEnabled=false 仍保留历史 tool_calls 的 reasoning_content', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'data: {"choices":[{"delta":{"content":"修复完成"}}]}\n\n',
+          'data: [DONE]\n\n',
+        ]),
+      );
+
+    for await (const _evt of createDefaultProviderRegistry()
+      .get('openai-chat')
+      .streamChat({
+        messages: [
+          { content: '修复页面', createdAt: 1, id: 'u1', role: 'user' },
+          {
+            content: '',
+            createdAt: 2,
+            id: 'a1',
+            reasoningContent: '前置思考',
+            role: 'assistant',
+            toolCalls: [{ arguments: '{}', id: 'tc1', name: 'add_node' }],
+          },
+          {
+            content: '{"ok":true}',
+            createdAt: 3,
+            id: 't1',
+            role: 'tool',
+            toolCallId: 'tc1',
+          },
+        ],
+        model: 'deepseek-reasoner',
+        provider: makeProvider({
+          id: 'deepseek',
+          presetId: 'deepseek',
+          protocol: 'openai-chat',
+        }),
+        thinkingEnabled: false,
+      })) {
+      // consume
+    }
+
+    const reqBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
+    const asstMsg = reqBody.messages.find(
+      (m: Record<string, unknown>) => m.role === 'assistant',
+    );
+    expect(asstMsg.reasoning_content).toBe('前置思考');
+  });
 });

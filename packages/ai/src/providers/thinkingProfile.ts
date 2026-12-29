@@ -251,6 +251,7 @@ export async function fetchWithThinkingFallback(args: {
 
   markThinkingUnsupported(args.providerId, args.modelId);
   stripThinkingControl(args.body);
+  void res.body?.cancel().catch(() => {});
   return fetch(args.url, {
     body: JSON.stringify(args.body),
     headers: args.headers,

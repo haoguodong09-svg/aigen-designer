@@ -13,6 +13,8 @@ import type { CanonicalToolDefinition } from '../providers/types';
 import type { SkillRegistry } from '../skills/skillRegistry';
 
 export interface AiToolExecutionContext {
+  /** 当由 Harness 执行单轮多写工具时注入，将多次 pushHistory 合并为本轮结束一次性提交 */
+  deferHistoryPush?: (label: string) => void;
   getOverview: () => import('@aigen-designer/types').PageContextOverview;
   getPageSchema: () => PageSchema;
   getSelectedNode: () => import('@aigen-designer/types').ComponentSchema | null;
@@ -81,13 +83,23 @@ export class ToolRegistry {
   }
 
   /**
-   * 获取当前可用工具列表（可选按模式过滤：ask 仅 read，schema-patch 为空）
+   * 获取当前可用工具列表（可选按模式与当前激活技能过滤：ask 仅 read，schema-patch 为空；
+   * 当提供 `activeSkillIds` 时，声明了 `ownerSkillId` 的技能专属工具仅在对应技能激活/置顶后暴露给模型）
    */
-  getEnabledTools(mode?: AiMode): AiToolDefinition[] {
+  getEnabledTools(
+    mode?: AiMode,
+    options?: { activeSkillIds?: ReadonlySet<string> },
+  ): AiToolDefinition[] {
     if (mode === 'schema-patch') return [];
+    const activeSkills = options?.activeSkillIds;
     return this.list()
       .filter((tool) => this.isEnabled(tool.name))
-      .filter((tool) => (mode === 'ask' ? tool.riskLevel === 'read' : true));
+      .filter((tool) => (mode === 'ask' ? tool.riskLevel === 'read' : true))
+      .filter((tool) =>
+        activeSkills && tool.ownerSkillId
+          ? activeSkills.has(tool.ownerSkillId)
+          : true,
+      );
   }
 
   has(name: string): boolean {
@@ -140,10 +152,13 @@ export class ToolRegistry {
   }
 
   /**
-   * 导出当前模式下可提供给模型的工具定义（ask 模式仅暴露 read 工具）
+   * 导出当前模式下可提供给模型的工具定义（ask 模式仅暴露 read 工具；支持按激活技能门控专属工具）
    */
-  toProviderTools(mode: AiMode): CanonicalToolDefinition[] {
-    return this.getEnabledTools(mode).map((tool) => ({
+  toProviderTools(
+    mode: AiMode,
+    options?: { activeSkillIds?: ReadonlySet<string> },
+  ): CanonicalToolDefinition[] {
+    return this.getEnabledTools(mode, options).map((tool) => ({
       description: tool.description,
       name: tool.name,
       parameters: tool.parameters,

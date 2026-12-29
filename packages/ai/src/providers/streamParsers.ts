@@ -107,10 +107,14 @@ export async function* parseSseStream(
     return { data: dataLines.join('\n'), event };
   };
 
+  let streamDone = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        streamDone = true;
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
 
       let sepIndex = buffer.search(/\r?\n\r?\n/);
@@ -130,6 +134,13 @@ export async function* parseSseStream(
       if (parsed) yield parsed;
     }
   } finally {
+    if (!streamDone) {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore
+      }
+    }
     try {
       reader.releaseLock();
     } catch {
@@ -148,10 +159,14 @@ export async function* parseNdjsonStream(
   const decoder = new TextDecoder('utf8');
   let buffer = '';
 
+  let streamDone = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        streamDone = true;
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
 
       let nlIndex = buffer.indexOf('\n');
@@ -169,6 +184,13 @@ export async function* parseNdjsonStream(
       yield JSON.parse(tail) as Record<string, any>;
     }
   } finally {
+    if (!streamDone) {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore
+      }
+    }
     try {
       reader.releaseLock();
     } catch {

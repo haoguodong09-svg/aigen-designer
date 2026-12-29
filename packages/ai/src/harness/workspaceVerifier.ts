@@ -160,11 +160,12 @@ export function verifyWorkspaceSchemaIssues(
 
   const seenIds = new Set<string>();
   const tableIds = new Set<string>();
+  const tablesWithSorter: Array<{ id: string; sortVars: string[] }> = [];
   const nameToIds = new Map<string, string[]>();
   const fields = new Set<string>();
   const formFieldOwners = new Map<
     string,
-    Array<{ formId: string; formName?: string }>
+    Array<{ effectiveName: string; formId: string; formName?: string }>
   >();
   const modalNodes: ComponentSchema[] = [];
   const paginationChangeMethods = new Set<string>();
@@ -569,9 +570,33 @@ export function verifyWorkspaceSchemaIssues(
       collectChildIds(node.children);
       const slotsObj =
         node.slots && typeof node.slots === 'object' ? node.slots : undefined;
+      let hasFixedCol = false;
+      let hasSorterCol = false;
+      const sortVars: string[] = [];
       for (const rawCol of node.props.columns as unknown[]) {
         if (!rawCol || typeof rawCol !== 'object') continue;
         const col = rawCol as Record<string, unknown>;
+        if (col.fixed === 'left' || col.fixed === 'right') {
+          hasFixedCol = true;
+          const w = col.width;
+          const hasNumericWidth =
+            (typeof w === 'number' && Number.isFinite(w) && w > 0) ||
+            (typeof w === 'string' && /^\d+(?:px)?$/.test(w.trim()));
+          if (!hasNumericWidth) {
+            pushIssue(
+              `表格 ${node.type}#${node.id ?? '?'} 的固定列 "${String(col.title ?? col.dataIndex ?? col.key ?? '?')}" 未设置明确数值 width（横向滚动时可能与相邻列重叠），请指定 width 像素值`,
+              'table-pagination',
+            );
+          }
+        }
+        if (col.sorter) {
+          hasSorterCol = true;
+          if (isJSExpressionObj(col.sortOrder)) {
+            for (const m of col.sortOrder.value.matchAll(JS_EXPR_VARS_REF_RE)) {
+              if (m[1]) sortVars.push(m[1]);
+            }
+          }
+        }
         if (col.customSlot !== true || typeof col.slotName !== 'string') {
           continue;
         }
@@ -587,6 +612,22 @@ export function verifyWorkspaceSchemaIssues(
             'table-pagination',
           );
         }
+      }
+      if (hasFixedCol) {
+        const scrollObj =
+          node.props?.scroll && typeof node.props.scroll === 'object'
+            ? (node.props.scroll as Record<string, unknown>)
+            : undefined;
+        const scrollX = scrollObj?.x;
+        if (scrollX === undefined || scrollX === null || scrollX === '') {
+          pushIssue(
+            `表格 ${node.type}#${node.id ?? '?'} 配置了 fixed 固定列但缺少 props.scroll.x（建议设为 "max-content" 或不小于列宽总和的数值），横向滚动时可能发生列重叠`,
+            'table-pagination',
+          );
+        }
+      }
+      if (hasSorterCol && node.id) {
+        tablesWithSorter.push({ id: node.id, sortVars });
       }
     }
 
@@ -658,7 +699,11 @@ export function verifyWorkspaceSchemaIssues(
             if (!seenInForm.has(fname)) {
               seenInForm.add(fname);
               const owners = formFieldOwners.get(fname) ?? [];
-              owners.push({ formId: ownerFormId, formName: rawFormName });
+              owners.push({
+                effectiveName: rawFormName || 'default',
+                formId: ownerFormId,
+                formName: rawFormName,
+              });
               formFieldOwners.set(fname, owners);
             }
           }
@@ -944,6 +989,65 @@ export function verifyWorkspaceSchemaIssues(
         }
       }
     }
+
+    // 语义契约 9.5：弹窗重复关闭按钮 / 双重页脚检测
+    const hasCustomFooterSlot =
+      Array.isArray(modal.slots?.footer) && modal.slots.footer.length > 0;
+    if (modal.props?.footer !== false && !hasCustomFooterSlot) {
+      const okHidden =
+        modal.props?.hideConfirm === true || modal.props?.showOk === false;
+      const cancelHidden =
+        modal.props?.hideCancel === true || modal.props?.showCancel === false;
+      const cancelText =
+        typeof modal.props?.cancelText === 'string' &&
+        modal.props.cancelText.trim()
+          ? modal.props.cancelText.trim()
+          : '关闭';
+      const okText =
+        typeof modal.props?.okText === 'string' && modal.props.okText.trim()
+          ? modal.props.okText.trim()
+          : '';
+      if (!okHidden && !cancelHidden && okText && okText === cancelText) {
+        pushIssue(
+          `弹窗 modal#${modalId} 同时启用默认页脚且 okText 与 cancelText 均为 "${cancelText}"，会并排渲染两个相同按钮，请设置 props.hideConfirm=true 或使用 slots.footer`,
+          'modal-detail-ui',
+        );
+      }
+      // 检测正文末尾自建关闭/取消按钮与默认页脚重叠
+      const lastChild = Array.isArray(modal.children)
+        ? modal.children.at(-1)
+        : undefined;
+      const containsStandaloneCloseBtn = (node?: ComponentSchema): boolean => {
+        if (!node || node.type === 'form') return false;
+        if (
+          node.type === 'button' &&
+          typeof node.label === 'string' &&
+          /^(?:关闭|取消|返回)$/.test(node.label.trim())
+        ) {
+          return true;
+        }
+        if (
+          (node.type === 'div' ||
+            node.type === 'space' ||
+            node.type === 'row' ||
+            node.type === 'col') &&
+          Array.isArray(node.children) &&
+          !node.children.some((c) => c?.input || c?.type === 'form')
+        ) {
+          return node.children.some((c) => containsStandaloneCloseBtn(c));
+        }
+        return false;
+      };
+      if (
+        !(okHidden && cancelHidden) &&
+        containsStandaloneCloseBtn(lastChild)
+      ) {
+        pushIssue(
+          `弹窗 modal#${modalId} 在正文末尾放置了关闭/取消按钮且未关闭默认页脚（props.footer !== false），会导致出现双份关闭按钮，请设置 props.footer=false 或移至 slots.footer`,
+          'modal-detail-ui',
+        );
+      }
+    }
   }
 
   // 语义契约 5：独立 pagination 组件 on.change 回调参数签名错配检测（兼容 function 与箭头函数）
@@ -1157,18 +1261,179 @@ export function verifyWorkspaceSchemaIssues(
     );
   }
 
-  // 语义契约 11：多表单重名 field 软提醒（建议使用 forms.<name>.<field> 避免歧义）
+  // 语义契约 11：多表单真实作用域冲突或未限定跨表单联动检测
+  const bareRuleRefs = new Set<string>();
+  for (const rule of schema.reactiveRules ?? []) {
+    if (
+      typeof rule.targetField === 'string' &&
+      rule.targetField.trim() &&
+      !rule.targetField.includes('.')
+    ) {
+      bareRuleRefs.add(rule.targetField.trim());
+    }
+    const items = (
+      rule as unknown as {
+        condition?: { items?: Array<{ field?: unknown }> };
+      }
+    )?.condition?.items;
+    if (Array.isArray(items)) {
+      for (const item of items) {
+        if (
+          typeof item?.field === 'string' &&
+          item.field.trim() &&
+          !item.field.includes('.')
+        ) {
+          bareRuleRefs.add(item.field.trim());
+        }
+      }
+    }
+  }
   for (const [fieldName, owners] of formFieldOwners.entries()) {
     if (owners.length >= 2) {
+      const uniqueEffectiveNames = new Set(owners.map((o) => o.effectiveName));
+      const hasNameCollision = uniqueEffectiveNames.size < owners.length;
+      const hasUnscopedRuleRef = bareRuleRefs.has(fieldName);
+      if (!hasNameCollision && !hasUnscopedRuleRef) continue;
       const ownerDesc = owners
         .map((o) =>
           o.formName ? `${o.formName}(#${o.formId})` : `#${o.formId}`,
         )
         .join(' / ');
+      const reason = hasNameCollision
+        ? '存在相同表单作用域名称（缺省均落入 default），请为各表单配置独立 props.name，'
+        : '存在未限定表单作用域的联动规则引用，';
       pushIssue(
-        `检测到多个表单存在重名字段 "${fieldName}"（${ownerDesc}），跨表单条件或联动请显式使用 forms.<formName>.${fieldName} 语法以避免歧义`,
+        `检测到多个表单存在重名字段 "${fieldName}"（${ownerDesc}），${reason}跨表单条件或联动请显式使用 forms.<formName>.${fieldName} 语法以避免歧义`,
         'reactive-linkage',
       );
+    }
+  }
+
+  // 语义契约 12.5：编辑弹窗同时含 form 与嵌套明细 table 时校验明细变量的回填/保存与引用拷贝闭环
+  const collectDescendantFormsAndTableVars = (
+    rootNode: ComponentSchema,
+  ): { formIds: string[]; tableVars: string[] } => {
+    const formIds: string[] = [];
+    const tableVars: string[] = [];
+    const visit = (n: ComponentSchema) => {
+      if (n.type === 'form' && n.id) formIds.push(n.id);
+      if (
+        (n.type === 'table' || n.type === 'tree-table') &&
+        isJSExpressionObj(n.props?.dataSource)
+      ) {
+        const m = n.props.dataSource.value
+          .trim()
+          .match(/^vars\.([A-Za-z_$][\w$]*)$/);
+        if (m?.[1]) tableVars.push(m[1]);
+      }
+      if (Array.isArray(n.children)) {
+        for (const ch of n.children) if (ch) visit(ch);
+      }
+      if (n.slots && typeof n.slots === 'object') {
+        for (const list of Object.values(n.slots)) {
+          if (Array.isArray(list)) {
+            for (const ch of list) if (ch) visit(ch);
+          }
+        }
+      }
+    };
+    visit(rootNode);
+    return { formIds, tableVars };
+  };
+  const editMethods = Object.entries(methodsMap).filter(
+    ([mName, def]) =>
+      def?.type === 'JSFunction' &&
+      typeof def.value === 'string' &&
+      /(?:open|show|handle)?Edit/i.test(mName),
+  );
+  const submitMethods = Object.entries(methodsMap).filter(
+    ([mName, def]) =>
+      def?.type === 'JSFunction' &&
+      typeof def.value === 'string' &&
+      /submit|save|confirm|handleOk/i.test(mName),
+  );
+  for (const modal of modalNodes) {
+    const { formIds, tableVars } = collectDescendantFormsAndTableVars(modal);
+    if (formIds.length === 0 || tableVars.length === 0) continue;
+    for (const itemsVar of new Set(tableVars)) {
+      const escapedVar = itemsVar.replaceAll(
+        /[.*+?^${}()|[\]\\]/g,
+        String.raw`\$&`,
+      );
+      const writesVarRe = new RegExp(
+        `\\bthis\\.vars\\.${escapedVar}\\s*=|\\bthis\\.setVar\\(\\s*['"]${escapedVar}['"]`,
+      );
+      const readsVarRe = new RegExp(
+        `\\b(?:this\\.)?vars\\.${escapedVar}\\b|\\bthis\\.getVar\\(\\s*['"]${escapedVar}['"]`,
+      );
+      const modalEditMethods = editMethods.filter(
+        ([, def]) =>
+          (modal.id && def.value.includes(modal.id)) ||
+          formIds.some((fid) => def.value.includes(fid)),
+      );
+      if (
+        modalEditMethods.length > 0 &&
+        !modalEditMethods.some(([, def]) => writesVarRe.test(def.value))
+      ) {
+        pushIssue(
+          `弹窗 modal#${modal.id ?? '?'} 内含表单与嵌套明细表格（绑定 vars.${itemsVar}），但编辑打开方法未回填 this.vars.${itemsVar}，会导致再次打开编辑弹窗时明细表为空`,
+          'modal-detail-ui',
+        );
+      }
+      if (
+        submitMethods.length > 0 &&
+        !submitMethods.some(([, def]) => readsVarRe.test(def.value))
+      ) {
+        pushIssue(
+          `弹窗 modal#${modal.id ?? '?'} 内含嵌套明细表格（绑定 vars.${itemsVar}），但提交方法未读取 this.vars.${itemsVar}，会导致新增/编辑后的明细行未随主记录保存`,
+          'modal-detail-ui',
+        );
+      }
+      // 检测直接共享数组引用且存在清空/原地修改导致重开丢数据
+      const directAliasRe = new RegExp(
+        `\\bthis\\.vars\\.${escapedVar}\\s*=\\s*(?!\\[)(?!JSON\\.parse)(?!deepClone)(?:[A-Za-z_$][\\w$]*\\.[A-Za-z_$][\\w$]*)\\s*(?:\\|\\|\\s*\\[\\])?\\s*;`,
+      );
+      const mutatesInPlaceRe = new RegExp(
+        `\\bthis\\.vars\\.${escapedVar}\\s*(?:\\.splice\\s*\\(|\\.length\\s*=\\s*0)`,
+      );
+      if (
+        directAliasRe.test(allMethodCode) &&
+        mutatesInPlaceRe.test(allMethodCode)
+      ) {
+        pushIssue(
+          `检测到 this.vars.${itemsVar} 直接浅引用了行明细数组并存在原地清空/splice 修改，请使用深拷贝（如 (row.items || []).map(x => ({ ...x }))）避免污染已保存记录`,
+          'modal-detail-ui',
+        );
+      }
+    }
+  }
+
+  // 语义契约 12.8：含排序列的表格在重置方法中需同步清理排序状态
+  if (tablesWithSorter.length > 0) {
+    for (const [mName, def] of Object.entries(methodsMap)) {
+      if (!def || def.type !== 'JSFunction' || typeof def.value !== 'string') {
+        continue;
+      }
+      if (
+        !/^(?:on|handle)?Reset(?:Query|Filter|Search|Form|All|Table)?$/i.test(
+          mName,
+        )
+      ) {
+        continue;
+      }
+      const clearsSort =
+        /\.(?:clearSort|resetState)\s*\(/.test(def.value) ||
+        /\b(?:sortOrder|sortField|sortKey|sorter)\b/i.test(def.value) ||
+        tablesWithSorter.some((t) =>
+          t.sortVars.some((sv) => def.value.includes(sv)),
+        );
+      if (!clearsSort) {
+        const tableHint = tablesWithSorter[0]?.id ?? 'table';
+        pushIssue(
+          `表格 table#${tableHint} 启用了列排序（sorter），但重置方法 ${mName} 未清理表格排序状态，建议调用 this.find("${tableHint}").clearSort()（或 resetState() / 清空受控排序变量）`,
+          'table-pagination',
+        );
+      }
     }
   }
 

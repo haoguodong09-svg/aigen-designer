@@ -26,23 +26,41 @@ import { TraceCollector } from './traceCollector';
 
 function createMockAdapter(
   scriptedTurns: Array<
-    (req: { messages: CanonicalMessage[] }) => ProviderStreamEvent[]
+    (req: {
+      messages: CanonicalMessage[];
+      thinkingEnabled?: boolean;
+      tools?: Array<{ name: string }>;
+    }) => ProviderStreamEvent[]
   >,
-): ProviderAdapter & { capturedRequests: CanonicalMessage[][] } {
+): ProviderAdapter & {
+  capturedRequests: CanonicalMessage[][];
+  capturedThinking: Array<boolean | undefined>;
+  capturedToolNames: string[][];
+} {
   const capturedRequests: CanonicalMessage[][] = [];
+  const capturedThinking: Array<boolean | undefined> = [];
+  const capturedToolNames: string[][] = [];
   let idx = 0;
   return {
     capturedRequests,
+    capturedThinking,
+    capturedToolNames,
     protocol: 'openai-chat',
     async *streamChat(request) {
       capturedRequests.push(request.messages.map((m) => ({ ...m })));
+      capturedThinking.push(request.thinkingEnabled);
+      capturedToolNames.push((request.tools ?? []).map((t) => t.name));
       const fn = scriptedTurns[idx++];
       if (!fn) {
         yield { delta: '默认完成', type: 'text_delta' };
         yield { type: 'done' };
         return;
       }
-      for (const evt of fn({ messages: request.messages })) {
+      for (const evt of fn({
+        messages: request.messages,
+        thinkingEnabled: request.thinkingEnabled,
+        tools: request.tools,
+      })) {
         yield evt;
       }
     },
@@ -54,6 +72,7 @@ function setupHarness(
   adapter: ProviderAdapter,
   options?: {
     budget?: import('@aigen-designer/types').AgentLoopBudget;
+    commitTurnHistory?: (label: string, immediate?: boolean) => void;
     confirmPolicy?: 'ask-destructive' | 'ask-writes' | 'auto-session';
     enableLlmCompaction?: boolean;
     extraTools?: AiToolDefinition[];
@@ -128,6 +147,7 @@ function setupHarness(
   const harness = new AgentHarness({
     budget: options?.budget,
     checkpoints,
+    commitTurnHistory: options?.commitTurnHistory,
     enableLlmCompaction: options?.enableLlmCompaction,
     getComponentConfig: bridge.getComponentConfig,
     getOverview: () => ({
@@ -1959,5 +1979,334 @@ describe('agentHarness', () => {
     } finally {
       perfSpy.mockRestore();
     }
+  });
+
+  it('压缩前按需 load_skill 不重复注入 messages[0] 以稳定 Prompt Cache，且按激活技能门控 ownerSkillId 工具 Schema', async () => {
+    const skillRegistry = new SkillRegistry({
+      builtinSkills: BUILTIN_SKILLS,
+      store: new SkillStore({ storage: null }),
+    });
+    const gatedTool: AiToolDefinition = {
+      description: 'ui-ux 专属工具',
+      domain: 'skill',
+      execute: () => ({ data: { ok: true }, ok: true }),
+      name: 'ui_ux_search',
+      ownerSkillId: 'ui-ux-pro-max',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'read',
+    };
+
+    const adapter = createMockAdapter([
+      // Turn 1: 调用 load_skill('table-pagination')
+      () => [
+        {
+          toolCall: {
+            arguments: '{"name":"table-pagination"}',
+            id: 'ls_tp',
+            name: 'load_skill',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 2: 激活 ui-ux-pro-max
+      () => [
+        {
+          toolCall: {
+            arguments: '{"name":"ui-ux-pro-max"}',
+            id: 'ls_ux',
+            name: 'load_skill',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 3: 完成
+      () => [{ delta: '完成', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { harness, provider } = setupHarness(adapter, {
+      extraTools: [gatedTool],
+      skillRegistry,
+    });
+    await harness.runTurn({
+      input: '构建列表页',
+      messages: [],
+      mode: 'agent',
+      model: 'glm-5.3-flash',
+      provider,
+    });
+
+    // Turn 1 & Turn 2 的 messages[0] 保持字节一致（未重复把 loaded 技能正文塞进 system prompt）
+    expect(adapter.capturedRequests[1][0].content).toBe(
+      adapter.capturedRequests[0][0].content,
+    );
+    // ui_ux_search 在未激活 ui-ux-pro-max 前被门控省略，加载后立即可用
+    expect(adapter.capturedToolNames[0]).not.toContain('ui_ux_search');
+    expect(adapter.capturedToolNames[1]).not.toContain('ui_ux_search');
+    expect(adapter.capturedToolNames[2]).toContain('ui_ux_search');
+  });
+
+  it('写后自检修复轮自动关闭 thinkingEnabled，自动续跑段跳过冗余 wrap-up 且单轮多写合并历史', async () => {
+    const commitTurnHistory = vi.fn();
+    const adapter = createMockAdapter([
+      // Turn 1: 写入两个带错误占位文本的按钮/节点 + 触发自检（写一个含废弃 props.rules 的节点）
+      () => [
+        {
+          toolCall: {
+            arguments:
+              '{"targetId":"root","node":{"id":"m_1","type":"modal","label":"模态框","props":{}}}',
+            id: 'add_1',
+            name: 'add_node',
+          },
+          type: 'tool_call',
+        },
+        {
+          toolCall: {
+            arguments: '{"name":"a","value":1}',
+            id: 'var_1',
+            name: 'upsert_var',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 2: 无工具调用 -> 触发 workspaceVerifier 发现占位标题与孤立弹窗 -> 进入 repairAttempts=1
+      () => [{ delta: '已添加', type: 'text_delta' }, { type: 'done' }],
+      // Turn 3 (repair turn): thinkingEnabled 应自动关闭为 false
+      () => [{ delta: '已修复', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { bridge, harness, provider } = setupHarness(adapter, {
+      commitTurnHistory,
+    });
+    await harness.runTurn({
+      input: '添加一个弹窗',
+      messages: [],
+      mode: 'agent',
+      model: 'glm-5.3-flash',
+      provider,
+      thinkingEnabled: true,
+    });
+
+    expect(adapter.capturedThinking[0]).toBe(true);
+    expect(adapter.capturedThinking[1]).toBe(true);
+    expect(adapter.capturedThinking[2]).toBe(false);
+    // 单轮内两次写操作合并为一次 commitTurnHistory
+    expect(commitTurnHistory).toHaveBeenCalledTimes(1);
+    expect(bridge.pushHistory).not.toHaveBeenCalled();
+
+    // 验证 hasAutoContinueBudget=true 且仍有未完成计划时，budget_exhausted 跳过冗余 wrap-up 请求
+    const autoAdapter = createMockAdapter([
+      () => [
+        {
+          toolCall: {
+            arguments:
+              '{"steps":[{"id":"s1","title":"搭建表格","status":"in_progress"}]}',
+            id: 'plan_1',
+            name: 'update_plan',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+    ]);
+    const autoSetup = setupHarness(autoAdapter, {
+      budget: { maxTurns: 1 },
+    });
+    const paused = await autoSetup.harness.runTurn({
+      hasAutoContinueBudget: true,
+      input: '复杂构建',
+      messages: [],
+      mode: 'agent',
+      model: 'glm-5.3-flash',
+      provider: autoSetup.provider,
+    });
+    expect(paused.stopReason).toBe('budget_exhausted');
+    // 仅发起了 1 次模型请求，没有额外的 executeWrapUpTurn 请求
+    expect(autoAdapter.capturedRequests).toHaveLength(1);
+  });
+
+  it('P0 #8 & P2 #3: initialActiveSkills 的 loaded 技能压缩前不丢失、prune 豁免 load_skill 且禁用技能过滤其专属工具', async () => {
+    const skillRegistry = new SkillRegistry({
+      builtinSkills: BUILTIN_SKILLS,
+      hostSkills: [
+        {
+          body: `SEEDED_LOADED_BODY_${'X'.repeat(600)}`,
+          id: 'seeded-loaded-skill',
+          manifest: { description: '预注入技能', name: '预注入技能' },
+          source: 'host',
+        },
+        {
+          body: `PRUNE_PROTECTED_BODY_${'Y'.repeat(600)}`,
+          id: 'prune-protected-skill',
+          manifest: { description: '防剪枝技能', name: '防剪枝技能' },
+          source: 'host',
+        },
+      ],
+      store: new SkillStore({ storage: null }),
+    });
+    const gatedTool: AiToolDefinition = {
+      description: 'ui-ux 专属工具',
+      domain: 'skill',
+      execute: () => ({ data: { ok: true }, ok: true }),
+      name: 'ui_ux_search',
+      ownerSkillId: 'ui-ux-pro-max',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'read',
+    };
+
+    const adapter = createMockAdapter([
+      // Turn 1: 加载 prune-protected-skill
+      () => [
+        {
+          toolCall: {
+            arguments: '{"name":"prune-protected-skill"}',
+            id: 'ls_prot',
+            name: 'load_skill',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 2: 禁用 ui-ux-pro-max 后检查工具列表并完成
+      () => [{ delta: '完成', type: 'text_delta' }, { type: 'done' }],
+    ]);
+
+    const { harness, provider } = setupHarness(adapter, {
+      extraTools: [gatedTool],
+      skillRegistry,
+    });
+    // 预先禁用 ui-ux-pro-max，即便传入 initialActiveSkills 也不应暴露 ui_ux_search
+    skillRegistry.setEnabled('ui-ux-pro-max', false);
+
+    const res = await harness.runTurn({
+      initialActiveSkills: [
+        { loadedAt: 1, mode: 'loaded', skillId: 'seeded-loaded-skill' },
+        { loadedAt: 2, mode: 'loaded', skillId: 'ui-ux-pro-max' },
+      ],
+      input: '检查技能保留与工具过滤',
+      messages: [],
+      mode: 'agent',
+      model: 'glm-5.3-flash',
+      provider,
+    });
+
+    // initialActiveSkills 中无对话工具返回的 loaded 技能在压缩前仍应注入 messages[0]
+    expect(adapter.capturedRequests[0][0].content).toContain(
+      'SEEDED_LOADED_BODY_',
+    );
+    // Turn 1 通过 load_skill 加载且工具返回完整的技能不重复塞入 Turn 2 messages[0]
+    expect(adapter.capturedRequests[1][0].content).not.toContain(
+      'PRUNE_PROTECTED_BODY_',
+    );
+    // 已禁用技能的专属工具不得出现在 tools 中
+    expect(adapter.capturedToolNames[0]).not.toContain('ui_ux_search');
+    expect(adapter.capturedToolNames[1]).not.toContain('ui_ux_search');
+    // load_skill 返回体保留完整正文
+    const loadSkillToolMsg = res.messages.find(
+      (m) => m.toolCallId === 'ls_prot',
+    );
+    expect(loadSkillToolMsg?.content).toContain('PRUNE_PROTECTED_BODY_');
+  });
+
+  it('P0 #9 & P1 #2: deepseek-reasoner 修复轮不误关 thinking/不标 reasoningImplicit，且中途异常时 finally 仍提交已发生历史', async () => {
+    const adapter = createMockAdapter([
+      // Turn 1: 写入含占位标题的弹窗
+      () => [
+        {
+          toolCall: {
+            arguments:
+              '{"targetId":"root","node":{"id":"m_r1","type":"modal","label":"模态框","props":{}}}',
+            id: 'add_r1',
+            name: 'add_node',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+      // Turn 2: 触发写后自检进入 repairAttempts = 1
+      () => [
+        { delta: '推理过程', type: 'reasoning_delta' },
+        { delta: '已创建', type: 'text_delta' },
+        { type: 'done' },
+      ],
+      // Turn 3 (repair turn): always-on 推理模型不应被关闭 thinkingEnabled
+      () => [
+        { delta: '修复推理', type: 'reasoning_delta' },
+        { delta: '已修复', type: 'text_delta' },
+        { type: 'done' },
+      ],
+    ]);
+    const { harness, provider } = setupHarness(adapter);
+    const res = await harness.runTurn({
+      input: '创建弹窗',
+      messages: [],
+      mode: 'agent',
+      model: 'deepseek-reasoner',
+      provider: { ...provider, presetId: 'deepseek' },
+      thinkingEnabled: true,
+    });
+    expect(adapter.capturedThinking[2]).toBe(true);
+    const repairMsg = res.messages.find((m) => m.content === '已修复');
+    expect(repairMsg?.reasoningImplicit).toBeUndefined();
+
+    // 验证 P1 #2: 同一轮前序写工具成功、后续触发中止时 finally 仍提交 coalesced 历史
+    const commitTurnHistory = vi.fn();
+    let harnessRef: AgentHarness | null = null;
+    const abortingTool: AiToolDefinition = {
+      description: '模拟中途用户中止',
+      domain: 'canvas',
+      execute: () => {
+        harnessRef?.abort();
+        return { data: {}, ok: true };
+      },
+      name: 'trigger_abort_mid_turn',
+      parameters: { properties: {}, type: 'object' },
+      riskLevel: 'write',
+    };
+    const abortAdapter = createMockAdapter([
+      () => [
+        {
+          toolCall: {
+            arguments: '{"name":"v1","value":1}',
+            id: 'w_ok',
+            name: 'upsert_var',
+          },
+          type: 'tool_call',
+        },
+        {
+          toolCall: {
+            arguments: '{}',
+            id: 'w_abort',
+            name: 'trigger_abort_mid_turn',
+          },
+          type: 'tool_call',
+        },
+        {
+          toolCall: {
+            arguments: '{"name":"v2","value":2}',
+            id: 'w_after',
+            name: 'upsert_var',
+          },
+          type: 'tool_call',
+        },
+        { type: 'done' },
+      ],
+    ]);
+    const abortSetup = setupHarness(abortAdapter, {
+      commitTurnHistory,
+      extraTools: [abortingTool],
+    });
+    harnessRef = abortSetup.harness;
+    const abortRes = await abortSetup.harness.runTurn({
+      input: '中途取消测试',
+      messages: [],
+      mode: 'agent',
+      model: 'glm-5.3-flash',
+      provider: abortSetup.provider,
+    });
+    expect(abortRes.stopReason).toBe('aborted');
+    expect(commitTurnHistory).toHaveBeenCalledTimes(1);
   });
 });
