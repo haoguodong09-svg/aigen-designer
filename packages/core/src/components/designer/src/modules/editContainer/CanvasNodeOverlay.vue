@@ -7,6 +7,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 
 import { AigenIcon } from '@aigen-designer/base-ui';
 import {
+  useCanvasModalContext,
   useDesignerContext,
   useLinkMode,
   usePageManager,
@@ -47,12 +48,41 @@ interface OverlayEntry {
 const designer = useDesignerContext();
 const pageManager = usePageManager();
 const linkMode = useLinkMode();
-const { canvasScale, disabledZoom } = useStore();
+const canvasModal = useCanvasModalContext();
+const { canvasScale, disabledZoom, showEventBadges } = useStore();
 const isInteractiveMode = computed(
   () => pageManager.isInteractiveMode?.value === true,
 );
+const topActiveModalId = computed<null | string>(() => {
+  const ids = canvasModal?.activeModalIds.value;
+  return ids && ids.length > 0 ? (ids[ids.length - 1] ?? null) : null;
+});
 
 const entries = ref<OverlayEntry[]>([]);
+
+function findSchemaById(
+  list: ComponentSchema[] | undefined,
+  targetId: string,
+): ComponentSchema | null {
+  if (!Array.isArray(list)) return null;
+  for (const item of list) {
+    if (!item) continue;
+    if (item.id === targetId) return item;
+    if (Array.isArray(item.children)) {
+      const found = findSchemaById(item.children, targetId);
+      if (found) return found;
+    }
+    if (item.slots) {
+      for (const slotList of Object.values(item.slots)) {
+        if (Array.isArray(slotList)) {
+          const found = findSchemaById(slotList, targetId);
+          if (found) return found;
+        }
+      }
+    }
+  }
+  return null;
+}
 
 function collectSchemas(
   list: ComponentSchema[] | undefined,
@@ -77,8 +107,26 @@ function collectSchemas(
 }
 
 const overlayTargets = computed(() => {
-  const all = collectSchemas(designer.pageSchema.schemas);
   const linkActive = linkMode.isActive.value;
+  const badgesActive = showEventBadges.value && !linkActive;
+  // 默认透视关闭且未进入关联模式时直接返回空数组，自动停止观察器并保证画布零遮挡
+  if (!badgesActive && !linkActive) {
+    return [];
+  }
+
+  // 当画布设计态有弹窗展开时，仅渲染栈顶弹窗及其内部节点的徽标/关联高亮，
+  // 防止被遮罩盖住的底层画布组件徽标浮现在弹窗之上
+  const activeModalId = topActiveModalId.value;
+  const scopeRoots = activeModalId
+    ? (() => {
+        const activeModalSchema = findSchemaById(
+          designer.pageSchema.schemas,
+          activeModalId,
+        );
+        return activeModalSchema ? [activeModalSchema] : [];
+      })()
+    : designer.pageSchema.schemas;
+  const all = collectSchemas(scopeRoots);
   const sourceId = linkMode.source.value?.id;
   const targetId = linkMode.target.value?.id;
   const result: Array<{
@@ -88,16 +136,22 @@ const overlayTargets = computed(() => {
     schema: ComponentSchema;
   }> = [];
 
+  const selectedNodeId = designer.state?.selectedNode?.id;
   for (const schema of all) {
     if (!schema.id || schema.props?.hidden) continue;
-    const hasOn = Boolean(
-      schema.on &&
-        Object.values(schema.on).some(
-          (arr) => Array.isArray(arr) && arr.length > 0,
-        ),
-    );
-    const hasRules =
-      hasOn || findRelatedReactiveRules(designer.pageSchema, schema).total > 0;
+    let hasRules = false;
+    // 选中节点顶部操作条已内置 toolbar 形态徽标，透视层跳过当前选中节点避免双徽标叠加
+    if (badgesActive && schema.id !== selectedNodeId) {
+      const hasOn = Boolean(
+        schema.on &&
+          Object.values(schema.on).some(
+            (arr) => Array.isArray(arr) && arr.length > 0,
+          ),
+      );
+      hasRules =
+        hasOn ||
+        findRelatedReactiveRules(designer.pageSchema, schema).total > 0;
+    }
     const isLinkSource = Boolean(linkActive && sourceId === schema.id);
     const isLinkTarget = Boolean(linkActive && targetId === schema.id);
     if (hasRules || isLinkSource || isLinkTarget) {
@@ -140,9 +194,13 @@ function updatePositions() {
 
   for (const target of overlayTargets.value) {
     const escapedId = escapeSelectorAttr(target.schema.id!);
-    const rawEl = container.querySelector(
-      `[data-aigen-id="${escapedId}"]`,
-    ) as HTMLElement | null;
+    const rawEl =
+      (container.querySelector(
+        `[data-aigen-id="${escapedId}"].aigen-canvas-modal-backdrop`,
+      ) as HTMLElement | null) ??
+      (container.querySelector(
+        `[data-aigen-id="${escapedId}"]`,
+      ) as HTMLElement | null);
     if (!rawEl) continue;
     const el =
       (rawEl.querySelector('[data-aigen-modal-card]') as HTMLElement | null) ??
@@ -354,7 +412,7 @@ watch(
 );
 
 watch(
-  [overlayTargets, canvasScale, disabledZoom],
+  [overlayTargets, canvasScale, disabledZoom, topActiveModalId],
   () => {
     if (overlayTargets.value.length === 0) {
       if (entries.value.length > 0) {
@@ -408,7 +466,10 @@ onUnmounted(cleanupObservers);
         <AigenIcon name="icon--behavior--experiment" class="mr-1 text-[11px]" />
         <span>关联目标</span>
       </div>
-      <EventBadge v-if="item.hasEventsOrRules" :schema="item.schema" />
+      <EventBadge
+        v-if="showEventBadges && item.hasEventsOrRules"
+        :schema="item.schema"
+      />
     </div>
   </div>
 </template>
@@ -418,8 +479,9 @@ onUnmounted(cleanupObservers);
   position: absolute;
   inset: 0;
   pointer-events: none;
-  /* 需高于 .aigen-node-leaf::before (z-index: 999)，避免角标被节点点击遮罩覆盖 */
-  z-index: 1000;
+  /* 位于画布设计态弹窗 (1010+) 与悬停框 (1055) 之上、选中操作框 (1060) 之下，
+     确保透视层不盖过选中操作条按钮，且弹窗展开时按栈顶子树过滤不穿透遮挡 */
+  z-index: 1058;
 }
 
 .aigen-overlay-node-box {

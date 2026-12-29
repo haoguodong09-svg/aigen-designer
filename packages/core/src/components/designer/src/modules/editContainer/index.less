@@ -1,6 +1,7 @@
 // 编辑画布
 .aigen-edit-canvas {
   flex: 1;
+  min-width: 0;
 
   background-size: 15px 15px;
   overflow: hidden;
@@ -15,12 +16,19 @@
     // 根页面容器直出，确保根页面容器及根 .aigen-draggable-range 铺满画布并随内容自适应撑高
     & > :first-child {
       min-height: 100%;
-      display: flex;
-      flex-direction: column;
       width: 100%;
 
-      > .aigen-draggable-range {
-        flex: 1;
+      &:has(> .aigen-draggable-range.is-empty) {
+        display: flex;
+        flex-direction: column;
+
+        > .aigen-draggable-range.is-empty {
+          flex: 1;
+        }
+      }
+
+      > .aigen-draggable-range:not(.is-contents) {
+        min-height: 100%;
         height: auto;
         border: 0;
         background: transparent;
@@ -46,11 +54,10 @@
         display: contents;
       }
 
-      // 面板类容器（collapse-item / tab-pane / col）非空时保留真实块级落点盒，防止边缘空白逃逸
-      &.aigen-panel-range:not(.is-empty) {
+      // 面板类容器（collapse-item / tab-pane / col）非空且未透传时保留真实块级落点盒，不额外附加高度
+      &.aigen-panel-range:not(.is-empty):not(.is-contents) {
         width: 100%;
         height: auto;
-        min-height: 44px;
       }
 
       &.is-empty {
@@ -72,15 +79,9 @@
         }
       }
 
-      // 具名插槽始终保留真实容器边界，防止非空插槽失去命中盒导致后续拖入逃逸
+      // 非空具名插槽透传盒模型，与预览/运行态保持 100% 一致的原生排布
       &.aigen-slot-range:not(.is-empty) {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 6px;
-        min-height: 24px;
-        height: auto;
-        width: 100%;
+        display: contents;
       }
 
       &.aigen-slot-range--inline {
@@ -88,10 +89,7 @@
         height: auto;
 
         &:not(.is-empty) {
-          display: inline-flex;
-          width: auto;
-          min-height: 20px;
-          gap: 4px;
+          display: contents;
         }
 
         &.is-empty {
@@ -167,6 +165,7 @@
   .aigen-hover-widget {
     top: 0;
     left: 0;
+    z-index: 1055;
     border: 1px var(--aigen-primary) dashed;
     box-sizing: border-box;
     will-change: transform;
@@ -176,6 +175,7 @@
   .aigen-selected-widget {
     top: 0;
     left: 0;
+    z-index: 1060;
     border: 2px var(--aigen-primary) solid;
     background: var(--aigen-primary-faded);
     border-radius: 4px;
@@ -198,6 +198,7 @@
       border-radius: 4px 4px 0px 0px;
       display: flex;
       align-items: center;
+      gap: 4px;
       padding: 0 4px;
 
       .aigen-widget-action-item {
@@ -382,6 +383,7 @@
 
 // 拖拽落点虚拟指示层（企业级极简规范：语义化 Token + 细实线 + 轻浮层徽标）
 .aigen-drop-indicator {
+  z-index: 1070;
   box-sizing: border-box;
 
   &.is-top,
@@ -512,7 +514,8 @@
 .aigen-canvas-modal-backdrop {
   position: absolute;
   inset: 0;
-  z-index: 50;
+  // 高于底层画布节点的 .aigen-node-leaf::before (999)，避免背景节点遮罩穿透弹窗
+  z-index: 1010;
   display: flex;
   align-items: center;
   justify-content: center;

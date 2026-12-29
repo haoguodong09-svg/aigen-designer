@@ -19,6 +19,7 @@ import {
   flushCanvasDragOver,
   isSchemaInline,
   resolveDropNestingValidation,
+  resolveNestedFallbackDropTarget,
   scheduleCanvasDragOver,
   shouldSkipDragOverEvent,
   updateContainerFallbackDragOver,
@@ -120,6 +121,27 @@ function processDragOver(
   }
 
   if (childItemEl && childItemEl.dataset.aigenId) {
+    // 1a. 在将 childItemEl 视作普通组件或外层不可移动子项容器（Table/Card/Row/Tabs/Collapse）前，
+    // 先检测指针是否落在更深层的局部兜底落点（如 [data-table-slot]、非空具名插槽包装层、
+    // 或 childImmovable 容器下的 is-contents / preserveDropBox 面板空白/内边距区）
+    const nestedFallback = resolveNestedFallbackDropTarget(
+      target,
+      childItemEl,
+      designer.pageSchema.schemas,
+    );
+    if (nestedFallback) {
+      updateContainerFallbackDragOver({
+        canvasDrag,
+        clientX,
+        clientY,
+        containerEl: nestedFallback.containerEl,
+        containerSchema: nestedFallback.containerSchema,
+        pageSchemas: designer.pageSchema.schemas,
+        slotName: nestedFallback.slotName,
+      });
+      return;
+    }
+
     const targetId = childItemEl.dataset.aigenId;
     const targetSchema = findSchemaById(designer.pageSchema.schemas, targetId);
     if (!targetSchema) return;
@@ -344,6 +366,13 @@ const COMPACT_INLINE_SLOTS = new Set([
   'suffix',
 ]);
 
+const DIRECT_LAYOUT_DISPLAYS = new Set([
+  'flex',
+  'grid',
+  'inline-flex',
+  'inline-grid',
+]);
+
 const containerConfig = computed(() =>
   props.containerSchema?.type
     ? pluginManager.component.getConfigByType(props.containerSchema.type)
@@ -356,6 +385,21 @@ const isInlineSlot = computed(() =>
 const preserveDropBox = computed(() =>
   Boolean(containerConfig.value?.editConstraints?.preserveDropBox),
 );
+const isRootContainer = computed(
+  () =>
+    Boolean(props.containerSchema?.id) &&
+    props.containerSchema?.id === designer.pageSchema.schemas[0]?.id,
+);
+const hasDirectLayoutStyle = computed(() => {
+  const display = props.containerSchema?.props?.style?.display;
+  return typeof display === 'string' && DIRECT_LAYOUT_DISPLAYS.has(display);
+});
+const shouldPassThroughBox = computed(() => {
+  if (modelSchemas.value.length === 0) return false;
+  if (isNamedSlot.value) return true;
+  if (hasDirectLayoutStyle.value) return true;
+  return !preserveDropBox.value && !isRootContainer.value;
+});
 
 onMounted(() => {
   linkPickerCount++;
@@ -383,11 +427,7 @@ onUnmounted(() => {
       'aigen-slot-range': isNamedSlot,
       'aigen-slot-range--inline': isInlineSlot,
       'aigen-panel-range': !isNamedSlot && preserveDropBox,
-      'is-contents':
-        !isNamedSlot &&
-        !preserveDropBox &&
-        modelSchemas.length > 0 &&
-        props.containerSchema?.id !== designer.pageSchema.schemas[0]?.id,
+      'is-contents': shouldPassThroughBox,
       'is-empty': modelSchemas.length === 0,
     }"
     :data-container-id="props.containerSchema?.id"

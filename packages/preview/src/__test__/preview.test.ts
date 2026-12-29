@@ -1,8 +1,9 @@
 import type { PageSchema } from '@aigen-designer/types';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { nextTick } from 'vue';
 import { mount } from '@vue/test-utils';
+import { nextTick } from 'vue';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AigenPreviewStage from '../AigenPreviewStage.vue';
 import {
@@ -13,6 +14,7 @@ import {
   hasPreviewContent,
   isPreviewElementVisible,
   normalizePreviewViewport,
+  PREVIEW_VIEWPORT_PRESETS,
   resolveCanvasPadding,
 } from '../helper';
 import {
@@ -33,6 +35,8 @@ function createSampleSchema(withForm = true): PageSchema {
     canvas: { mode: 'desktop' },
     schemas: [
       {
+        id: 'root',
+        type: 'page',
         children: withForm
           ? [
               {
@@ -50,21 +54,29 @@ function createSampleSchema(withForm = true): PageSchema {
               },
             ]
           : [],
-        id: 'root',
-        type: 'page',
       },
     ],
   };
 }
 
 describe('@aigen-designer/preview helper', () => {
-  it('规范化新旧视口模式值', () => {
+  it('规范化新旧视口模式值并对齐平板预设宽度为 780px', () => {
     expect(normalizePreviewViewport(undefined)).toBe('desktop');
     expect(normalizePreviewViewport('pc')).toBe('desktop');
     expect(normalizePreviewViewport('pad')).toBe('tablet');
     expect(normalizePreviewViewport('tablet')).toBe('tablet');
     expect(normalizePreviewViewport('mobile')).toBe('mobile');
     expect(normalizePreviewViewport('unknown')).toBe('desktop');
+
+    const tabletPreset = PREVIEW_VIEWPORT_PRESETS.find(
+      (preset) => preset.key === 'tablet',
+    );
+    expect(tabletPreset).toEqual({
+      key: 'tablet',
+      label: '平板',
+      width: '780px',
+      widthLabel: '780px',
+    });
   });
 
   it('正确识别空画布与非空画布', () => {
@@ -81,7 +93,7 @@ describe('@aigen-designer/preview helper', () => {
     expect(
       hasFormSchemas({
         schemas: [
-          { children: [{ id: 'f1', type: 'form' }], id: 'root', type: 'page' },
+          { id: 'root', type: 'page', children: [{ id: 'f1', type: 'form' }] },
         ],
       }),
     ).toBe(true);
@@ -94,9 +106,9 @@ describe('@aigen-designer/preview helper', () => {
       extractFormDescriptors({
         schemas: [
           {
-            children: [{ id: 'f_default', type: 'form' }],
             id: 'root',
             type: 'page',
+            children: [{ id: 'f_default', type: 'form' }],
           },
         ],
       }),

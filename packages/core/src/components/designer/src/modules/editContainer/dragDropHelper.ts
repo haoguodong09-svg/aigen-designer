@@ -230,6 +230,199 @@ export function getContainerMeasureRect(
   return containerEl.getBoundingClientRect();
 }
 
+export interface ResolvedFallbackDropTarget {
+  containerEl: HTMLElement;
+  containerSchema: ComponentSchema;
+  slotName?: string;
+}
+
+/**
+ * 判断事件目标是否落在某容器 .aigen-draggable-range 内部的更深层组件节点 [data-aigen-id] 上
+ */
+function isTargetInsideRangeChildNode(
+  targetEl: HTMLElement,
+  rangeEl: HTMLElement,
+  hostId: string,
+): boolean {
+  if (!rangeEl.contains(targetEl)) return false;
+  const closestNode = targetEl.closest('[data-aigen-id]') as HTMLElement | null;
+  if (!closestNode || !rangeEl.contains(closestNode)) return false;
+  return closestNode.dataset.aigenId !== hostId;
+}
+
+/**
+ * 在限定作用域 scopeEl 内解析局部兜底放置容器：
+ * 1. [data-table-slot] 表格自定义列插槽空白区（排除落在其内部子组件节点上的情况）
+ * 2. 具名插槽包装层（如 Card.extra / Modal.footer）空白区（排除落在其内部子组件节点上的情况）
+ * 3. 非 excludeHostId 的 is-contents 容器（flex/grid Col/TabPane/CollapseItem/div）
+ *    或 preserveDropBox 面板容器（Col/TabPane/CollapseItem）内边距空白区
+ */
+function resolveLocalFallbackDropTarget(
+  targetEl: HTMLElement,
+  scopeEl: HTMLElement,
+  pageSchemas: ComponentSchema[],
+  excludeHostId?: string,
+): null | ResolvedFallbackDropTarget {
+  if (!scopeEl.contains(targetEl)) {
+    return null;
+  }
+
+  // 1. 表格自定义列插槽（[data-table-slot]）：非空时内部 .aigen-draggable-range 为 display: contents
+  const tableSlotEl = targetEl.closest(
+    '[data-table-slot]',
+  ) as HTMLElement | null;
+  if (tableSlotEl && scopeEl.contains(tableSlotEl)) {
+    const slotName =
+      tableSlotEl.dataset.tableSlot ||
+      tableSlotEl.dataset.tableSlot ||
+      undefined;
+    const hostEl = tableSlotEl.closest('[data-aigen-id]') as HTMLElement | null;
+    const hostId = hostEl?.dataset.aigenId;
+    if (slotName && hostId && hostEl && scopeEl.contains(hostEl)) {
+      const hostSchema = findSchemaById(pageSchemas, hostId);
+      if (hostSchema) {
+        const slotRangeEl = tableSlotEl.querySelector(
+          `.aigen-draggable-range[data-container-id="${hostId}"][data-slot-name="${slotName}"]`,
+        ) as HTMLElement | null;
+        if (
+          !slotRangeEl ||
+          !isTargetInsideRangeChildNode(targetEl, slotRangeEl, hostId)
+        ) {
+          return {
+            containerEl: slotRangeEl || tableSlotEl,
+            containerSchema: hostSchema,
+            slotName,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. 沿 targetEl 向上查找作用域内最近的宿主组件 [data-aigen-id]
+  let currentHost = targetEl.closest('[data-aigen-id]') as HTMLElement | null;
+  while (currentHost && scopeEl.contains(currentHost)) {
+    const hostId = currentHost.dataset.aigenId;
+    if (hostId) {
+      const hostSchema = findSchemaById(pageSchemas, hostId);
+      if (hostSchema) {
+        // 2a. 若指针落在具名插槽的包装层（如 Card.extra / Modal.footer）空白区，优先命中其直接具名插槽
+        if (targetEl !== currentHost) {
+          let cursor: HTMLElement | null = targetEl;
+          while (cursor && cursor !== currentHost) {
+            const directSlotRange = cursor.querySelector(
+              `:scope > .aigen-draggable-range[data-container-id="${hostId}"][data-slot-name]`,
+            ) as HTMLElement | null;
+            if (directSlotRange?.dataset.slotName) {
+              if (
+                isTargetInsideRangeChildNode(targetEl, directSlotRange, hostId)
+              ) {
+                return null;
+              }
+              return {
+                containerEl: directSlotRange,
+                containerSchema: hostSchema,
+                slotName: directSlotRange.dataset.slotName,
+              };
+            }
+            cursor = cursor.parentElement;
+          }
+        }
+
+        // 2b. 查找属于该宿主的默认子容器（排除具名插槽与被排除的顶层/直接子宿主）
+        if (hostId !== excludeHostId) {
+          const hostConfig = pluginManager.component.getConfigByType(
+            hostSchema.type,
+          );
+          const isPreserveDropBoxHost = Boolean(
+            hostConfig?.editConstraints?.preserveDropBox,
+          );
+          const defaultRangeEl = currentHost.querySelector(
+            isPreserveDropBoxHost
+              ? `.aigen-draggable-range[data-container-id="${hostId}"]:not([data-slot-name])`
+              : `.aigen-draggable-range.is-contents[data-container-id="${hostId}"]:not([data-slot-name]), .aigen-draggable-range.aigen-panel-range[data-container-id="${hostId}"]:not([data-slot-name])`,
+          ) as HTMLElement | null;
+          if (defaultRangeEl) {
+            if (
+              isTargetInsideRangeChildNode(targetEl, defaultRangeEl, hostId)
+            ) {
+              return null;
+            }
+            return {
+              containerEl: defaultRangeEl,
+              containerSchema: hostSchema,
+            };
+          }
+        }
+      }
+    }
+    currentHost =
+      (currentHost.parentElement?.closest(
+        '[data-aigen-id]',
+      ) as HTMLElement | null) ?? null;
+  }
+
+  return null;
+}
+
+/**
+ * 供 nodes.vue 在命中当前容器直接子节点 childItemEl 前调用：
+ * 检测指针是否落在 childItemEl 内部的深层兜底落点（如 [data-table-slot]、
+ * 非空具名插槽宿主如 Card.extra、或 childImmovable 内的嵌套 is-contents / preserveDropBox 面板空白区）。
+ */
+export function resolveNestedFallbackDropTarget(
+  target: EventTarget | null,
+  childItemEl: HTMLElement,
+  pageSchemas: ComponentSchema[],
+): null | ResolvedFallbackDropTarget {
+  const targetEl =
+    target && typeof (target as HTMLElement).closest === 'function'
+      ? (target as HTMLElement)
+      : null;
+  if (!targetEl) return null;
+  return resolveLocalFallbackDropTarget(
+    targetEl,
+    childItemEl,
+    pageSchemas,
+    childItemEl.dataset.aigenId,
+  );
+}
+
+/**
+ * 兜底解析画布 dragover 命中的局部容器：
+ * 当指针落在采用 display: contents 透传盒模型的非空具名插槽（如 [data-table-slot] 或卡片/弹窗插槽）、
+ * 配置了 flex / grid 的容器或 preserveDropBox 面板空白/内边距处时，优先定位该局部宿主容器与 schema，避免误落到根画布 root。
+ */
+export function resolveFallbackDropTarget(
+  target: EventTarget | null,
+  rangeEl: HTMLElement,
+  root: ComponentSchema,
+  pageSchemas: ComponentSchema[] = [root],
+): ResolvedFallbackDropTarget {
+  const rootId = root.id || 'root';
+  const rootDraggableRange =
+    (rangeEl.querySelector(
+      `.aigen-draggable-range[data-container-id="${rootId}"]:not([data-slot-name])`,
+    ) as HTMLElement | null) ||
+    (rangeEl.querySelector('[data-container-id="root"]') as HTMLElement | null);
+  const fallback: ResolvedFallbackDropTarget = {
+    containerEl: rootDraggableRange || rangeEl,
+    containerSchema: root,
+  };
+
+  const targetEl =
+    target && typeof (target as HTMLElement).closest === 'function'
+      ? (target as HTMLElement)
+      : null;
+  if (!targetEl || !rangeEl.contains(targetEl)) {
+    return fallback;
+  }
+
+  return (
+    resolveLocalFallbackDropTarget(targetEl, rangeEl, pageSchemas, rootId) ??
+    fallback
+  );
+}
+
 /**
  * 容器空白区域 / 根画布边缘兜底碰撞更新：
  * - 非空容器：以最后一个子节点为参照物进行底部/末尾放置判定

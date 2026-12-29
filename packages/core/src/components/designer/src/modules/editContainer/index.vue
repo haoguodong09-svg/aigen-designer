@@ -20,6 +20,7 @@ import {
   cancelCanvasDragOver,
   commitCanvasDrop,
   flushCanvasDragOver,
+  resolveFallbackDropTarget,
   scheduleCanvasDragOver,
   shouldSkipDragOverEvent,
   updateContainerFallbackDragOver,
@@ -98,22 +99,27 @@ function handleRangeDragOver(event: DragEvent) {
   if (shouldSkipDragOverEvent(event)) {
     return;
   }
+  const target = event.target;
   const clientX = event.clientX;
   const clientY = event.clientY;
   const rangeEl = aigenEditRangeRef.value;
   const root = rootSchema.value;
   scheduleCanvasDragOver(() => {
     if (!canvasDrag.dragState.isDragging || !rangeEl) return;
-    const rootDraggableRange = rangeEl.querySelector(
-      '[data-container-id="root"]',
-    ) as HTMLElement | null;
+    const resolved = resolveFallbackDropTarget(
+      target,
+      rangeEl,
+      root,
+      pageSchema.schemas,
+    );
     updateContainerFallbackDragOver({
       canvasDrag,
       clientX,
       clientY,
-      containerEl: rootDraggableRange || rangeEl,
-      containerSchema: root,
+      containerEl: resolved.containerEl,
+      containerSchema: resolved.containerSchema,
       pageSchemas: pageSchema.schemas,
+      slotName: resolved.slotName,
     });
   });
 }
@@ -289,7 +295,7 @@ onUnmounted(() => {
     <AigenEditScreenContainer>
       <div
         ref="aigenEditRangeRef"
-        class="aigen-edit-range relative overflow-y-auto overflow-x-hidden rounded-md"
+        class="aigen-edit-range aigen-render-scope relative overflow-y-auto overflow-x-hidden rounded-md"
         :style="getEditRangestyle"
         @dragstart="handleRangeDragStart"
         @dragover="handleRangeDragOver"

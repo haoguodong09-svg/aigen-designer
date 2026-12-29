@@ -1550,4 +1550,93 @@ describe('previewWidgets 选中高亮合成层定位与切换优化', () => {
 
     wrapper.unmount();
   });
+
+  it('选中操作条内置 toolbar 形态行为徽标（锁定节点同样可见），无行为节点与悬停框保持干净', async () => {
+    pluginManager.component.register({
+      component: { render: () => null },
+      defaultSchema: { id: '', label: '按钮', props: {}, type: 'button' },
+    } as any);
+
+    const pageManager = createPageManager();
+    pageManager.defaultComponentIds.value = ['locked_evt_btn'];
+
+    const lockedEvtBtn = {
+      id: 'locked_evt_btn',
+      label: '查询',
+      on: { click: [{ methodName: 'doQuery', type: 'custom' }] },
+      props: {},
+      type: 'button',
+    };
+    const plainBtn = {
+      id: 'plain_btn',
+      label: '普通按钮',
+      props: {},
+      type: 'button',
+    };
+
+    const state = reactive<{
+      disabledHover: boolean;
+      hoverNode: any;
+      matched: any[];
+      selectedNode: any;
+    }>({
+      disabledHover: false,
+      hoverNode: plainBtn,
+      matched: [{ id: 'root' }, lockedEvtBtn],
+      selectedNode: lockedEvtBtn,
+    });
+
+    const wrapper = mount(PreviewWidgets, {
+      global: {
+        provide: {
+          [CANVAS_DRAG_KEY as symbol]: {
+            dragState: reactive({ isDragging: false }),
+            lineState: reactive({ id: '', position: '', rect: null }),
+          },
+          [DESIGNER_CONTEXT_KEY as symbol]: {
+            handleDelete: vi.fn(),
+            handleDuplicate: vi.fn(),
+            pageSchema: reactive({
+              reactiveRules: [],
+              schemas: [
+                {
+                  id: 'root',
+                  type: 'page',
+                  children: [lockedEvtBtn, plainBtn],
+                },
+              ],
+            }),
+            props: { lockDefaultSchemaEdit: true },
+            setHoverNode: vi.fn(),
+            setSelectedNode: vi.fn(),
+            state,
+          },
+          [LINK_MODE_KEY as symbol]: {
+            isActive: computed(() => false),
+          },
+          [PAGE_MANAGER_KEY as symbol]: pageManager,
+        },
+        stubs: {
+          AigenIcon: { props: ['name'], template: '<span />' },
+        },
+      },
+    });
+    await nextTick();
+
+    // 锁定节点（isRemovableAndDraggable=false）仍在操作条内展示 toolbar 形态行为徽标
+    const actionBox = wrapper.find('.aigen-widget-action-box');
+    const toolbarBadge = actionBox.find('.aigen-event-badge--toolbar');
+    expect(toolbarBadge.exists()).toBe(true);
+    expect(toolbarBadge.text()).toContain('1');
+    // 悬停框保持干净，不渲染任何角标
+    expect(wrapper.find('.aigen-hover-widget').text()).toBe('');
+
+    // 切换至无行为节点后操作条不展示徽标
+    state.selectedNode = plainBtn;
+    state.matched = [{ id: 'root' }, plainBtn];
+    await nextTick();
+    expect(actionBox.find('.aigen-event-badge--toolbar').exists()).toBe(false);
+
+    wrapper.unmount();
+  });
 });

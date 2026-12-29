@@ -13,7 +13,6 @@ import {
   shallowRef,
   unref,
   watch,
-  watchEffect,
 } from 'vue';
 
 import {
@@ -25,7 +24,7 @@ import {
 import { deepToRaw } from '@aigen-designer/utils';
 
 export interface UsePreviewRuntimeOptions {
-  /** 控制页面级自定义 CSS 是否注入到 document.head（降级弹层关闭时自动移除） */
+  /** 保留可选属性以维持向后兼容（页面级自定义 CSS 现已统一收口至 AigenBuilder 管理） */
   isActive?: Ref<boolean>;
   /** 预览 Schema 快照引用（使用 shallowRef 避免深层 Proxy 包装开销） */
   previewSchema: ShallowRef<null | PageSchema>;
@@ -47,7 +46,7 @@ interface MountedFormComponentInstance {
  * - 仅在调试模式开启时采集表单数据与页面变量，默认纯净态零额外序列化开销；
  * - 直接读取 pageManager.forms / 已挂载可见表单实例，避免条件隐藏节点或未打开弹窗阻塞 builder.ready 导致采集/校验挂起；
  * - 高频输入变更合并至 120ms 宏任务，并在编辑时自动消除陈旧校验错误提示；
- * - 表单校验带并发序号防竞态，且自动跳过已关闭弹窗内隐藏的表单实例；页面级 CSS 注入随生命周期自动回收。
+ * - 表单校验带并发序号防竞态，且自动跳过已关闭弹窗内隐藏的表单实例。
  */
 interface PreviewBuilderInstance {
   getForms?: () => Promise<Record<string, unknown>>;
@@ -92,7 +91,7 @@ function resolveInstanceElement(
 }
 
 export function usePreviewRuntime(options: UsePreviewRuntimeOptions) {
-  const { isActive, previewSchema } = options;
+  const { previewSchema } = options;
 
   const builderRef = ref<null | PreviewBuilderInstance>(null);
   const liveFormData = shallowRef<unknown>({});
@@ -371,34 +370,10 @@ export function usePreviewRuntime(options: UsePreviewRuntimeOptions) {
     }
   }
 
-  let previewStyleEl: HTMLStyleElement | null = null;
-  watchEffect(() => {
-    if (typeof document === 'undefined') return;
-    const active = isActive ? isActive.value : true;
-    const cssText = active ? (previewSchema.value?.css ?? '') : '';
-    if (!cssText.trim()) {
-      if (previewStyleEl) {
-        previewStyleEl.remove();
-        previewStyleEl = null;
-      }
-      return;
-    }
-    if (!previewStyleEl) {
-      previewStyleEl = document.createElement('style');
-      previewStyleEl.dataset.aigenPageCss = 'preview';
-      document.head.append(previewStyleEl);
-    }
-    previewStyleEl.textContent = cssText;
-  });
-
   const disposePreviewRuntime = () => {
     validateSeq += 1;
     stopVarsWatch();
     clearPendingDataRefresh();
-    if (previewStyleEl) {
-      previewStyleEl.remove();
-      previewStyleEl = null;
-    }
   };
 
   if (getCurrentInstance()) {

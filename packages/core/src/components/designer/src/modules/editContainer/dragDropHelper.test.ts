@@ -9,6 +9,8 @@ import {
   isSchemaInline,
   isValidContainerSlot,
   resolveDropNestingValidation,
+  resolveFallbackDropTarget,
+  resolveNestedFallbackDropTarget,
   validateParentChildNesting,
 } from './dragDropHelper';
 
@@ -496,5 +498,305 @@ describe('dragDropHelper 无壳直出碰撞与容器测量', () => {
     expect(revokePush).toHaveBeenCalledWith('插入组件', true);
     expect(canvasDrag.lineState.rect).toBe(initialRectRef);
     expect(canvasDrag.lineState.id).toBe('');
+  });
+
+  it('resolveFallbackDropTarget：命中 [data-table-slot] 时解析为表格插槽容器与 slotName，不逃逸到 root', () => {
+    const tableSchema = {
+      id: 'table_1',
+      slots: {
+        cell_action: [{ id: 'btn_1', type: 'button' }],
+      },
+      type: 'table',
+    };
+    const rootSchema = {
+      id: 'root',
+      type: 'page',
+      children: [tableSchema],
+    };
+
+    const rangeEl = document.createElement('div');
+    rangeEl.className = 'aigen-edit-range';
+
+    const rootRange = document.createElement('div');
+    rootRange.className = 'aigen-draggable-range';
+    rootRange.dataset.containerId = 'root';
+
+    const tableEl = document.createElement('div');
+    tableEl.dataset.aigenId = 'table_1';
+
+    const tableSlotEl = document.createElement('div');
+    tableSlotEl.className = 'aigen-table-cell-slot';
+    tableSlotEl.dataset.tableSlot = 'cell_action';
+
+    const slotRangeEl = document.createElement('div');
+    slotRangeEl.className =
+      'aigen-draggable-range aigen-slot-range is-contents';
+    slotRangeEl.dataset.containerId = 'table_1';
+    slotRangeEl.dataset.slotName = 'cell_action';
+
+    tableSlotEl.append(slotRangeEl);
+    tableEl.append(tableSlotEl);
+    rootRange.append(tableEl);
+    rangeEl.append(rootRange);
+
+    const resolved = resolveFallbackDropTarget(
+      tableSlotEl,
+      rangeEl,
+      rootSchema,
+    );
+    expect(resolved.containerSchema).toBe(tableSchema);
+    expect(resolved.containerEl).toBe(slotRangeEl);
+    expect(resolved.slotName).toBe('cell_action');
+  });
+
+  it('resolveFallbackDropTarget：命中 display: contents 容器及 preserveDropBox 面板空白/内边距时精准定位局部容器，子节点与画布边缘安全回落', () => {
+    const colSchema = {
+      id: 'col_1',
+      props: { style: { display: 'flex', gap: '12px' } },
+      type: 'col',
+      children: [{ id: 'btn_col', type: 'button' }],
+    };
+    const collapseItemSchema = {
+      id: 'ci_1',
+      props: { style: { display: 'grid' } },
+      type: 'collapse-item',
+      children: [{ id: 'btn_ci', type: 'button' }],
+    };
+    const cardSchema = {
+      id: 'card_1',
+      slots: {
+        extra: [{ id: 'btn_extra', type: 'button' }],
+      },
+      type: 'card',
+      children: [],
+    };
+    const normalPanelSchema = {
+      id: 'col_normal',
+      type: 'col',
+      children: [{ id: 'btn_normal', type: 'button' }],
+    };
+    const leafBtnSchema = {
+      id: 'btn_root_leaf',
+      type: 'button',
+    };
+    const rootSchema = {
+      id: 'root',
+      type: 'page',
+      children: [
+        colSchema,
+        collapseItemSchema,
+        cardSchema,
+        normalPanelSchema,
+        leafBtnSchema,
+      ],
+    };
+
+    const rangeEl = document.createElement('div');
+    rangeEl.className = 'aigen-edit-range';
+
+    const rootRange = document.createElement('div');
+    rootRange.className = 'aigen-draggable-range';
+    rootRange.dataset.containerId = 'root';
+
+    // 1. flex col (direct child .aigen-draggable-range.is-contents)
+    const colEl = document.createElement('div');
+    colEl.dataset.aigenId = 'col_1';
+    const colRange = document.createElement('div');
+    colRange.className = 'aigen-draggable-range aigen-panel-range is-contents';
+    colRange.dataset.containerId = 'col_1';
+    colEl.append(colRange);
+
+    // 2. grid collapse-item (nested .ant-collapse-content-box -> .aigen-draggable-range.is-contents)
+    const ciEl = document.createElement('div');
+    ciEl.dataset.aigenId = 'ci_1';
+    const ciBox = document.createElement('div');
+    ciBox.className = 'ant-collapse-content-box';
+    const ciRange = document.createElement('div');
+    ciRange.className = 'aigen-draggable-range aigen-panel-range is-contents';
+    ciRange.dataset.containerId = 'ci_1';
+    const ciChildBtn = document.createElement('button');
+    ciChildBtn.dataset.aigenId = 'btn_ci';
+    ciRange.append(ciChildBtn);
+    ciBox.append(ciRange);
+    ciEl.append(ciBox);
+
+    // 3. card with is-contents named slot extra
+    const cardEl = document.createElement('div');
+    cardEl.dataset.aigenId = 'card_1';
+    const cardExtra = document.createElement('div');
+    cardExtra.className = 'ant-card-extra';
+    const extraRange = document.createElement('div');
+    extraRange.className =
+      'aigen-draggable-range aigen-slot-range aigen-slot-range--inline is-contents';
+    extraRange.dataset.containerId = 'card_1';
+    extraRange.dataset.slotName = 'extra';
+    const extraBtn = document.createElement('button');
+    extraBtn.dataset.aigenId = 'btn_extra';
+    extraRange.append(extraBtn);
+    cardExtra.append(extraRange);
+    cardEl.append(cardExtra);
+
+    // 4. default block preserveDropBox panel (.aigen-panel-range without is-contents)
+    const normalColEl = document.createElement('div');
+    normalColEl.dataset.aigenId = 'col_normal';
+    const normalColRange = document.createElement('div');
+    normalColRange.className = 'aigen-draggable-range aigen-panel-range';
+    normalColRange.dataset.containerId = 'col_normal';
+    const normalChildBtn = document.createElement('button');
+    normalChildBtn.dataset.aigenId = 'btn_normal';
+    normalColRange.append(normalChildBtn);
+    normalColEl.append(normalColRange);
+
+    // 5. leaf button on root
+    const leafBtnEl = document.createElement('button');
+    leafBtnEl.dataset.aigenId = 'btn_root_leaf';
+
+    rootRange.append(colEl, ciEl, cardEl, normalColEl, leafBtnEl);
+    rangeEl.append(rootRange);
+
+    const resolvedCol = resolveFallbackDropTarget(colEl, rangeEl, rootSchema);
+    expect(resolvedCol.containerSchema).toBe(colSchema);
+    expect(resolvedCol.containerEl).toBe(colRange);
+    expect(resolvedCol.slotName).toBeUndefined();
+
+    const resolvedCi = resolveFallbackDropTarget(ciBox, rangeEl, rootSchema);
+    expect(resolvedCi.containerSchema).toBe(collapseItemSchema);
+    expect(resolvedCi.containerEl).toBe(ciRange);
+    expect(resolvedCi.slotName).toBeUndefined();
+
+    const resolvedExtra = resolveFallbackDropTarget(
+      cardExtra,
+      rangeEl,
+      rootSchema,
+    );
+    expect(resolvedExtra.containerSchema).toBe(cardSchema);
+    expect(resolvedExtra.containerEl).toBe(extraRange);
+    expect(resolvedExtra.slotName).toBe('extra');
+
+    // preserveDropBox 面板外沿/内边距命中应定位到面板自身容器
+    const resolvedNormal = resolveFallbackDropTarget(
+      normalColEl,
+      rangeEl,
+      rootSchema,
+    );
+    expect(resolvedNormal.containerSchema).toBe(normalPanelSchema);
+    expect(resolvedNormal.containerEl).toBe(normalColRange);
+    expect(resolvedNormal.slotName).toBeUndefined();
+
+    // 落在深层子组件节点 [data-aigen-id] 上时不应误判定为外层容器空白兜底
+    expect(
+      resolveFallbackDropTarget(ciChildBtn, rangeEl, rootSchema)
+        .containerSchema,
+    ).toBe(rootSchema);
+    expect(
+      resolveFallbackDropTarget(extraBtn, rangeEl, rootSchema).containerSchema,
+    ).toBe(rootSchema);
+    expect(
+      resolveFallbackDropTarget(normalChildBtn, rangeEl, rootSchema)
+        .containerSchema,
+    ).toBe(rootSchema);
+
+    // 叶子节点与画布外框自身应安全回落到 root
+    const resolvedLeaf = resolveFallbackDropTarget(
+      leafBtnEl,
+      rangeEl,
+      rootSchema,
+    );
+    expect(resolvedLeaf.containerSchema).toBe(rootSchema);
+    expect(resolvedLeaf.containerEl).toBe(rootRange);
+
+    const resolvedCanvas = resolveFallbackDropTarget(
+      rangeEl,
+      rangeEl,
+      rootSchema,
+    );
+    expect(resolvedCanvas.containerSchema).toBe(rootSchema);
+    expect(resolvedCanvas.containerEl).toBe(rootRange);
+  });
+
+  it('resolveNestedFallbackDropTarget：区分具名插槽/深层面板与普通容器主体，避免劫持 Card 主体或普通兄弟拖拽', () => {
+    const cardSchema = {
+      id: 'card_1',
+      slots: {
+        extra: [{ id: 'extra_btn', type: 'button' }],
+      },
+      type: 'card',
+      children: [{ id: 'card_btn', type: 'button' }],
+    };
+    const collapseItemSchema = {
+      id: 'ci_1',
+      type: 'collapse-item',
+      children: [{ id: 'ci_btn', type: 'button' }],
+    };
+    const collapseSchema = {
+      id: 'collapse_1',
+      type: 'collapse',
+      children: [collapseItemSchema],
+    };
+    const rootSchema = {
+      id: 'root',
+      type: 'page',
+      children: [cardSchema, collapseSchema],
+    };
+
+    const cardEl = document.createElement('div');
+    cardEl.dataset.aigenId = 'card_1';
+    const cardExtra = document.createElement('div');
+    cardExtra.className = 'ant-card-extra';
+    const extraRange = document.createElement('div');
+    extraRange.className = 'aigen-draggable-range aigen-slot-range is-contents';
+    extraRange.dataset.containerId = 'card_1';
+    extraRange.dataset.slotName = 'extra';
+    cardExtra.append(extraRange);
+    const cardBody = document.createElement('div');
+    cardBody.className = 'ant-card-body';
+    const bodyRange = document.createElement('div');
+    bodyRange.className = 'aigen-draggable-range is-contents';
+    bodyRange.dataset.containerId = 'card_1';
+    cardBody.append(bodyRange);
+    cardEl.append(cardExtra, cardBody);
+
+    const collapseEl = document.createElement('div');
+    collapseEl.dataset.aigenId = 'collapse_1';
+    const ciEl = document.createElement('div');
+    ciEl.dataset.aigenId = 'ci_1';
+    const ciContentBox = document.createElement('div');
+    ciContentBox.className = 'ant-collapse-content-box';
+    const ciRange = document.createElement('div');
+    ciRange.className = 'aigen-draggable-range aigen-panel-range';
+    ciRange.dataset.containerId = 'ci_1';
+    const ciChildBtn = document.createElement('button');
+    ciChildBtn.dataset.aigenId = 'ci_btn';
+    ciRange.append(ciChildBtn);
+    ciContentBox.append(ciRange);
+    ciEl.append(ciContentBox);
+    collapseEl.append(ciEl);
+
+    // Card.extra 命中具名插槽
+    expect(
+      resolveNestedFallbackDropTarget(cardExtra, cardEl, [rootSchema]),
+    ).toEqual({
+      containerEl: extraRange,
+      containerSchema: cardSchema,
+      slotName: 'extra',
+    });
+
+    // Card 主体 (.ant-card-body) 交回 nodes.vue 常规子节点逻辑，返回 null
+    expect(
+      resolveNestedFallbackDropTarget(cardBody, cardEl, [rootSchema]),
+    ).toBeNull();
+
+    // Collapse > CollapseItem 的内边距区域命中 ci_1
+    expect(
+      resolveNestedFallbackDropTarget(ciContentBox, collapseEl, [rootSchema]),
+    ).toEqual({
+      containerEl: ciRange,
+      containerSchema: collapseItemSchema,
+    });
+
+    // CollapseItem 内部真实子组件节点不触发外层兜底
+    expect(
+      resolveNestedFallbackDropTarget(ciChildBtn, collapseEl, [rootSchema]),
+    ).toBeNull();
   });
 });

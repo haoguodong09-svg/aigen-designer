@@ -3,8 +3,8 @@ import type { PageSchema } from '@aigen-designer/types';
 import { flushPromises, mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
 
-import { createPageManager, pluginManager } from '@aigen-designer/manager';
 import { setupAntd } from '@aigen-designer/antd';
+import { createPageManager, pluginManager } from '@aigen-designer/manager';
 import { describe, expect, it, vi } from 'vitest';
 
 import AigenBuilder from '../src/builder.vue';
@@ -55,10 +55,10 @@ describe('cross-layer Schema -> AigenBuilder runtime integration', () => {
       reactiveRules: [
         {
           condition: {
+            logic: 'AND',
             items: [
               { field: 'customerType', operator: '==', value: 'company' },
             ],
-            logic: 'AND',
           },
           effects: { hidden: false, required: true },
           elseEffects: { hidden: true, required: false },
@@ -244,6 +244,99 @@ describe('cross-layer Schema -> AigenBuilder runtime integration', () => {
     await expect(formProxy.validate()).resolves.toMatchObject({
       taxId: '91110000MA00000000',
     });
+
+    wrapper.unmount();
+  });
+
+  it('scopes fieldStates by formName and resolves forms.<name>.<field> JSExpression across duplicate field names', async () => {
+    ensureMatchMedia();
+    setupAntd(pluginManager);
+    pluginManager.designer.initialized.value = true;
+
+    const schema: PageSchema = {
+      methods: {},
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'query_form',
+              props: { name: 'queryForm' },
+              type: 'form',
+              children: [
+                {
+                  field: 'orderNo',
+                  id: 'query_order_no',
+                  input: true,
+                  label: '查询订单号',
+                  props: { defaultValue: 'Q-100' },
+                  type: 'input',
+                },
+              ],
+            },
+            {
+              id: 'order_form',
+              props: { name: 'orderForm' },
+              type: 'form',
+              children: [
+                {
+                  field: 'orderNo',
+                  id: 'order_order_no',
+                  input: true,
+                  label: '编辑订单号',
+                  props: {
+                    defaultValue: 'E-200',
+                    placeholder: {
+                      type: 'JSExpression',
+                      value: '"来源:" + (forms.queryForm?.orderNo || "")',
+                    },
+                  },
+                  type: 'input',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const wrapper = mount(AigenBuilder, {
+      props: {
+        fieldStates: [
+          {
+            field: 'orderNo',
+            formName: 'queryForm',
+            state: 'DISABLED',
+          },
+        ],
+        pageSchema: schema,
+      },
+    });
+    const vm = wrapper.vm as unknown as {
+      pageManager: ReturnType<typeof createPageManager>;
+    };
+    const pm = vm.pageManager;
+
+    for (let i = 0; i < 60; i++) {
+      await flushPromises();
+      await nextTick();
+      if (
+        pm.findInstance('query_order_no') &&
+        pm.findInstance('order_order_no')
+      ) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const inputs = wrapper.findAll('input');
+    expect(inputs.length).toBe(2);
+    // 仅 queryForm.orderNo 被禁用，orderForm.orderNo 不受影响
+    expect((inputs[0].element as HTMLInputElement).disabled).toBe(true);
+    expect((inputs[1].element as HTMLInputElement).disabled).toBe(false);
+    // orderForm.orderNo 的 placeholder 表达式正确读取 forms.queryForm.orderNo
+    expect(inputs[1].attributes('placeholder')).toBe('来源:Q-100');
 
     wrapper.unmount();
   });

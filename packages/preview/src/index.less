@@ -563,12 +563,11 @@
     box-shadow: 0 4px 16px oklch(0 0 0 / 6%);
     overflow-x: auto;
 
-    // 窄视口（390px 手机端）下宽表格允许局部横向滚动，避免列内容被硬裁切
+    // 窄视口（390px 手机端）下约束表格外框不超过视口，将横向滚动交由表格内部容器处理以保留 sticky 固定列行为
     .ant-table-wrapper,
     .ant-table-container,
     .el-table {
       max-width: 100%;
-      overflow-x: auto;
     }
   }
 }

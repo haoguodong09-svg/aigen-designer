@@ -4,8 +4,8 @@ import { defineComponent, h, nextTick, reactive, ref } from 'vue';
 // 必须在 @aigen-designer/hooks 之前加载，避免循环 barrel 初始化触发 useFormSchema 未定义
 import { pluginManager } from '@aigen-designer/manager';
 // eslint-disable-next-line perfectionist/sort-imports
-import { DESIGNER_CONTEXT_KEY } from '@aigen-designer/hooks';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { DESIGNER_CONTEXT_KEY, useStore } from '@aigen-designer/hooks';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 let Toolbar: any;
 
@@ -98,6 +98,37 @@ function getTrashItem(wrapper: ReturnType<typeof mount>) {
 }
 
 describe('设计器画布工具栏清空确认', () => {
+  afterEach(() => {
+    useStore().showEventBadges.value = false;
+  });
+
+  it('工具栏「行为透视」按钮默认关闭，点击切换 showEventBadges 与激活态高亮', async () => {
+    const { showEventBadges } = useStore();
+    showEventBadges.value = false;
+    const { wrapper } = mountToolbar();
+
+    const toggleBtn = wrapper
+      .findAll('.aigen-action-item')
+      .find((item) => item.find('.icon--behavior--thunderbolt').exists());
+    expect(toggleBtn).toBeTruthy();
+    if (!toggleBtn) {
+      throw new Error('未找到工具栏行为透视按钮');
+    }
+    expect(toggleBtn.classes()).not.toContain('aigen-action-item--active');
+
+    await toggleBtn.trigger('click');
+    await nextTick();
+    expect(showEventBadges.value).toBe(true);
+    expect(toggleBtn.classes()).toContain('aigen-action-item--active');
+
+    await toggleBtn.trigger('click');
+    await nextTick();
+    expect(showEventBadges.value).toBe(false);
+    expect(toggleBtn.classes()).not.toContain('aigen-action-item--active');
+
+    wrapper.unmount();
+  });
+
   it('点击清空先弹出二次确认，取消或 Escape 不触发重置', async () => {
     const { reset, wrapper } = mountToolbar();
     const trash = getTrashItem(wrapper);

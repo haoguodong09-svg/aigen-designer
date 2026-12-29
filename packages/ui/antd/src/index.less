@@ -40,29 +40,20 @@
   }
 }
 
-.aigen-designer-main {
+.aigen-designer-main,
+.aigen-render-scope {
   .ant-input-number {
     width: 100%;
   }
 
-  .ant-collapse-content > .ant-collapse-content-box {
-    padding: 8px;
-  }
-
-  // 画布设计态下，折叠面板/页签/栅格列的内边距收归拖放区本身，消除边缘死角导致拖拽逃逸
-  .aigen-edit-range {
-    .ant-collapse-content > .ant-collapse-content-box {
-      padding: 0;
-    }
-
-    .ant-collapse-content-box > .aigen-panel-range {
-      padding: 8px;
-      box-sizing: border-box;
-    }
-  }
-
-  .ant-select {
+  .ant-select:not(.ant-pagination-options-size-changer) {
     width: 100%;
+  }
+
+  // 兜底修复 ant-design-vue@4.2.6 分页样式拼写缺陷（&-size-changer.-select），防止分页条数选择器被拉满导致快速跳转换行
+  .ant-pagination .ant-select,
+  .ant-pagination-options-size-changer {
+    width: auto;
   }
 
   .aigen-upload-image {
@@ -70,6 +61,13 @@
       width: 128px;
       height: 128px;
     }
+  }
+}
+
+// 画布设计态下透传 Space 单壳包装层，使子组件直接参与 .ant-space 的 gap / direction / align / wrap 布局
+.aigen-edit-range {
+  .ant-space > .ant-space-item:has(> .aigen-draggable-range.is-contents) {
+    display: contents;
   }
 }
 
@@ -88,12 +86,37 @@
   }
 }
 
-// 适配设计组件表单内联模式
+// 适配设计组件表单内联模式（非空时 .is-contents 透传直出，仅空态维持 flex 占位）
 .ant-form-inline {
-  & > .aigen-draggable-range {
+  & > .aigen-draggable-range:not(.is-contents) {
     display: flex;
     flex-wrap: wrap;
     align-content: flex-start;
+  }
+}
+
+// 窄画布/栅格卡片下防溢出保护：仅在卡片主体启用容器查询，避免内联 Space 中的 Statistic 宽度塌缩为 0
+.aigen-designer-main,
+.aigen-scoped {
+  .ant-col {
+    min-width: 0;
+  }
+
+  .ant-card {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .ant-card-body {
+    min-width: 0;
+
+    &:has(.aigen-statistic) {
+      container-type: inline-size;
+    }
+
+    .aigen-statistic .ant-statistic-content {
+      font-size: clamp(16px, 11cqi, 24px);
+    }
   }
 }
 

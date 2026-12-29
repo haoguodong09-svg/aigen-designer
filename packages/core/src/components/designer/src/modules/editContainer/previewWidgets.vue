@@ -5,7 +5,7 @@ import type { ActiveLayoutTransitionMap } from './overlayHelper';
 
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue';
 
-import { AigenIcon } from '@aigen-designer/base-ui';
+import { AigenBehaviorBadge, AigenIcon } from '@aigen-designer/base-ui';
 import {
   useCanvasDrag,
   useCanvasModalContext,
@@ -16,7 +16,10 @@ import {
   useTimedQuery,
 } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
-import { findSchemaInfoById } from '@aigen-designer/utils';
+import {
+  findRelatedReactiveRules,
+  findSchemaInfoById,
+} from '@aigen-designer/utils';
 import { useResizeObserver } from '@vueuse/core';
 
 import {
@@ -1345,6 +1348,27 @@ watch(
   },
 );
 
+const selectedBehaviorSummaryKey = computed(() => {
+  const node = designer.state.selectedNode;
+  if (!node?.id || node.id === 'root') return '';
+  let actionCount = 0;
+  if (node.on) {
+    for (const list of Object.values(node.on)) {
+      if (Array.isArray(list)) {
+        actionCount += list.length;
+      }
+    }
+  }
+  const ruleCount = findRelatedReactiveRules(pageSchema, node).total;
+  return `${node.id}:${actionCount}:${ruleCount}`;
+});
+
+watch(selectedBehaviorSummaryKey, () => {
+  if (isSelectorVisible.value) {
+    nextTick(scheduleSelectorStyle);
+  }
+});
+
 const isSelectedModal = computed(() =>
   Boolean(
     designer.state.selectedNode?.type &&
@@ -1380,7 +1404,7 @@ defineExpose({
   <div
     v-show="isSelectorVisible"
     ref="selectorRef"
-    class="aigen-selected-widget z-999 pointer-events-none absolute"
+    class="aigen-selected-widget z-1060 pointer-events-none absolute"
     :class="[
       selectorPosition,
       hasSelectedOnce ? (flashParity ? 'is-flash-a' : 'is-flash-b') : '',
@@ -1390,6 +1414,11 @@ defineExpose({
       <div class="aigen-widget-action-item whitespace-nowrap">
         {{ selectedNodeLabel }}
       </div>
+      <AigenBehaviorBadge
+        v-if="designer.state.selectedNode"
+        :schema="designer.state.selectedNode"
+        variant="toolbar"
+      />
       <!-- 操作按钮 start  -->
       <div v-if="isRemovableAndDraggable" class="flex items-center">
         <div
@@ -1442,13 +1471,13 @@ defineExpose({
       !pageManager.isInteractiveMode?.value
     "
     ref="hoverWidgetRef"
-    class="aigen-hover-widget z-998 pointer-events-none absolute"
+    class="aigen-hover-widget z-1055 pointer-events-none absolute"
   ></div>
   <!-- 悬停效果 end  -->
   <!-- 拖拽落点指示图层 (Drop Indicator Overlay) start -->
   <div
     v-show="canvasDrag.lineState.position && canvasDrag.lineState.id"
-    class="aigen-drop-indicator z-1000 pointer-events-none absolute"
+    class="aigen-drop-indicator z-1070 pointer-events-none absolute"
     :class="[
       `is-${canvasDrag.lineState.position}`,
       { 'is-forbidden': canvasDrag.lineState.forbidden },

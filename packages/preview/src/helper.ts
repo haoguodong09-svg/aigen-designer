@@ -31,8 +31,8 @@ export const PREVIEW_VIEWPORT_PRESETS: readonly PreviewViewportPreset[] = [
   {
     key: 'tablet',
     label: '平板',
-    width: '768px',
-    widthLabel: '768px',
+    width: '780px',
+    widthLabel: '780px',
   },
   {
     key: 'mobile',

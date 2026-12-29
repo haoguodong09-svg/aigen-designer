@@ -11,6 +11,8 @@ import {
 } from 'vue';
 
 import {
+  MAX_SCALE,
+  MIN_SCALE,
   useCanvasDrag,
   useDesignerContext,
   useElementDrag,
@@ -145,11 +147,14 @@ function handleContainerScroll() {
 }
 
 const CANVAS_VIEWPORT_EDGE_GAP = 20;
+const DESKTOP_AUTO_FIT_BREAKPOINT = 1024;
+const DESKTOP_VIRTUAL_MIN_WIDTH = 1200;
 
 let contentRectWidth = 0;
 let contentRectHeight = 0;
 let containerWidth = 0;
 let containerHeight = 0;
+let lastLayoutKey = '';
 
 const scrollBoxStyle = ref<{
   height?: string;
@@ -170,6 +175,25 @@ const getCanvasAttribute = shallowRef<{
   height: number;
   width: number;
 }>({ height: 0, width: 0 });
+
+function isDesktopCanvasMode(): boolean {
+  const mode = pageSchema.canvas?.mode ?? 'desktop';
+  return mode === 'desktop' || mode === 'pc';
+}
+
+function resolveEffectiveCanvasWidth(): number {
+  if (getCanvasAttribute.value.width > 0) {
+    return getCanvasAttribute.value.width;
+  }
+  if (
+    isDesktopCanvasMode() &&
+    contentRectWidth > 0 &&
+    contentRectWidth < DESKTOP_AUTO_FIT_BREAKPOINT
+  ) {
+    return DESKTOP_VIRTUAL_MIN_WIDTH;
+  }
+  return contentRectWidth;
+}
 
 // 监听 `pageSchema` 中画布尺寸的变化，当变化时调用 `updateSizeBoxStyle` 函数。
 watchEffect(updateSizeBoxStyle);
@@ -217,11 +241,24 @@ function updateSizeBoxStyle() {
 // 初始化页面样式
 watchOnce(width, updateScrollBoxStyle);
 
-// 监听画布尺寸（外部传入的值）变化，自动调整滚动容器样式以保持设计区域适配
+// 监听画布尺寸（外部传入的值）变化，自动调整缩放与滚动容器样式以保持设计区域适配
 watch(getCanvasAttribute, (newVal, oldVal) => {
   if (newVal.width === oldVal.width && newVal.height === oldVal.height) {
     return;
   }
+  computedScale(true);
+});
+
+// 监听画布模式切换（desktop / tablet / mobile），及时切换虚拟桌面基准宽度与缩放
+watch(
+  () => pageSchema.canvas?.mode,
+  () => {
+    computedScale(true);
+  },
+);
+
+// 监听用户手动缩放或禁用缩放切换，及时重算虚拟桌面高度补偿与滚动容器尺寸
+watch([canvasScale, disabledZoom], () => {
   updateScrollBoxStyle();
 });
 
@@ -232,13 +269,27 @@ watch(getCanvasAttribute, (newVal, oldVal) => {
  * 并相应地更新滚动容器和画布的样式。
  */
 function updateScrollBoxStyle() {
-  // 获取画布的宽度和高度，如果没有提供，则使用默认值
-  const canvasWidth = getCanvasAttribute.value.width || contentRectWidth;
-  const canvasHeight = getCanvasAttribute.value.height || contentRectHeight;
+  // 获取画布的宽度和高度，桌面端窄画布启用虚拟桌面宽度（1200px）避免挤压溢出
+  const canvasWidth = resolveEffectiveCanvasWidth();
+  const activeScale =
+    !disabledZoom.value && canvasScale.value > 0 && canvasScale.value < 1
+      ? canvasScale.value
+      : 1;
+  const canvasHeight =
+    getCanvasAttribute.value.height ||
+    (canvasWidth > contentRectWidth && activeScale < 1
+      ? Math.round(contentRectHeight / activeScale)
+      : contentRectHeight);
 
   // 更新滚动容器的样式，画布的尺寸和额外的宽度/高度
   const viewportW = width.value || containerWidth;
   const viewportH = height.value || containerHeight;
+  const nextLayoutKey = `${viewportW}|${viewportH}|${canvasWidth}|${canvasHeight}|${props.draggable}`;
+  if (nextLayoutKey === lastLayoutKey) {
+    return;
+  }
+  lastLayoutKey = nextLayoutKey;
+
   scrollBoxStyle.value = props.draggable
     ? {
         height: `${viewportH + canvasHeight}px`, // 滚动容器高度
@@ -270,9 +321,17 @@ function setScroll() {
   // 在下一个DOM更新循环后执行，确保所有DOM操作完成
   nextTick(() => {
     // 获取或计算画布宽度
-    const canvasWidth = getCanvasAttribute.value.width || contentRectWidth;
+    const canvasWidth = resolveEffectiveCanvasWidth();
+    const activeScale =
+      !disabledZoom.value && canvasScale.value > 0 && canvasScale.value < 1
+        ? canvasScale.value
+        : 1;
     // 获取或计算画布高度
-    const canvasHeight = getCanvasAttribute.value.height || contentRectHeight;
+    const canvasHeight =
+      getCanvasAttribute.value.height ||
+      (canvasWidth > contentRectWidth && activeScale < 1
+        ? Math.round(contentRectHeight / activeScale)
+        : contentRectHeight);
 
     // 计算画布中心的垂直坐标
     const scrollTop = canvasHeight / 2;
@@ -310,14 +369,24 @@ function computedScale(immediate = false) {
 
   // 如果画布缩放未被禁用
   if (!disabledZoom.value) {
-    // 如果画布的宽度为0，即没有内容
-    if (getCanvasAttribute.value.width === 0) {
-      // 设置画布缩放为默认值1
-      canvasScale.value = 1;
+    const explicitWidth = getCanvasAttribute.value.width;
+    const effectiveWidth = resolveEffectiveCanvasWidth();
+
+    if (explicitWidth === 0) {
+      if (effectiveWidth > contentRectWidth && effectiveWidth > 0) {
+        // 桌面端窄视口（< 1024px）：按虚拟 1200px 桌面宽度等比缩放并钳制在 [MIN_SCALE, 1]
+        const fitScale = (contentRectWidth - 20) / effectiveWidth;
+        canvasScale.value = Number(
+          Math.min(1, Math.max(MIN_SCALE, fitScale)).toFixed(4),
+        );
+      } else {
+        // 宽屏桌面原生 100% 铺满
+        canvasScale.value = 1;
+      }
     } else {
       // 计算画布应该缩放的比例，使其适应容器的宽度
       // 减去20是为了留出一定的边距，防止内容紧贴容器边缘
-      const scaleW = (contentRectWidth - 20) / getCanvasAttribute.value.width;
+      const scaleW = (contentRectWidth - 20) / explicitWidth;
 
       // 计算画布应该缩放的比例，使其适应容器的高度
       // 使用||运算符确保不会除以0，如果getCanvasAttribute.value.height不存在或为0，则使用draggableElRef.value的clientHeight或默认为1
@@ -340,8 +409,10 @@ function computedScale(immediate = false) {
         scale = Math.min(scaleW, scaleH);
       }
 
-      // 更新画布的缩放比例，但只有当计算的缩放比例在0.5到1.4之间时才进行更新,防止过度放大或缩小
-      scale < 1.4 && scale > 0.5 && (canvasScale.value = scale);
+      // 使用统一的 MIN_SCALE / MAX_SCALE 钳制缩放比例（修复 scale <= 0.5 被静默忽略的缺陷）
+      canvasScale.value = Number(
+        Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale)).toFixed(4),
+      );
     }
   }
   // 更新滚动区域的样式，根据新的容器尺寸和画布缩放

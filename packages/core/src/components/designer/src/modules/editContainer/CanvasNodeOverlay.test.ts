@@ -6,6 +6,8 @@ import { createPageManager } from '@aigen-designer/manager';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 // eslint-disable-next-line perfectionist/sort-imports
 import {
+  createCanvasModalContext,
+  DESIGN_CANVAS_MODAL_KEY,
   DESIGNER_CONTEXT_KEY,
   LINK_MODE_KEY,
   PAGE_MANAGER_KEY,
@@ -29,14 +31,137 @@ function makeRect(left: number, top: number, width: number, height: number) {
 
 describe('CanvasNodeOverlay 内部滚动与实时缩放同步', () => {
   afterEach(() => {
+    useStore().showEventBadges.value = false;
     vi.restoreAllMocks();
     document.body.innerHTML = '';
   });
 
+  it('默认 showEventBadges=false 时画布零事件角标，但关联模式仍正常渲染触发源与目标高亮', async () => {
+    const { canvasScale, disabledZoom, showEventBadges } = useStore();
+    canvasScale.value = 1;
+    disabledZoom.value = true;
+    showEventBadges.value = false;
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const flushRaf = () => {
+      const pending = rafCallbacks.splice(0, rafCallbacks.length);
+      for (const cb of pending) cb(0);
+    };
+
+    const editRangeEl = document.createElement('div');
+    editRangeEl.getBoundingClientRect = () => makeRect(0, 0, 1000, 600);
+    Object.defineProperty(editRangeEl, 'offsetWidth', {
+      configurable: true,
+      get: () => 1000,
+    });
+    Object.defineProperty(editRangeEl, 'scrollTop', {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+    Object.defineProperty(editRangeEl, 'scrollLeft', {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+
+    const srcEl = document.createElement('button');
+    srcEl.dataset.aigenId = 'src_btn';
+    srcEl.getBoundingClientRect = () => makeRect(20, 40, 80, 32);
+
+    const tgtEl = document.createElement('input');
+    tgtEl.dataset.aigenId = 'tgt_input';
+    tgtEl.getBoundingClientRect = () => makeRect(140, 40, 120, 32);
+
+    editRangeEl.append(srcEl, tgtEl);
+    document.body.append(editRangeEl);
+
+    const srcSchema = {
+      id: 'src_btn',
+      on: { click: [{ type: 'custom' }] },
+      props: {},
+      type: 'button',
+    };
+    const tgtSchema = {
+      id: 'tgt_input',
+      props: {},
+      type: 'input',
+    };
+
+    const linkState = reactive<{
+      active: boolean;
+      source: any;
+      target: any;
+    }>({
+      active: false,
+      source: null,
+      target: null,
+    });
+
+    const wrapper = mount(CanvasNodeOverlay, {
+      attachTo: editRangeEl,
+      global: {
+        provide: {
+          [DESIGNER_CONTEXT_KEY as symbol]: {
+            pageSchema: reactive({
+              methods: {},
+              reactiveRules: [],
+              schemas: [
+                { id: 'root', type: 'page', children: [srcSchema, tgtSchema] },
+              ],
+            }),
+          },
+          [LINK_MODE_KEY as symbol]: {
+            isActive: computed(() => linkState.active),
+            source: computed(() => linkState.source),
+            target: computed(() => linkState.target),
+          },
+          [PAGE_MANAGER_KEY as symbol]: createPageManager(),
+        },
+        stubs: {
+          AigenIcon: { template: '<span />' },
+          EventBadge: { template: '<div class="stub-badge" />' },
+        },
+      },
+      props: {
+        containerRef: editRangeEl,
+      },
+    });
+
+    await nextTick();
+    flushRaf();
+    await nextTick();
+
+    // 默认静默态：画布无任何角标与高亮框
+    expect(wrapper.findAll('.stub-badge')).toHaveLength(0);
+    expect(wrapper.findAll('.aigen-overlay-node-box')).toHaveLength(0);
+
+    // 激活关联模式：正常渲染触发源与目标高亮框，且不显示事件角标
+    linkState.active = true;
+    linkState.source = srcSchema;
+    linkState.target = tgtSchema;
+    await nextTick();
+    await nextTick();
+    flushRaf();
+    await nextTick();
+
+    expect(wrapper.findAll('.aigen-node--link-source')).toHaveLength(1);
+    expect(wrapper.findAll('.aigen-node--link-target')).toHaveLength(1);
+    expect(wrapper.findAll('.stub-badge')).toHaveLength(0);
+
+    wrapper.unmount();
+  });
+
   it('监听内部表格非冒泡 scroll 并使用实时渲染缩放比例同步徽标位置', async () => {
-    const { canvasScale, disabledZoom } = useStore();
+    const { canvasScale, disabledZoom, showEventBadges } = useStore();
     canvasScale.value = 0.5;
     disabledZoom.value = false;
+    showEventBadges.value = true;
 
     const rafCallbacks: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
@@ -198,6 +323,288 @@ describe('CanvasNodeOverlay 内部滚动与实时缩放同步', () => {
     fakeNow = 22_100;
     flushRaf();
     expect(rafCallbacks.length).toBe(0);
+
+    wrapper.unmount();
+  });
+
+  it('画布设计态弹窗展开时仅渲染栈顶弹窗子树徽标，隐藏被遮挡的背景画布徽标', async () => {
+    const { canvasScale, disabledZoom, showEventBadges } = useStore();
+    canvasScale.value = 1;
+    disabledZoom.value = true;
+    showEventBadges.value = true;
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const flushRaf = () => {
+      const pending = rafCallbacks.splice(0, rafCallbacks.length);
+      for (const cb of pending) cb(0);
+    };
+
+    const editRangeEl = document.createElement('div');
+    editRangeEl.getBoundingClientRect = () => makeRect(0, 0, 1000, 700);
+    Object.defineProperty(editRangeEl, 'offsetWidth', {
+      configurable: true,
+      get: () => 1000,
+    });
+    Object.defineProperty(editRangeEl, 'scrollTop', {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+    Object.defineProperty(editRangeEl, 'scrollLeft', {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+
+    const bgBtnEl = document.createElement('button');
+    bgBtnEl.dataset.aigenId = 'bg_btn';
+    bgBtnEl.getBoundingClientRect = () => makeRect(40, 60, 100, 32);
+
+    const modalBackdropEl = document.createElement('div');
+    modalBackdropEl.className = 'aigen-canvas-modal-backdrop';
+    modalBackdropEl.dataset.aigenId = 'edit_modal';
+    modalBackdropEl.getBoundingClientRect = () => makeRect(0, 0, 1000, 700);
+
+    const modalCardEl = document.createElement('div');
+    modalCardEl.dataset.aigenModalCard = '';
+    modalCardEl.getBoundingClientRect = () => makeRect(200, 100, 600, 400);
+
+    const modalBtnEl = document.createElement('button');
+    modalBtnEl.dataset.aigenId = 'modal_inner_btn';
+    modalBtnEl.getBoundingClientRect = () => makeRect(240, 180, 120, 32);
+
+    modalCardEl.append(modalBtnEl);
+    modalBackdropEl.append(modalCardEl);
+    editRangeEl.append(bgBtnEl, modalBackdropEl);
+    document.body.append(editRangeEl);
+
+    const canvasModal = createCanvasModalContext();
+    const bgBtnSchema = {
+      id: 'bg_btn',
+      on: { click: [{ type: 'custom' }] },
+      props: {},
+      type: 'button',
+    };
+    const modalBtnSchema = {
+      id: 'modal_inner_btn',
+      on: { click: [{ type: 'custom' }] },
+      props: {},
+      type: 'button',
+    };
+    const modalSchema = {
+      id: 'edit_modal',
+      on: { ok: [{ type: 'custom' }] },
+      props: {},
+      type: 'modal',
+      children: [modalBtnSchema],
+    };
+
+    const wrapper = mount(CanvasNodeOverlay, {
+      attachTo: editRangeEl,
+      global: {
+        provide: {
+          [DESIGN_CANVAS_MODAL_KEY as symbol]: canvasModal,
+          [DESIGNER_CONTEXT_KEY as symbol]: {
+            pageSchema: reactive({
+              methods: {},
+              reactiveRules: [],
+              schemas: [
+                {
+                  id: 'root',
+                  type: 'page',
+                  children: [bgBtnSchema, modalSchema],
+                },
+              ],
+            }),
+          },
+          [LINK_MODE_KEY as symbol]: {
+            isActive: computed(() => false),
+            source: computed(() => null),
+            target: computed(() => null),
+          },
+          [PAGE_MANAGER_KEY as symbol]: createPageManager(),
+        },
+        stubs: {
+          AigenIcon: { template: '<span />' },
+          EventBadge: {
+            props: ['schema'],
+            template: '<div class="stub-badge" :data-badge-id="schema.id" />',
+          },
+        },
+      },
+      props: {
+        containerRef: editRangeEl,
+      },
+    });
+
+    await nextTick();
+    await nextTick();
+    flushRaf();
+    await nextTick();
+
+    // 弹窗未展开：背景按钮徽标可见
+    expect(
+      wrapper
+        .findAll('.stub-badge')
+        .map((el) => el.attributes('data-badge-id')),
+    ).toContain('bg_btn');
+
+    // 展开弹窗：仅渲染栈顶弹窗及其内部节点徽标，背景按钮徽标被隐藏
+    canvasModal.openModal('edit_modal');
+    await nextTick();
+    await nextTick();
+    flushRaf();
+    await nextTick();
+
+    const openBadgeIds = wrapper
+      .findAll('.stub-badge')
+      .map((el) => el.attributes('data-badge-id'));
+    expect(openBadgeIds).not.toContain('bg_btn');
+    expect(openBadgeIds).toContain('edit_modal');
+    expect(openBadgeIds).toContain('modal_inner_btn');
+
+    // 关闭弹窗后恢复背景画布徽标
+    canvasModal.closeModal('edit_modal');
+    await nextTick();
+    await nextTick();
+    flushRaf();
+    await nextTick();
+
+    const closedBadgeIds = wrapper
+      .findAll('.stub-badge')
+      .map((el) => el.attributes('data-badge-id'));
+    expect(closedBadgeIds).toContain('bg_btn');
+
+    wrapper.unmount();
+  });
+
+  it('Audit P1#7：开启透视时跳过当前选中节点避免与选中操作条双徽标叠加', async () => {
+    const { canvasScale, disabledZoom, showEventBadges } = useStore();
+    canvasScale.value = 1;
+    disabledZoom.value = true;
+    showEventBadges.value = true;
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const flushRaf = () => {
+      const pending = rafCallbacks.splice(0, rafCallbacks.length);
+      for (const cb of pending) cb(0);
+    };
+
+    const editRangeEl = document.createElement('div');
+    editRangeEl.getBoundingClientRect = () => makeRect(0, 0, 1000, 600);
+    Object.defineProperty(editRangeEl, 'offsetWidth', {
+      configurable: true,
+      get: () => 1000,
+    });
+    Object.defineProperty(editRangeEl, 'scrollTop', {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+    Object.defineProperty(editRangeEl, 'scrollLeft', {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+
+    const btn1 = document.createElement('button');
+    btn1.dataset.aigenId = 'btn_selected';
+    btn1.getBoundingClientRect = () => makeRect(20, 20, 80, 32);
+
+    const btn2 = document.createElement('button');
+    btn2.dataset.aigenId = 'btn_other';
+    btn2.getBoundingClientRect = () => makeRect(120, 20, 80, 32);
+
+    editRangeEl.append(btn1, btn2);
+    document.body.append(editRangeEl);
+
+    const selectedSchema = {
+      id: 'btn_selected',
+      on: { click: [{ type: 'custom' }] },
+      props: {},
+      type: 'button',
+    };
+    const otherSchema = {
+      id: 'btn_other',
+      on: { click: [{ type: 'custom' }] },
+      props: {},
+      type: 'button',
+    };
+    const designerState = reactive<{ selectedNode: any }>({
+      selectedNode: selectedSchema,
+    });
+
+    const wrapper = mount(CanvasNodeOverlay, {
+      attachTo: editRangeEl,
+      global: {
+        provide: {
+          [DESIGNER_CONTEXT_KEY as symbol]: {
+            pageSchema: reactive({
+              methods: {},
+              reactiveRules: [],
+              schemas: [
+                {
+                  id: 'root',
+                  type: 'page',
+                  children: [selectedSchema, otherSchema],
+                },
+              ],
+            }),
+            state: designerState,
+          },
+          [LINK_MODE_KEY as symbol]: {
+            isActive: computed(() => false),
+            source: computed(() => null),
+            target: computed(() => null),
+          },
+          [PAGE_MANAGER_KEY as symbol]: createPageManager(),
+        },
+        stubs: {
+          AigenIcon: { template: '<span />' },
+          EventBadge: {
+            props: ['schema'],
+            template: '<div class="stub-badge" :data-badge-id="schema.id" />',
+          },
+        },
+      },
+      props: {
+        containerRef: editRangeEl,
+      },
+    });
+
+    await nextTick();
+    await nextTick();
+    flushRaf();
+    await nextTick();
+
+    const badgeIds = wrapper
+      .findAll('.stub-badge')
+      .map((el) => el.attributes('data-badge-id'));
+    expect(badgeIds).not.toContain('btn_selected');
+    expect(badgeIds).toContain('btn_other');
+
+    // 取消选中后，btn_selected 恢复在透视层显示
+    designerState.selectedNode = null;
+    await nextTick();
+    await nextTick();
+    flushRaf();
+    await nextTick();
+
+    const nextBadgeIds = wrapper
+      .findAll('.stub-badge')
+      .map((el) => el.attributes('data-badge-id'));
+    expect(nextBadgeIds).toContain('btn_selected');
+    expect(nextBadgeIds).toContain('btn_other');
 
     wrapper.unmount();
   });

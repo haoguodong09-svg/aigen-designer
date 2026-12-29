@@ -16,6 +16,7 @@ import {
   provide,
   useSlots,
   watch,
+  watchEffect,
 } from 'vue';
 
 import { AigenBaseLoader, AigenNode } from '@aigen-designer/base-ui';
@@ -93,7 +94,10 @@ const {
 watch(
   [() => props.pageSchema, () => props.tableView],
   () => {
-    if (!props.pageSchema?.schemas?.length) return;
+    if (!props.pageSchema?.schemas?.length) {
+      pageManager.pageSchema.css = '';
+      return;
+    }
     const newSchema = deepClone(props.pageSchema);
 
     migrateComponentProps(newSchema, true);
@@ -147,10 +151,19 @@ provideBuilderDisabled(computed(() => props.disabled));
 provideBuilderReadonly(computed(() => props.readonly));
 provide(BUILDER_KEY, {
   fieldStateMap: computed(() => {
-    //  将fieldStates转换对象类型
+    // 将 fieldStates 转换对象类型；支持可选 formName 作用域键 `${formName}:${field}`，
+    // 未指定 formName（或为 'default'）时保持裸 field 键以兼容存量用法
     const fieldStateMap: FieldStateMap = {};
     props.fieldStates?.forEach((fieldState) => {
-      fieldStateMap[fieldState.field] = fieldState;
+      const rawFormName =
+        typeof fieldState.formName === 'string'
+          ? fieldState.formName.trim()
+          : '';
+      const key =
+        rawFormName && rawFormName !== 'default'
+          ? `${rawFormName}:${fieldState.field}`
+          : fieldState.field;
+      fieldStateMap[key] = fieldState;
     });
     return fieldStateMap;
   }),
@@ -167,11 +180,38 @@ provide(FORM_INSTANCES_KEY, formInstances);
 
 let isUnmounted = false;
 let stopReadyWatch: (() => void) | null = null;
+let pageStyleEl: HTMLStyleElement | null = null;
+
+// 统一在 AigenBuilder 内管理 pageSchema.css 注入与回收，确保独立运行态、
+// 独立预览页与同页降级预览均只有唯一真相源，避免多处重复注入 <style>
+watchEffect(() => {
+  if (typeof document === 'undefined') return;
+  const cssText = props.pageSchema?.schemas?.length
+    ? (pageManager.pageSchema.css ?? '')
+    : '';
+  if (!cssText.trim()) {
+    if (pageStyleEl) {
+      pageStyleEl.remove();
+      pageStyleEl = null;
+    }
+    return;
+  }
+  if (!pageStyleEl) {
+    pageStyleEl = document.createElement('style');
+    pageStyleEl.dataset.aigenPageCss = 'builder';
+    document.head.append(pageStyleEl);
+  }
+  pageStyleEl.textContent = cssText;
+});
 
 onBeforeUnmount(() => {
   isUnmounted = true;
   stopReadyWatch?.();
   stopReadyWatch = null;
+  if (pageStyleEl) {
+    pageStyleEl.remove();
+    pageStyleEl = null;
+  }
 });
 
 /**
@@ -251,7 +291,7 @@ defineExpose({
   <Suspense v-else @resolve="handleReady">
     <template #default>
       <div
-        class="aigen-builder-main aigen-scoped"
+        class="aigen-builder-main aigen-scoped aigen-render-scope"
         :class="{
           'aigen-readonly': props.readonly,
           'aigen-table-view': props.tableView,

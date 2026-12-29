@@ -11,7 +11,7 @@ import { pluginManager } from '@aigen-designer/manager';
 
 const Select = pluginManager.component.get('select');
 
-const { canvasScale, disabledZoom } = useStore();
+const { canvasScale, disabledZoom, showEventBadges } = useStore();
 const designer = useDesignerContext();
 const linkMode = useLinkMode();
 const pageSchema = designer.pageSchema;
@@ -56,11 +56,21 @@ const actionOptions = computed(() => {
       title: '重做',
     },
     {
-      active: true,
       divider: true,
       icon: 'icon--aigen--account-tree-outline-rounded',
+      isActive: () => linkMode.isActive.value,
       on: () => linkMode.toggle(),
       title: '关联模式（快捷键 L）',
+    },
+    {
+      icon: 'icon--behavior--thunderbolt',
+      isActive: () => showEventBadges.value,
+      on: () => {
+        showEventBadges.value = !showEventBadges.value;
+      },
+      title: showEventBadges.value
+        ? '关闭画布行为角标透视'
+        : '行为透视：在画布上临时显示所有事件/联动角标',
     },
     {
       divider: true,
@@ -282,8 +292,7 @@ function handleSetCanvas(type: string) {
             class="aigen-action-item h-90% px-10px flex cursor-pointer items-center text-base"
             :class="{
               disabled: action.disabled,
-              'aigen-action-item--active':
-                action.active && linkMode.isActive.value,
+              'aigen-action-item--active': Boolean(action.isActive?.()),
             }"
             @click="action.on"
           >
