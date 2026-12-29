@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { defineComponent, h, nextTick, ref } from 'vue';
 import { mount } from '@vue/test-utils';
+import { defineComponent, h, nextTick, ref } from 'vue';
 
+import { describe, expect, it } from 'vitest';
+
+// 必须在 @aigen-designer/hooks 之前加载，避免循环 barrel 初始化异常
 import '@aigen-designer/manager';
+// eslint-disable-next-line perfectionist/sort-imports
 import {
   provideCanvasModalContext,
   provideInEditCanvas,
@@ -26,13 +29,13 @@ describe('antd modal 适配器设计态与运行态行为', () => {
           h(
             Modal,
             {
-              'data-aigen-id': 'modal_1',
               componentSchema: {
                 id: 'modal_1',
                 label: '编辑用户',
                 props: { width: '560px' },
                 type: 'modal',
               },
+              'data-aigen-id': 'modal_1',
             },
             {
               'edit-node': () =>
@@ -54,6 +57,9 @@ describe('antd modal 适配器设计态与运行态行为', () => {
     expect((card.element as HTMLElement).style.width).toBe('560px');
     expect(wrapper.text()).toContain('编辑用户');
     expect(wrapper.find('.mock-edit-slot').text()).toBe('拖放区内容');
+    const canvasBody = wrapper.find('.aigen-canvas-modal-body');
+    expect(canvasBody.classes()).toContain('aigen-scoped');
+    expect(canvasBody.classes()).toContain('aigen-render-scope');
 
     await wrapper.find('.aigen-canvas-modal-close').trigger('click');
     await nextTick();
@@ -68,13 +74,13 @@ describe('antd modal 适配器设计态与运行态行为', () => {
       setup() {
         return () =>
           h(Modal, {
-            ref: modalRef,
             componentSchema: {
               id: 'modal_rt',
               label: '运行态弹窗',
               props: { defaultOpen: false },
               type: 'modal',
             },
+            ref: modalRef,
           });
       },
     });
@@ -102,13 +108,13 @@ describe('antd modal 适配器设计态与运行态行为', () => {
       setup() {
         return () =>
           h(Modal, {
-            ref: modalRef,
             componentSchema: {
               id: 'modal_del',
               label: '删除确认',
               props: { defaultOpen: false },
               type: 'modal',
             },
+            ref: modalRef,
           });
       },
     });
@@ -129,6 +135,10 @@ describe('antd modal 适配器设计态与运行态行为', () => {
       const modalEl = document.body.querySelector('.ant-modal');
       expect(modalEl).toBeTruthy();
       expect((modalEl as HTMLElement).style.display).not.toBe('none');
+      const modalMain = document.body.querySelector('.aigen-modal-main');
+      expect(modalMain).toBeTruthy();
+      expect(modalMain?.classList.contains('aigen-scoped')).toBe(true);
+      expect(modalMain?.classList.contains('aigen-render-scope')).toBe(true);
       expect(document.body.querySelector('.ant-zoom-enter-start')).toBeNull();
       expect(document.body.querySelector('.ant-fade-enter-start')).toBeNull();
 
@@ -155,6 +165,74 @@ describe('antd modal 适配器设计态与运行态行为', () => {
       expect(document.body.querySelector('.ant-zoom-enter-start')).toBeNull();
     } finally {
       wrapper.unmount();
+    }
+  });
+
+  it('只读详情弹窗双「关闭」文案自动收敛为单按钮，且支持 hideConfirm / buttonProps 与空 footer 省略', async () => {
+    const detailRef = ref<any>(null);
+    const DetailHost = defineComponent({
+      setup() {
+        return () =>
+          h(Modal, {
+            componentSchema: {
+              id: 'modal_detail_readonly',
+              label: '订单详情',
+              props: {
+                cancelText: '关闭',
+                defaultOpen: true,
+                okText: '关闭',
+              },
+              type: 'modal',
+            },
+            ref: detailRef,
+          });
+      },
+    });
+
+    const detailWrapper = mount(DetailHost, {
+      attachTo: document.body,
+      global: { stubs: { transition: false } },
+    });
+    try {
+      await nextTick();
+      await new Promise((r) => setTimeout(r, 20));
+      const footerBtns = document.body.querySelectorAll(
+        '.aigen-modal-footer button',
+      );
+      expect(footerBtns).toHaveLength(1);
+      expect(footerBtns[0]?.textContent?.replaceAll(/\s+/g, '')).toBe('关闭');
+    } finally {
+      detailWrapper.unmount();
+    }
+
+    const HiddenFooterHost = defineComponent({
+      setup() {
+        return () =>
+          h(Modal, {
+            componentSchema: {
+              id: 'modal_hidden_btns',
+              label: '无按钮弹窗',
+              props: {
+                cancelButtonProps: { style: { display: 'none' } },
+                defaultOpen: true,
+                hideConfirm: true,
+              },
+              type: 'modal',
+            },
+          });
+      },
+    });
+    const hiddenWrapper = mount(HiddenFooterHost, {
+      attachTo: document.body,
+      global: { stubs: { transition: false } },
+    });
+    try {
+      await nextTick();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(document.body.querySelector('.ant-modal')).toBeTruthy();
+      expect(document.body.querySelector('.aigen-modal-footer')).toBeNull();
+    } finally {
+      hiddenWrapper.unmount();
     }
   });
 });

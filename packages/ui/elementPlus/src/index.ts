@@ -30,11 +30,14 @@ import Radio from './radio';
 import Row from './row';
 import Select from './select';
 import Slider from './slider';
+import Statistic from './statistic';
 import Switch from './switch';
 import TabsPane from './tab-pane';
+import Table from './table';
 import Tabs from './tabs';
 import Textarea from './textarea';
 import TimePicker from './time-picker';
+import TreeTable from './tree-table';
 import UploadFile from './upload-file';
 import UploadImage from './upload-image';
 
@@ -129,6 +132,9 @@ export function setupElementPlus(
     Modal,
     Tabs,
     TabsPane,
+    Statistic,
+    Table,
+    TreeTable,
   ];
 
   componentArray.forEach((item) => {
@@ -142,6 +148,18 @@ export function setupElementPlus(
     pluginManager.component.register(resolvedConfig);
     pluginManager.component.addBaseComponentType(item.defaultSchema.type);
   });
+
+  // 扩展组件分组顺序（与 Antd 适配器保持一致）
+  pluginManager.component.setSortedGroups([
+    '基础元素',
+    '表单',
+    '布局',
+    '数据展示',
+    '反馈',
+    '导航',
+    '高级',
+    '其他',
+  ]);
 
   // 注册全局提示函数
   pluginManager.global.$message = {

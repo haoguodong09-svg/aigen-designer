@@ -12,31 +12,50 @@ defineOptions({
 
 const props = withDefaults(
   defineProps<{
-    cancelText?: string;
+    cancelButtonProps?: Record<string, any>;
+    cancelText?: null | string;
     componentSchema?: ComponentSchema;
     defaultOpen?: boolean;
+    destroyOnClose?: boolean;
     footer?: boolean;
+    hideCancel?: boolean;
     hideConfirm?: boolean;
-    okText?: string;
+    okButtonProps?: Record<string, any>;
+    okText?: null | string;
     open?: boolean;
+    showCancel?: boolean;
+    showOk?: boolean;
     visible?: boolean;
     width?: string;
   }>(),
   {
+    cancelButtonProps: undefined,
     cancelText: '关闭',
     componentSchema: () => ({
       type: 'modal',
     }),
-    defaultOpen: false,
+    defaultOpen: undefined,
+    destroyOnClose: undefined,
     footer: true,
+    hideCancel: undefined,
+    hideConfirm: undefined,
+    okButtonProps: undefined,
     okText: '确定',
     open: undefined,
+    showCancel: undefined,
+    showOk: undefined,
     visible: undefined,
     width: undefined,
   },
 );
 
-const emits = defineEmits(['ok', 'close', 'update:modelValue', 'update:open']);
+const emits = defineEmits([
+  'ok',
+  'close',
+  'afterClose',
+  'update:modelValue',
+  'update:open',
+]);
 const attrs = useAttrs();
 const slots = useSlots();
 
@@ -53,14 +72,20 @@ const {
   isDesignerShell,
   isInteractiveCanvasMode,
   open,
+  resolvedCancelButtonProps,
   resolvedCancelText,
   resolvedFooter,
   resolvedMaskClosable,
+  resolvedOkButtonProps,
   resolvedOkText,
+  resolvedShowCancel,
+  resolvedShowFooter,
+  resolvedShowOk,
   resolvedTitle,
   resolvedWidth,
   setConfirmLoading,
   setTitle,
+  teleportContainer,
   toggle,
   updateModelValue,
   visible,
@@ -68,25 +93,76 @@ const {
   attrs,
   emit: emits,
   props,
+  slots,
 });
+
+const resolvedDestroyOnClose = computed(() => {
+  if (props.destroyOnClose !== undefined) {
+    return props.destroyOnClose;
+  }
+  const attrVal = attrs.destroyOnClose ?? attrs['destroy-on-close'];
+  if (typeof attrVal === 'boolean') {
+    return attrVal;
+  }
+  const schemaVal =
+    props.componentSchema?.props?.destroyOnClose ??
+    props.componentSchema?.props?.['destroy-on-close'];
+  if (typeof schemaVal === 'boolean') {
+    return schemaVal;
+  }
+  return true;
+});
+
+function handleAfterClose() {
+  const propAfterClose = (attrs as Record<string, any>).afterClose;
+  if (typeof propAfterClose === 'function') {
+    propAfterClose();
+  }
+  emits('afterClose');
+}
 
 const getProps = computed<Record<string, any>>(() => {
   const {
+    afterClose: _afterClose,
+    'cancel-button-props': _cancelBtnPropsKebab,
+    'cancel-text': _cancelTextKebab,
+    cancelButtonProps: _cancelBtnProps,
+    cancelText: _cancelText,
     'data-aigen-id': _dataId,
+    'destroy-on-close': _destroyKebab,
+    destroyOnClose: _destroyCamel,
+    'hide-cancel': _hideCancelKebab,
+    'hide-confirm': _hideConfirmKebab,
+    hideCancel: _hideCancel,
+    hideConfirm: _hideConfirm,
     modelValue: _mv,
+    'ok-button-props': _okBtnPropsKebab,
+    'ok-text': _okTextKebab,
+    okButtonProps: _okBtnProps,
+    okText: _okText,
+    onAfterClose: _onAfterClose,
     open: _open,
+    'show-cancel': _showCancelKebab,
+    'show-ok': _showOkKebab,
+    showCancel: _showCancel,
+    showOk: _showOk,
     visible: _visible,
     ...restAttrs
   } = attrs as Record<string, any>;
 
+  const interactiveTarget = isInteractiveCanvasMode.value
+    ? teleportContainer.value
+    : undefined;
+
   return {
     ...restAttrs,
+    'append-to': interactiveTarget || 'body',
     'append-to-body': !isInteractiveCanvasMode.value,
     class: isDesignerShell.value
-      ? 'aigen-el-modal aigen-scoped'
-      : 'aigen-el-modal-runtime aigen-scoped',
+      ? 'aigen-el-modal aigen-scoped aigen-render-scope'
+      : 'aigen-el-modal-runtime aigen-scoped aigen-render-scope',
     'close-on-click-modal': resolvedMaskClosable.value,
-    'destroy-on-close': true,
+    'destroy-on-close': resolvedDestroyOnClose.value,
     'modal-class': isInteractiveCanvasMode.value
       ? 'aigen-el-modal-overlay'
       : undefined,
@@ -98,13 +174,21 @@ const getProps = computed<Record<string, any>>(() => {
 
 const children = computed(() => props.componentSchema?.children ?? []);
 const headerSlotNodes = computed(
-  () => props.componentSchema?.slots?.header ?? [],
+  () =>
+    props.componentSchema?.slots?.header ??
+    props.componentSchema?.slots?.title ??
+    [],
 );
 const footerSlotNodes = computed(
   () => props.componentSchema?.slots?.footer ?? [],
 );
 const hasHeaderSlot = computed(() =>
-  Boolean(slots.header || props.componentSchema?.slots?.header),
+  Boolean(
+    slots.header ||
+      slots.title ||
+      props.componentSchema?.slots?.header ||
+      props.componentSchema?.slots?.title,
+  ),
 );
 const hasFooterSlot = computed(() =>
   Boolean(slots.footer || props.componentSchema?.slots?.footer),
@@ -129,7 +213,7 @@ defineExpose({
     <div
       :data-aigen-id="attrs['data-aigen-id']"
       class="aigen-canvas-modal-backdrop"
-      :style="{ zIndex: 50 + Math.max(0, canvasModalDepth) }"
+      :style="{ zIndex: 1010 + Math.max(0, canvasModalDepth) }"
     >
       <div
         data-aigen-modal-card
@@ -138,13 +222,17 @@ defineExpose({
       >
         <div class="aigen-canvas-modal-header">
           <div class="aigen-canvas-modal-title">
-            <slot v-if="hasHeaderSlot" name="header">
-              <slot
-                v-for="node in headerSlotNodes"
-                name="node"
-                :component-schema="node"
-              ></slot>
-            </slot>
+            <template v-if="hasHeaderSlot">
+              <slot v-if="slots.header" name="header"></slot>
+              <slot v-else-if="slots.title" name="title"></slot>
+              <template v-else>
+                <slot
+                  v-for="node in headerSlotNodes"
+                  name="node"
+                  :component-schema="node"
+                ></slot>
+              </template>
+            </template>
             <span v-else>{{ resolvedTitle || '模态框' }}</span>
           </div>
           <button
@@ -156,7 +244,7 @@ defineExpose({
             ×
           </button>
         </div>
-        <div class="aigen-canvas-modal-body aigen-scoped">
+        <div class="aigen-canvas-modal-body aigen-scoped aigen-render-scope">
           <slot>
             <slot name="edit-node">
               <template v-if="children.length > 0">
@@ -180,8 +268,17 @@ defineExpose({
         </div>
         <div v-else-if="resolvedFooter" class="aigen-canvas-modal-footer">
           <div class="aigen-el-modal-footer">
-            <ElButton>{{ resolvedCancelText }}</ElButton>
-            <ElButton v-if="!props.hideConfirm" type="primary">
+            <ElButton
+              v-if="resolvedShowCancel"
+              v-bind="resolvedCancelButtonProps"
+            >
+              {{ resolvedCancelText }}
+            </ElButton>
+            <ElButton
+              v-if="resolvedShowOk"
+              type="primary"
+              v-bind="resolvedOkButtonProps"
+            >
               {{ resolvedOkText }}
             </ElButton>
           </div>
@@ -199,15 +296,22 @@ defineExpose({
   ></span>
 
   <!-- 运行态 / 交互演练态 / 设计器内置弹窗壳 -->
-  <ElDialog v-else v-bind="getProps" @update:model-value="updateModelValue">
+  <ElDialog
+    v-else
+    v-bind="getProps"
+    @closed="handleAfterClose"
+    @update:model-value="updateModelValue"
+  >
     <template v-if="hasHeaderSlot" #header>
-      <slot name="header">
+      <slot v-if="slots.header" name="header"></slot>
+      <slot v-else-if="slots.title" name="title"></slot>
+      <template v-else>
         <slot
           v-for="node in headerSlotNodes"
           name="node"
           :component-schema="node"
         ></slot>
-      </slot>
+      </template>
     </template>
     <slot>
       <slot name="edit-node">
@@ -220,7 +324,7 @@ defineExpose({
         </template>
       </slot>
     </slot>
-    <template v-if="hasFooterSlot || resolvedFooter" #footer>
+    <template v-if="resolvedShowFooter" #footer>
       <div class="aigen-el-modal-footer">
         <slot v-if="hasFooterSlot" name="footer">
           <slot
@@ -230,11 +334,18 @@ defineExpose({
           ></slot>
         </slot>
         <template v-else>
-          <ElButton @click="handleClose">{{ resolvedCancelText }}</ElButton>
           <ElButton
-            v-if="!props.hideConfirm"
+            v-if="resolvedShowCancel"
+            v-bind="resolvedCancelButtonProps"
+            @click="handleClose"
+          >
+            {{ resolvedCancelText }}
+          </ElButton>
+          <ElButton
+            v-if="resolvedShowOk"
             :loading="confirmLoading"
             type="primary"
+            v-bind="resolvedOkButtonProps"
             @click="handleOk"
           >
             {{ resolvedOkText }}

@@ -104,7 +104,6 @@ export default {
       showHeader: true,
       showSorterTooltip: true,
       size: 'middle',
-      tableLayout: 'auto',
       childrenColumnName: 'children',
     },
     slots: {

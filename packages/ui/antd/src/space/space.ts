@@ -4,6 +4,7 @@ import type { PropType } from 'vue';
 
 import { computed, defineComponent, h, renderSlot } from 'vue';
 
+import { normalizeStyleObject } from '@aigen-designer/utils';
 import { Space } from 'ant-design-vue';
 
 export default defineComponent({
@@ -39,7 +40,7 @@ export default defineComponent({
             minHeight: '32px',
             width:
               spaceProps.value.direction === 'vertical' ? '100%' : undefined,
-            ...spaceProps.value.style,
+            ...normalizeStyleObject(spaceProps.value.style),
           },
         },
         {

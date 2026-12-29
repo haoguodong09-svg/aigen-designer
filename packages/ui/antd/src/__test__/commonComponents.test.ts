@@ -1,29 +1,30 @@
 import { mount } from '@vue/test-utils';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { h } from 'vue';
 
 import { createPluginManager } from '@aigen-designer/manager';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { setupAntd } from '../index';
 import AigenAlert from '../alert/alert.vue';
 import AigenBadge from '../badge/badge.vue';
-import AigenBreadcrumb from '../breadcrumb/breadcrumb.vue';
 import BreadcrumbConfig from '../breadcrumb';
-import AigenCollapse from '../collapse/collapse';
+import AigenBreadcrumb from '../breadcrumb/breadcrumb.vue';
+import AigenCard from '../card/card';
 import CollapseConfig from '../collapse';
-import AigenDescriptions from '../descriptions/descriptions.vue';
+import AigenCollapse from '../collapse/collapse';
 import DescriptionsConfig from '../descriptions';
-import AigenEmpty from '../empty/empty.vue';
+import AigenDescriptions from '../descriptions/descriptions.vue';
 import EmptyConfig from '../empty';
-import AigenSpace from '../space/space';
+import AigenEmpty from '../empty/empty.vue';
+import { setupAntd } from '../index';
 import SpaceConfig from '../space';
-import AigenStatistic from '../statistic/statistic.vue';
+import AigenSpace from '../space/space';
 import StatisticConfig from '../statistic';
-import AigenSteps from '../steps/steps.vue';
+import AigenStatistic from '../statistic/statistic.vue';
 import StepsConfig from '../steps';
+import AigenSteps from '../steps/steps.vue';
 import AigenTable from '../table/table.vue';
-import AigenTree from '../tree/tree.vue';
 import TreeConfig from '../tree';
+import AigenTree from '../tree/tree.vue';
 
 beforeAll(() => {
   if (!window.matchMedia) {
@@ -294,5 +295,51 @@ describe('antd 高频常用组件注册与渲染', () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('statistic 在 Card 与 Space 容器中均正常渲染完整值 title 提示与防溢出包装', () => {
+    const statSchema = {
+      id: 'stat_kpi',
+      props: {
+        groupSeparator: ',',
+        precision: 2,
+        prefix: '¥',
+        title: '今日成交额',
+        value: 1_289_650.5,
+      },
+      type: 'statistic',
+    };
+
+    const cardWrapper = mount(AigenCard, {
+      props: {
+        componentSchema: {
+          id: 'card_kpi',
+          label: '核心指标',
+          type: 'card',
+          children: [statSchema],
+        },
+      },
+      slots: {
+        node: ({ componentSchema }: { componentSchema: any }) =>
+          h(AigenStatistic, { componentSchema }),
+      },
+    });
+    const cardStatBox = cardWrapper.find('.aigen-statistic-box');
+    expect(cardStatBox.exists()).toBe(true);
+    expect(cardStatBox.attributes('title')).toBe('¥ 1,289,650.50');
+    expect(cardWrapper.find('.ant-statistic-title').text()).toBe('今日成交额');
+    cardWrapper.unmount();
+
+    const spaceWrapper = mount(AigenSpace, {
+      props: { componentSchema: SpaceConfig.defaultSchema },
+      slots: {
+        'edit-node': () => [h(AigenStatistic, { componentSchema: statSchema })],
+      },
+    });
+    const spaceStatBox = spaceWrapper.find('.aigen-statistic-box');
+    expect(spaceStatBox.exists()).toBe(true);
+    expect(spaceStatBox.attributes('title')).toBe('¥ 1,289,650.50');
+    expect(spaceWrapper.find('.ant-statistic-content-prefix').text()).toBe('¥');
+    spaceWrapper.unmount();
   });
 });

@@ -1,13 +1,12 @@
 import { mount } from '@vue/test-utils';
-import { h, nextTick, reactive } from 'vue';
-
-import { Input } from 'ant-design-vue';
-import { describe, expect, it, vi } from 'vitest';
+import { h, nextTick, reactive, ref, toRaw } from 'vue';
 
 // 必须在 @aigen-designer/hooks 之前加载，避免循环 barrel 初始化异常
-import '@aigen-designer/manager';
+import { createPageManager } from '@aigen-designer/manager';
+import { Input } from 'ant-design-vue';
+import { describe, expect, it, vi } from 'vitest';
 // eslint-disable-next-line perfectionist/sort-imports
-import { PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
+import { FORM_INSTANCES_KEY, PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
 
 import AigenFormItem from '../form-item/formItem.vue';
 import AigenForm from './form.vue';
@@ -162,6 +161,97 @@ describe('aigenForm model binding isolation', () => {
     await nextTick();
     expect(outerItem.classes()).not.toContain('ant-form-item-has-error');
 
+    wrapper.unmount();
+  });
+
+  it('auto-scopes unnamed multi-form instances via effectiveFormName and cleans up formInstances on unmount', async () => {
+    const pageManager = createPageManager();
+    const formInstances = ref<Record<string, any>>({});
+    const queryFormSchema = { id: 'form_query', props: {}, type: 'form' };
+    const orderFormSchema = { id: 'form_order', props: {}, type: 'form' };
+    pageManager.setPageSchema({
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [queryFormSchema, orderFormSchema],
+        },
+      ],
+    });
+
+    const mountUnnamed = (schema: typeof queryFormSchema) =>
+      mount(AigenForm, {
+        global: {
+          provide: {
+            [FORM_INSTANCES_KEY as symbol]: formInstances,
+            [PAGE_MANAGER_KEY as symbol]: pageManager,
+          },
+        },
+        props: { componentSchema: schema },
+        slots: {
+          'edit-node': () =>
+            h(
+              AigenFormItem,
+              { field: 'orderNo', label: '订单编号' },
+              { default: () => h(Input) },
+            ),
+        },
+      });
+
+    const wQuery = mountUnnamed(queryFormSchema);
+    const wOrder = mountUnnamed(orderFormSchema);
+    await nextTick();
+
+    // 两个未命名表单自动按 id 隔离到独立作用域与 formInstances 键
+    expect(Object.keys(formInstances.value).sort()).toEqual([
+      'form_order',
+      'form_query',
+    ]);
+    (wQuery.vm as any).setData({ orderNo: 'Q-001' });
+    (wOrder.vm as any).setData({ orderNo: 'SO-999' });
+    expect((wQuery.vm as any).getData().orderNo).toBe('Q-001');
+    expect((wOrder.vm as any).getData().orderNo).toBe('SO-999');
+
+    // 卸载时清理自身 formInstances 槽位，不影响另一表单
+    wOrder.unmount();
+    expect(formInstances.value.form_order).toBeUndefined();
+    expect(formInstances.value.form_query).toBeDefined();
+
+    // 若槽位已被更新实例替换，旧实例卸载不得误删新实例
+    const replacementSentinel = { sentinel: true };
+    formInstances.value.form_query = replacementSentinel;
+    wQuery.unmount();
+    expect(toRaw(formInstances.value.form_query)).toBe(replacementSentinel);
+  });
+
+  it('非 replace setData 走 pageManager.setFormData 克隆隔离，外部修改源数组不污染 formData', async () => {
+    const pageManager = createPageManager();
+    const formSchema = {
+      id: 'form_clone',
+      props: { name: 'cloneForm' },
+      type: 'form',
+    };
+    pageManager.setPageSchema({
+      schemas: [{ id: 'root', type: 'page', children: [formSchema] }],
+    });
+
+    const wrapper = mount(AigenForm, {
+      global: {
+        provide: {
+          [PAGE_MANAGER_KEY as symbol]: pageManager,
+        },
+      },
+      props: { componentSchema: formSchema },
+    });
+    await nextTick();
+
+    const sourceItems = [{ name: 'SKU-1', qty: 2 }];
+    (wrapper.vm as any).setData({ items: sourceItems });
+    sourceItems.push({ name: 'SKU-2', qty: 5 });
+
+    expect((wrapper.vm as any).getData().items).toEqual([
+      { name: 'SKU-1', qty: 2 },
+    ]);
     wrapper.unmount();
   });
 });

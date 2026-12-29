@@ -12,29 +12,40 @@ defineOptions({
 
 const props = withDefaults(
   defineProps<{
-    cancelText?: string;
+    cancelButtonProps?: Record<string, any>;
+    cancelText?: null | string;
     componentSchema?: ComponentSchema;
     defaultOpen?: boolean;
     destroyOnClose?: boolean;
     fixedHeight?: boolean;
     footer?: boolean;
+    hideCancel?: boolean;
     hideConfirm?: boolean;
-    okText?: string;
+    okButtonProps?: Record<string, any>;
+    okText?: null | string;
     open?: boolean;
+    showCancel?: boolean;
+    showOk?: boolean;
     visible?: boolean;
     width?: string;
   }>(),
   {
+    cancelButtonProps: undefined,
     cancelText: '关闭',
     componentSchema: () => ({
       type: 'modal',
     }),
-    defaultOpen: false,
+    defaultOpen: undefined,
     destroyOnClose: undefined,
     fixedHeight: true,
     footer: true,
+    hideCancel: undefined,
+    hideConfirm: undefined,
+    okButtonProps: undefined,
     okText: '确定',
     open: undefined,
+    showCancel: undefined,
+    showOk: undefined,
     visible: undefined,
     width: undefined,
   },
@@ -65,10 +76,15 @@ const {
   isDesignerShell,
   isInteractiveCanvasMode,
   open,
+  resolvedCancelButtonProps,
   resolvedCancelText,
   resolvedFooter,
   resolvedMaskClosable,
+  resolvedOkButtonProps,
   resolvedOkText,
+  resolvedShowCancel,
+  resolvedShowFooter,
+  resolvedShowOk,
   resolvedTitle,
   resolvedWidth,
   setConfirmLoading,
@@ -81,6 +97,7 @@ const {
   attrs,
   emit: emits,
   props,
+  slots,
 });
 
 const designerDialogStyle = {
@@ -114,12 +131,24 @@ const resolvedDestroyOnClose = computed(() => {
 const getProps = computed<Record<string, any>>(() => {
   const {
     afterClose: propAfterClose,
+    'cancel-button-props': _cancelBtnKebab,
+    cancelButtonProps: _cancelBtnCamel,
     'data-aigen-id': _dataId,
     'destroy-on-close': _destroyKebab,
     destroyOnClose: _destroyCamel,
+    'hide-cancel': _hideCancelKebab,
+    'hide-confirm': _hideConfirmKebab,
+    hideCancel: _hideCancelCamel,
+    hideConfirm: _hideConfirmCamel,
     modelValue: _mv,
+    'ok-button-props': _okBtnKebab,
+    okButtonProps: _okBtnCamel,
     onAfterClose: _onAfterClose,
     open: _open,
+    'show-cancel': _showCancelKebab,
+    'show-ok': _showOkKebab,
+    showCancel: _showCancelCamel,
+    showOk: _showOkCamel,
     visible: _visible,
     ...restAttrs
   } = attrs as Record<string, any>;
@@ -209,7 +238,7 @@ defineExpose({
     <div
       :data-aigen-id="attrs['data-aigen-id']"
       class="aigen-canvas-modal-backdrop"
-      :style="{ zIndex: 50 + Math.max(0, canvasModalDepth) }"
+      :style="{ zIndex: 1010 + Math.max(0, canvasModalDepth) }"
     >
       <div
         data-aigen-modal-card
@@ -236,7 +265,7 @@ defineExpose({
             ×
           </button>
         </div>
-        <div class="aigen-canvas-modal-body aigen-scoped">
+        <div class="aigen-canvas-modal-body aigen-scoped aigen-render-scope">
           <slot>
             <slot name="edit-node">
               <slot
@@ -256,10 +285,22 @@ defineExpose({
             ></slot>
           </slot>
         </div>
-        <div v-else-if="resolvedFooter" class="aigen-canvas-modal-footer">
+        <div
+          v-else-if="resolvedShowFooter && resolvedFooter"
+          class="aigen-canvas-modal-footer"
+        >
           <Space align="end">
-            <Button>{{ resolvedCancelText }}</Button>
-            <Button v-if="!props.hideConfirm" type="primary">
+            <Button
+              v-if="resolvedShowCancel"
+              v-bind="resolvedCancelButtonProps"
+            >
+              {{ resolvedCancelText }}
+            </Button>
+            <Button
+              v-if="resolvedShowOk"
+              type="primary"
+              v-bind="resolvedOkButtonProps"
+            >
               {{ resolvedOkText }}
             </Button>
           </Space>
@@ -287,7 +328,7 @@ defineExpose({
         ></slot>
       </slot>
     </template>
-    <div class="aigen-modal-main aigen-scoped">
+    <div class="aigen-modal-main aigen-scoped aigen-render-scope">
       <slot>
         <slot name="edit-node">
           <slot
@@ -307,13 +348,23 @@ defineExpose({
         ></slot>
       </slot>
     </div>
-    <div v-else-if="resolvedFooter" class="aigen-modal-footer">
+    <div
+      v-else-if="resolvedShowFooter && resolvedFooter"
+      class="aigen-modal-footer"
+    >
       <Space align="end">
-        <Button @click="handleClose">{{ resolvedCancelText }}</Button>
         <Button
-          v-if="!props.hideConfirm"
+          v-if="resolvedShowCancel"
+          v-bind="resolvedCancelButtonProps"
+          @click="handleClose"
+        >
+          {{ resolvedCancelText }}
+        </Button>
+        <Button
+          v-if="resolvedShowOk"
           :loading="confirmLoading"
           type="primary"
+          v-bind="resolvedOkButtonProps"
           @click="handleOk"
         >
           {{ resolvedOkText }}

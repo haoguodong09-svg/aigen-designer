@@ -5,28 +5,20 @@ export default {
   config: {
     action: [
       {
-        description: '表格分页、排序或筛选发生变化时触发',
-        type: 'change',
+        description: '清除当前表格列排序状态',
+        type: 'clearSort',
       },
       {
-        description: '拖拽调整列宽时触发',
-        type: 'resizeColumn',
+        description: '清除当前表格列筛选状态',
+        type: 'clearFilters',
       },
       {
-        description: '点击行展开或收起图标时触发',
-        type: 'expand',
+        description: '清空当前表格已选中的行',
+        type: 'clearSelection',
       },
       {
-        description: '展开行集合发生变化时触发',
-        type: 'expandedRowsChange',
-      },
-      {
-        description: '行选择状态变化时触发',
-        type: 'selectionChange',
-      },
-      {
-        description: '点击数据行时触发',
-        type: 'rowClick',
+        description: '重置表格排序、筛选与行选中状态',
+        type: 'resetState',
       },
     ],
     attribute: [
@@ -646,7 +638,6 @@ export default {
       showHeader: true,
       showSorterTooltip: true,
       size: 'middle',
-      tableLayout: 'auto',
       childrenColumnName: 'children',
     },
     slots: {

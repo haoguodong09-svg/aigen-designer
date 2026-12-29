@@ -1,7 +1,15 @@
 <script lang="ts" setup>
 import type { ComponentSchema, FormDataModel } from '@aigen-designer/types';
 
-import { computed, nextTick, onMounted, ref, useAttrs } from 'vue';
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  toRaw,
+  useAttrs,
+} from 'vue';
 
 import {
   provideBuilderDisabled,
@@ -45,9 +53,11 @@ const reactiveFormName = computed(
     props.componentSchema?.name ??
     ('default' as string),
 );
-const formName = reactiveFormName.value;
 const pageManager = usePageManager();
-const { formData, formInstances } = useForm(reactiveFormName);
+const { effectiveFormName, formData, formInstances } = useForm(
+  reactiveFormName,
+  computed(() => props.componentSchema),
+);
 
 /**
  * 获取表单数据
@@ -120,7 +130,7 @@ function setData(data: FormDataModel, opts?: { replace?: boolean }) {
       }
     }
     if (typeof (pageManager as any)?.replaceFormData === 'function') {
-      (pageManager as any).replaceFormData(data, formName);
+      (pageManager as any).replaceFormData(data, effectiveFormName.value);
     } else {
       for (const key of Object.keys(formData)) {
         if (!Object.prototype.hasOwnProperty.call(data, key)) {
@@ -136,7 +146,13 @@ function setData(data: FormDataModel, opts?: { replace?: boolean }) {
       if (!Object.is(formData[key], data[key])) {
         changedKeys.push(key);
       }
-      formData[key] = data[key];
+    }
+    if (typeof (pageManager as any)?.setFormData === 'function') {
+      (pageManager as any).setFormData(data, effectiveFormName.value);
+    } else {
+      for (const key of Object.keys(data)) {
+        formData[key] = data[key];
+      }
     }
   }
   if (changedKeys.length > 0) {
@@ -166,11 +182,11 @@ function resetData() {
     }
   }
   if (typeof (pageManager as any)?.resetFormData === 'function') {
-    (pageManager as any).resetFormData(formName);
+    (pageManager as any).resetFormData(effectiveFormName.value);
   } else {
     const baseline =
       typeof (pageManager as any)?.collectFormInitialData === 'function'
-        ? (pageManager as any).collectFormInitialData(formName)
+        ? (pageManager as any).collectFormInitialData(effectiveFormName.value)
         : {};
     for (const key of Object.keys(formData)) {
       delete formData[key];
@@ -193,16 +209,16 @@ function validate() {
 }
 
 // form组件需要特殊处理
+let registeredFormName: null | string = null;
+
 onMounted(async () => {
   if (
     props.componentSchema?.type === 'form' &&
     formInstances.value &&
     form.value
   ) {
-    const name =
-      props.componentSchema?.props?.name ??
-      props.componentSchema?.name ??
-      ('default' as string);
+    const name = effectiveFormName.value;
+    registeredFormName = name;
 
     formInstances.value[name] = form.value as any;
     form.value.getData = getData;
@@ -213,6 +229,17 @@ onMounted(async () => {
     form.value.notifyFieldsChange = notifyFieldsChange;
     return false;
   }
+});
+
+onBeforeUnmount(() => {
+  if (
+    registeredFormName &&
+    formInstances.value &&
+    toRaw(formInstances.value[registeredFormName]) === toRaw(form.value as any)
+  ) {
+    delete formInstances.value[registeredFormName];
+  }
+  registeredFormName = null;
 });
 
 const formProps = computed(() => {

@@ -3,7 +3,7 @@ import type { ComponentSchema, FormDataModel } from '@aigen-designer/types';
 
 import type { VNode } from 'vue';
 
-import { computed, nextTick, ref, useAttrs } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, toRaw, useAttrs } from 'vue';
 
 import {
   provideBuilderDisabled,
@@ -57,9 +57,12 @@ const reactiveFormName = computed(
     props.componentSchema?.name ??
     ('default' as string),
 );
-const formName = reactiveFormName.value;
 const pageManager = usePageManager();
-const { formData, formInstances } = useForm(reactiveFormName);
+const { effectiveFormName, formData, formInstances } = useForm(
+  reactiveFormName,
+  computed(() => props.componentSchema),
+);
+let registeredFormName = effectiveFormName.value;
 
 /**
  * 获取表单数据
@@ -113,8 +116,9 @@ function setData(data: FormDataModel, opts?: { replace?: boolean }) {
         changedKeys.push(key);
       }
     }
+    const currentFormName = effectiveFormName.value;
     if (typeof (pageManager as any)?.replaceFormData === 'function') {
-      (pageManager as any).replaceFormData(data, formName);
+      (pageManager as any).replaceFormData(data, currentFormName);
     } else {
       for (const key of Object.keys(formData)) {
         if (!Object.prototype.hasOwnProperty.call(data, key)) {
@@ -130,7 +134,14 @@ function setData(data: FormDataModel, opts?: { replace?: boolean }) {
       if (!Object.is(formData[key], data[key])) {
         changedKeys.push(key);
       }
-      formData[key] = data[key];
+    }
+    const currentFormName = effectiveFormName.value;
+    if (typeof (pageManager as any)?.setFormData === 'function') {
+      (pageManager as any).setFormData(data, currentFormName);
+    } else {
+      for (const key of Object.keys(data)) {
+        formData[key] = data[key];
+      }
     }
   }
   if (changedKeys.length > 0) {
@@ -159,12 +170,13 @@ function resetData() {
       // 忽略动态卸载字段引起的 resetFields 异常
     }
   }
+  const currentFormName = effectiveFormName.value;
   if (typeof (pageManager as any)?.resetFormData === 'function') {
-    (pageManager as any).resetFormData(formName);
+    (pageManager as any).resetFormData(currentFormName);
   } else {
     const baseline =
       typeof (pageManager as any)?.collectFormInitialData === 'function'
-        ? (pageManager as any).collectFormInitialData(formName)
+        ? (pageManager as any).collectFormInitialData(currentFormName)
         : {};
     for (const key of Object.keys(formData)) {
       delete formData[key];
@@ -217,6 +229,18 @@ function notifyFieldChange(field: string) {
   notifyFieldsChange([field]);
 }
 
+onBeforeUnmount(() => {
+  const targetName = registeredFormName || effectiveFormName.value;
+  if (
+    formInstances.value &&
+    form.value &&
+    toRaw(formInstances.value[targetName]) === toRaw(form.value)
+  ) {
+    delete formInstances.value[targetName];
+  }
+  formRootEl = null;
+});
+
 // form组件需要特殊处理
 const mountedForm = (vNode: VNode) => {
   form.value = vNode.component?.exposed as FormInstance;
@@ -230,10 +254,8 @@ const mountedForm = (vNode: VNode) => {
     formInstances.value &&
     form.value
   ) {
-    const name =
-      props.componentSchema?.props?.name ??
-      props.componentSchema?.name ??
-      ('default' as string);
+    const name = effectiveFormName.value;
+    registeredFormName = name;
 
     form.value.validate = validate;
     formInstances.value[name] = form.value;

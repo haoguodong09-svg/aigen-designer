@@ -144,6 +144,13 @@ export const ELEMENT_PLUS_COMPONENT_AI_METADATA: Record<
     domain: 'form',
     tags: ['表单', '数值'],
   },
+  statistic: {
+    aliases: { synonyms: ['统计数值', '指标卡', 'KPI'] },
+    dataType: 'any',
+    description: '统计数值展示组件，突出显示金额、总量等关键指标。',
+    domain: 'data-display',
+    tags: ['指标', '展示'],
+  },
   switch: {
     aliases: { synonyms: ['开关', '是否', '启用禁用', '布尔'] },
     dataType: 'boolean',
@@ -158,6 +165,14 @@ export const ELEMENT_PLUS_COMPONENT_AI_METADATA: Record<
     domain: 'navigation',
     relations: { allowedParents: ['tabs'] },
     tags: ['布局', '选项卡'],
+  },
+  table: {
+    aliases: { synonyms: ['表格', '数据表', '列表'] },
+    dataType: 'any',
+    description:
+      '数据表格，用于结构化展示多行记录、排序、选择与操作列。行插槽按钮向方法传当前行时，必须使用 { type: "JSExpression", value: "row" }（严禁传裸字符串 "row"）。',
+    domain: 'data-display',
+    tags: ['常用', '数据展示', '表格'],
   },
   tabs: {
     aliases: { synonyms: ['标签页', '选项卡', '页签'] },
@@ -180,6 +195,13 @@ export const ELEMENT_PLUS_COMPONENT_AI_METADATA: Record<
     description: '时间选择器，用于采集时间点。',
     domain: 'form',
     tags: ['表单', '时间'],
+  },
+  'tree-table': {
+    aliases: { synonyms: ['树形表格', '层级表格'] },
+    dataType: 'any',
+    description: '树形表格，结合表格列展示与树状父子展开能力。',
+    domain: 'data-display',
+    tags: ['层级', '表格'],
   },
   'upload-file': {
     aliases: { synonyms: ['文件上传', '附件上传'] },

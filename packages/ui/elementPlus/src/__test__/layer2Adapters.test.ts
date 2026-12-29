@@ -1,13 +1,12 @@
 import { mount } from '@vue/test-utils';
-import { h, nextTick, reactive } from 'vue';
-
-import { ElFormItem, ElInput, ElMessageBox, ElUpload } from 'element-plus';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { h, markRaw, nextTick, reactive, ref } from 'vue';
 
 // 必须在 @aigen-designer/hooks 之前加载，避免循环 barrel 初始化异常
 import { createPluginManager } from '@aigen-designer/manager';
+import { ElFormItem, ElInput, ElMessageBox, ElUpload } from 'element-plus';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 // eslint-disable-next-line perfectionist/sort-imports
-import { PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
+import { FORM_INSTANCES_KEY, PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
 
 import AigenElForm from '../form/form.vue';
 import { setupElementPlus } from '../index';
@@ -212,5 +211,81 @@ describe('elementPlus Layer 2 适配器修复（P1-01 / P2-04 / P3-04）', () =>
     expect(list[0].url).toBe('https://cdn.example/a.pdf');
     expect(list[1].name).toBe('b.pdf');
     urlWrapper.unmount();
+  });
+
+  it('form.vue: 多表单同为默认名时自动按 schema.id 隔离作用域，卸载时仅清理自身 formInstances 引用', async () => {
+    const formASchema = {
+      id: 'form_query',
+      props: { name: 'default' },
+      type: 'form',
+    };
+    const formBSchema = {
+      id: 'form_edit',
+      props: { name: 'default' },
+      type: 'form',
+    };
+    const pm: any = createMockPageManager({ orderNo: '' });
+    pm.pageSchema = { schemas: [formASchema, formBSchema] };
+    const formInstances = ref<Record<string, any>>({});
+
+    const wrapperA = mount(AigenElForm, {
+      global: {
+        provide: {
+          [FORM_INSTANCES_KEY as symbol]: formInstances,
+          [PAGE_MANAGER_KEY as symbol]: pm,
+        },
+      },
+      props: { componentSchema: formASchema },
+    });
+    const wrapperB = mount(AigenElForm, {
+      global: {
+        provide: {
+          [FORM_INSTANCES_KEY as symbol]: formInstances,
+          [PAGE_MANAGER_KEY as symbol]: pm,
+        },
+      },
+      props: { componentSchema: formBSchema },
+    });
+    await nextTick();
+
+    expect(formInstances.value.form_query).toBeTruthy();
+    expect(formInstances.value.form_edit).toBeTruthy();
+    expect(formInstances.value.default).toBeUndefined();
+
+    (wrapperA.vm as any).replaceData({ orderNo: 'SO-Q1' });
+    (wrapperB.vm as any).replaceData({ orderNo: 'SO-E1' });
+    expect(pm.forms.form_query).toEqual({ orderNo: 'SO-Q1' });
+    expect(pm.forms.form_edit).toEqual({ orderNo: 'SO-E1' });
+    expect(pm.replaceFormData).toHaveBeenCalledWith(
+      { orderNo: 'SO-Q1' },
+      'form_query',
+    );
+    expect(pm.replaceFormData).toHaveBeenCalledWith(
+      { orderNo: 'SO-E1' },
+      'form_edit',
+    );
+
+    const setFormDataSpy = vi.spyOn(pm, 'setFormData');
+    (wrapperA.vm as any).setData({ orderNo: 'SO-Q2' });
+    expect(setFormDataSpy).toHaveBeenCalledWith(
+      { orderNo: 'SO-Q2' },
+      'form_query',
+    );
+    expect(pm.forms.form_query).toEqual({ orderNo: 'SO-Q2' });
+
+    (wrapperA.vm as any).resetData();
+    expect(pm.resetFormData).toHaveBeenCalledWith('form_query');
+    expect(pm.forms.form_edit).toEqual({ orderNo: 'SO-E1' });
+
+    // 卸载 form_query 应清理自身引用而不影响 form_edit
+    wrapperA.unmount();
+    expect(formInstances.value.form_query).toBeUndefined();
+    expect(formInstances.value.form_edit).toBeTruthy();
+
+    // 若 form_edit 引用已被新实例覆盖，旧实例卸载不应误删新实例
+    const newerStub = markRaw({ newer: true });
+    formInstances.value.form_edit = newerStub;
+    wrapperB.unmount();
+    expect(formInstances.value.form_edit).toBe(newerStub);
   });
 });

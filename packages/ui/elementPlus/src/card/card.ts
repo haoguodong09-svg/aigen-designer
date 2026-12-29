@@ -38,7 +38,8 @@ export default defineComponent({
   },
   setup(props, { slots }) {
     return () => {
-      const schemaProps = props.componentSchema?.props ?? {};
+      const { title: schemaTitle, ...restSchemaProps } =
+        props.componentSchema?.props ?? {};
       const children = props.componentSchema?.children ?? [];
 
       const vNodeChildren =
@@ -48,19 +49,41 @@ export default defineComponent({
                 renderSlot(slots, 'node', { componentSchema: node }),
               )
           : () => [renderSlot(slots, 'default')];
+
+      const forwardedSlots = forwardNamedSlots(slots, props.componentSchema, [
+        'header',
+        'footer',
+      ]);
+
+      // 兼容跨适配器（Antd）title 具名插槽回退到 Element Plus header 插槽
+      if (!forwardedSlots.header) {
+        const titleSlotSchemas = props.componentSchema?.slots?.title;
+        if (slots.title || titleSlotSchemas) {
+          forwardedSlots.header = () =>
+            renderSlot(slots, 'title', {}, () =>
+              (titleSlotSchemas ?? []).map((subcomponentSchema) =>
+                renderSlot(slots, 'node', {
+                  componentSchema: subcomponentSchema,
+                }),
+              ),
+            );
+        }
+      }
+
       return h(
         ElCard,
         {
-          ...schemaProps,
+          ...restSchemaProps,
           'data-aigen-id': props.componentSchema?.id,
-          header: schemaProps.header ?? props.componentSchema?.label ?? '',
+          header:
+            restSchemaProps.header ??
+            schemaTitle ??
+            props.componentSchema?.label ??
+            '',
         },
         {
           default: () => renderSlot(slots, 'edit-node', {}, vNodeChildren),
-          ...forwardNamedSlots(slots, props.componentSchema, [
-            'header',
-            'footer',
-          ]),
+          ...forwardedSlots,
         },
       );
     };

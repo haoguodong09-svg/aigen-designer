@@ -1,11 +1,10 @@
 import { mount } from '@vue/test-utils';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { defineComponent, h, nextTick, reactive, ref } from 'vue';
+import { defineComponent, h, reactive, ref } from 'vue';
 
-import '@aigen-designer/manager';
 import { AigenNode } from '@aigen-designer/base-ui';
 import { BUILDER_KEY, PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
 import { createPageManager, pluginManager } from '@aigen-designer/manager';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { setupAntd } from '../index';
 
@@ -77,10 +76,9 @@ describe('AigenNode -> AigenAlert 嵌套插槽链路集成测试 (V4-002 / V3-00
       },
     });
 
-    await nextTick();
-    await new Promise((r) => setTimeout(r, 30));
-
-    expect(wrapper.find('.ant-alert').exists()).toBe(true);
+    await vi.waitFor(() => {
+      expect(wrapper.find('.ant-alert').exists()).toBe(true);
+    });
     expect(wrapper.find('.ant-alert-message').text()).toContain('提交成功');
     wrapper.unmount();
   });

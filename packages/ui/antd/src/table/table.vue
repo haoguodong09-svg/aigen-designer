@@ -29,8 +29,9 @@ export interface TableColumnSchema {
   columnType?: 'index' | 'normal';
   customSlot?: boolean;
   dataIndex?: string;
-  defaultSortOrder?: '' | 'ascend' | 'descend';
+  defaultSortOrder?: '' | 'ascend' | 'ascending' | 'descend' | 'descending';
   ellipsis?: boolean;
+  filteredValue?: any[] | null;
   filterMode?: 'menu' | 'tree';
   filterMultiple?: boolean;
   filters?: TableFilterSchema[];
@@ -42,10 +43,26 @@ export interface TableColumnSchema {
   resizable?: boolean;
   responsive?: string[];
   slotName?: string;
-  sorter?: boolean;
-  sortOrder?: '' | 'ascend' | 'descend';
+  sorter?: boolean | Record<string, any>;
+  sortOrder?:
+    | ''
+    | 'ascend'
+    | 'ascending'
+    | 'descend'
+    | 'descending'
+    | false
+    | null;
   title?: string;
   width?: number | string;
+}
+
+type AntdSortOrder = 'ascend' | 'descend' | null;
+
+export interface TableSortState {
+  columnKey?: string;
+  field?: string;
+  order?: '' | 'ascend' | 'ascending' | 'descend' | 'descending' | false | null;
+  prop?: string;
 }
 
 defineOptions({
@@ -99,6 +116,7 @@ function resolveNestedProp(val: unknown): unknown {
   return resolveBoundValue(
     val,
     createPropBindingScope({
+      forms: pageManager?.forms?.value ?? {},
       funcs: pageManager?.funcs.value ?? {},
       state: pageManager,
       vars: pageManager?.vars.value ?? {},
@@ -124,6 +142,42 @@ function parseArrayValue<T = unknown>(val: unknown): T[] | undefined {
   return undefined;
 }
 
+function parseColumnWidth(val: unknown): number | string | undefined {
+  const resolved = resolveNestedProp(val);
+  if (resolved === undefined || resolved === null || resolved === '') {
+    return undefined;
+  }
+  if (typeof resolved === 'number') {
+    return Number.isFinite(resolved) ? resolved : undefined;
+  }
+  if (typeof resolved === 'string') {
+    const trimmed = resolved.trim();
+    if (!trimmed) return undefined;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+    return trimmed;
+  }
+  return undefined;
+}
+
+function normalizeSortOrderValue(val: unknown): {
+  controlled: boolean;
+  order: AntdSortOrder;
+} {
+  const resolved = resolveNestedProp(val);
+  if (resolved === 'ascend' || resolved === 'ascending') {
+    return { controlled: true, order: 'ascend' };
+  }
+  if (resolved === 'descend' || resolved === 'descending') {
+    return { controlled: true, order: 'descend' };
+  }
+  if (resolved === null || resolved === false) {
+    return { controlled: true, order: null };
+  }
+  return { controlled: false, order: null };
+}
+
 function parseScrollAxis(val: unknown): number | string | undefined {
   const resolved = resolveNestedProp(val);
   if (resolved === undefined || resolved === null || resolved === '') {
@@ -135,7 +189,7 @@ function parseScrollAxis(val: unknown): number | string | undefined {
   if (typeof resolved === 'string') {
     const trimmed = resolved.trim();
     if (!trimmed) return undefined;
-    if (/^\d+$/.test(trimmed)) {
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
       return Number(trimmed);
     }
     return trimmed;
@@ -148,9 +202,92 @@ const rawColumns = computed<TableColumnSchema[]>(() => {
   return Array.isArray(cols) ? cols : [];
 });
 
+const hasFixedColumn = computed(() => {
+  if (
+    rawColumns.value.some(
+      (col) => col.fixed === 'left' || col.fixed === 'right',
+    )
+  ) {
+    return true;
+  }
+  if (
+    (rawProps.value.rowSelectionEnabled || rawProps.value.rowSelection) &&
+    (rawProps.value.rowSelectionConfig?.fixed === 'left' ||
+      (typeof rawProps.value.rowSelection === 'object' &&
+        Boolean(rawProps.value.rowSelection?.fixed)))
+  ) {
+    return true;
+  }
+  return (
+    rawProps.value.expandFixed === 'left' ||
+    rawProps.value.expandFixed === 'right' ||
+    rawProps.value.expandFixed === true
+  );
+});
+
 const hasCustomSlotColumn = computed(() =>
   rawColumns.value.some((col) => Boolean(col.customSlot && col.slotName)),
 );
+
+function seedDefaultSortMap(
+  cols: TableColumnSchema[],
+): Record<string, AntdSortOrder> {
+  const next: Record<string, AntdSortOrder> = {};
+  cols.forEach((col, idx) => {
+    if (col.columnType === 'index' || !col.sorter) return;
+    const key = String(col.key || col.dataIndex || `col_${idx + 1}`);
+    const def = normalizeSortOrderValue(col.defaultSortOrder);
+    if (def.order) {
+      next[key] = def.order;
+    }
+  });
+  return next;
+}
+
+const innerSortMap = ref<Record<string, AntdSortOrder>>(
+  seedDefaultSortMap(rawColumns.value),
+);
+const innerFilteredMap = ref<Record<string, any[] | null>>({});
+
+watch(
+  () =>
+    rawColumns.value
+      .map(
+        (col, idx) =>
+          `${col.key || col.dataIndex || idx}:${col.defaultSortOrder ?? ''}`,
+      )
+      .join('|'),
+  () => {
+    if (isDesignEditMode.value) {
+      innerSortMap.value = seedDefaultSortMap(rawColumns.value);
+    }
+  },
+);
+
+const resolvedSortState = computed<{
+  active: boolean;
+  key: string;
+  order: AntdSortOrder;
+}>(() => {
+  if (
+    !('sortState' in rawProps.value) ||
+    rawProps.value.sortState === undefined
+  ) {
+    return { active: false, key: '', order: null };
+  }
+  const resolved = resolveNestedProp(rawProps.value.sortState);
+  if (!resolved || typeof resolved !== 'object') {
+    return { active: true, key: '', order: null };
+  }
+  const state = resolved as TableSortState;
+  const targetKey = String(state.columnKey || state.field || state.prop || '');
+  const normalized = normalizeSortOrderValue(state.order);
+  return {
+    active: true,
+    key: targetKey,
+    order: normalized.order,
+  };
+});
 
 function createDefaultSorter(dataIndex: string) {
   return (a: Record<string, any>, b: Record<string, any>) => {
@@ -181,8 +318,11 @@ const normalizedColumns = computed<TableProps['columns']>(() => {
       antdCol.dataIndex = col.dataIndex;
     }
 
-    if (col.width !== undefined && col.width !== '') {
-      antdCol.width = col.width;
+    const parsedWidth = parseColumnWidth(col.width);
+    if (parsedWidth !== undefined) {
+      antdCol.width = parsedWidth;
+    } else if (col.fixed === 'left' || col.fixed === 'right') {
+      antdCol.width = isIndex ? 64 : slotName ? 150 : 140;
     }
     if (typeof col.minWidth === 'number') {
       antdCol.minWidth = col.minWidth;
@@ -209,18 +349,47 @@ const normalizedColumns = computed<TableProps['columns']>(() => {
 
     if (!isIndex) {
       if (col.sorter) {
-        antdCol.sorter = col.dataIndex
-          ? createDefaultSorter(col.dataIndex)
-          : true;
+        if (typeof col.sorter === 'object' && col.sorter !== null) {
+          antdCol.sorter = col.dataIndex
+            ? {
+                ...col.sorter,
+                compare:
+                  typeof (col.sorter as any).compare === 'function'
+                    ? (col.sorter as any).compare
+                    : createDefaultSorter(col.dataIndex),
+              }
+            : col.sorter;
+        } else {
+          antdCol.sorter = col.dataIndex
+            ? createDefaultSorter(col.dataIndex)
+            : true;
+        }
       }
-      if (
-        col.defaultSortOrder === 'ascend' ||
-        col.defaultSortOrder === 'descend'
-      ) {
-        antdCol.defaultSortOrder = col.defaultSortOrder;
+      const defSort = normalizeSortOrderValue(col.defaultSortOrder);
+      if (defSort.order) {
+        antdCol.defaultSortOrder = defSort.order;
       }
-      if (col.sortOrder === 'ascend' || col.sortOrder === 'descend') {
-        antdCol.sortOrder = col.sortOrder;
+      if (col.sorter) {
+        const colSort = normalizeSortOrderValue(col.sortOrder);
+        if (colSort.controlled) {
+          antdCol.sortOrder = colSort.order;
+        } else if (resolvedSortState.value.active) {
+          const matchesTopSort =
+            Boolean(resolvedSortState.value.key) &&
+            (resolvedSortState.value.key === key ||
+              (col.dataIndex &&
+                resolvedSortState.value.key === String(col.dataIndex)));
+          antdCol.sortOrder = matchesTopSort
+            ? resolvedSortState.value.order
+            : null;
+        } else {
+          antdCol.sortOrder = innerSortMap.value[key] ?? null;
+        }
+      } else {
+        const colSort = normalizeSortOrderValue(col.sortOrder);
+        if (colSort.controlled) {
+          antdCol.sortOrder = colSort.order;
+        }
       }
       if (Array.isArray(col.filters) && col.filters.length > 0) {
         antdCol.filters = col.filters;
@@ -229,6 +398,10 @@ const normalizedColumns = computed<TableProps['columns']>(() => {
         if (col.filterMode === 'menu' || col.filterMode === 'tree') {
           antdCol.filterMode = col.filterMode;
         }
+        antdCol.filteredValue =
+          col.filteredValue === undefined
+            ? (innerFilteredMap.value[key] ?? null)
+            : (resolveNestedProp(col.filteredValue) as any[] | null);
         if (col.dataIndex) {
           const di = col.dataIndex;
           antdCol.onFilter = (
@@ -309,15 +482,29 @@ const effectiveDataSource = computed<Record<string, any>[]>(() => {
   return [];
 });
 
+function resolvePaginationObject(
+  rawObj: Record<string, any>,
+): Record<string, any> {
+  const resolvedObj: Record<string, any> = {};
+  for (const [key, value] of Object.entries(rawObj)) {
+    resolvedObj[key] = resolveNestedProp(value);
+  }
+  return resolvedObj;
+}
+
 const resolvedPagination = computed<false | Record<string, any> | undefined>(
   () => {
-    const rawPag = rawProps.value.pagination;
+    const rawPag = resolveNestedProp(rawProps.value.pagination);
     if (rawPag === false) {
       return false;
     }
+    const resolvedRawPag =
+      typeof rawPag === 'object' && rawPag !== null
+        ? resolvePaginationObject(rawPag as Record<string, any>)
+        : null;
     const cfg = rawProps.value.paginationConfig;
     if (!cfg || typeof cfg !== 'object') {
-      return typeof rawPag === 'object' && rawPag !== null ? rawPag : true;
+      return resolvedRawPag ?? undefined;
     }
     const resolvedCfg: Record<string, any> = {};
     const current = resolveNestedProp(cfg.current);
@@ -353,10 +540,10 @@ const resolvedPagination = computed<false | Record<string, any> | undefined>(
       resolvedCfg.hideOnSinglePage = Boolean(cfg.hideOnSinglePage);
     }
 
-    if (typeof rawPag === 'object' && rawPag !== null) {
-      return { ...resolvedCfg, ...rawPag };
+    if (resolvedRawPag) {
+      return { ...resolvedCfg, ...resolvedRawPag };
     }
-    return Object.keys(resolvedCfg).length > 0 ? resolvedCfg : true;
+    return Object.keys(resolvedCfg).length > 0 ? resolvedCfg : undefined;
   },
 );
 
@@ -434,18 +621,72 @@ const resolvedRowSelection = computed(() => {
   return selection;
 });
 
+function hasTableSlot(name: string): boolean {
+  const schemaSlot = props.componentSchema?.slots?.[name];
+  if (isDesignEditMode.value) {
+    return Boolean(slots[name] || schemaSlot);
+  }
+  if (slots[name]) {
+    return true;
+  }
+  return Array.isArray(schemaSlot) && schemaSlot.length > 0;
+}
+
+const activeSimpleSlots = computed(() =>
+  (['title', 'footer', 'emptyText', 'summary'] as const).filter((name) =>
+    hasTableSlot(name),
+  ),
+);
+
+const hasExpandedRowSlot = computed(() => hasTableSlot('expandedRowRender'));
+
+const computedMinScrollX = computed(() => {
+  if (!hasFixedColumn.value) return 0;
+  let total = 0;
+  for (const col of normalizedColumns.value ?? []) {
+    const w = (col as Record<string, any>).width;
+    if (typeof w === 'number' && Number.isFinite(w) && w > 0) {
+      total += w;
+    } else if (typeof w === 'string' && /^\d+(?:\.\d+)?px$/i.test(w.trim())) {
+      total += Number.parseFloat(w);
+    } else {
+      total += 120;
+    }
+  }
+  if (resolvedRowSelection.value) {
+    const selWidth = Number(resolvedRowSelection.value.columnWidth);
+    total += Number.isFinite(selWidth) && selWidth > 0 ? selWidth : 48;
+  }
+  if (hasExpandedRowSlot.value) {
+    const expWidth = Number(rawProps.value.expandColumnWidth);
+    total += Number.isFinite(expWidth) && expWidth > 0 ? expWidth : 48;
+  }
+  return Math.ceil(total);
+});
+
 const resolvedScroll = computed(() => {
   const rawScroll = rawProps.value.scroll;
-  if (!rawScroll || typeof rawScroll !== 'object') {
-    return undefined;
-  }
-  const x = parseScrollAxis(rawScroll.x);
-  const y = parseScrollAxis(rawScroll.y);
+  const scrollObj =
+    rawScroll && typeof rawScroll === 'object' ? rawScroll : undefined;
+  const x = scrollObj ? parseScrollAxis(scrollObj.x) : undefined;
+  const y = scrollObj ? parseScrollAxis(scrollObj.y) : undefined;
   const next: Record<string, any> = {};
-  if (x !== undefined) next.x = x;
+
+  if (x !== undefined) {
+    next.x =
+      hasFixedColumn.value &&
+      typeof x === 'number' &&
+      computedMinScrollX.value > x
+        ? computedMinScrollX.value
+        : x;
+  } else if (hasFixedColumn.value) {
+    next.x =
+      computedMinScrollX.value > 0 ? computedMinScrollX.value : 'max-content';
+  }
+
   if (y !== undefined) next.y = y;
-  if (rawScroll.scrollToFirstRowOnChange !== undefined) {
-    next.scrollToFirstRowOnChange = Boolean(rawScroll.scrollToFirstRowOnChange);
+  if (scrollObj?.scrollToFirstRowOnChange !== undefined) {
+    next.scrollToFirstRowOnChange = Boolean(scrollObj.scrollToFirstRowOnChange);
   }
   return Object.keys(next).length > 0 ? next : undefined;
 });
@@ -477,18 +718,6 @@ const resolvedLocale = computed(() => {
   };
 });
 
-function hasTableSlot(name: string): boolean {
-  return Boolean(slots[name] || props.componentSchema?.slots?.[name]);
-}
-
-const activeSimpleSlots = computed(() =>
-  (['title', 'footer', 'emptyText', 'summary'] as const).filter((name) =>
-    hasTableSlot(name),
-  ),
-);
-
-const hasExpandedRowSlot = computed(() => hasTableSlot('expandedRowRender'));
-
 const tableBindProps = computed(() => {
   const {
     columns: _columns,
@@ -504,13 +733,22 @@ const tableBindProps = computed(() => {
     rowSelectionEnabled: _rowSelectionEnabled,
     scroll: _scroll,
     sortDirections: _sortDirections,
+    sortState: _sortState,
+    tableLayout: rawTableLayout,
     ...rest
   } = rawProps.value;
 
   const parsedExpandedKeys = parseArrayValue<number | string>(expandedRowKeys);
+  const effectiveTableLayout =
+    rawTableLayout === 'auto' &&
+    hasFixedColumn.value &&
+    typeof resolvedScroll.value?.x === 'number'
+      ? undefined
+      : rawTableLayout || undefined;
 
   return {
     ...rest,
+    ...(effectiveTableLayout ? { tableLayout: effectiveTableLayout } : {}),
     ...(parsedExpandedKeys ? { expandedRowKeys: parsedExpandedKeys } : {}),
     ...(expandFixed ? { expandFixed } : {}),
     ...(resolvedLocale.value ? { locale: resolvedLocale.value } : {}),
@@ -533,8 +771,76 @@ const tableBindProps = computed(() => {
   };
 });
 
-function handleTableChange(...args: any[]) {
-  emit('change', ...args);
+function handleTableChange(
+  pagination: any,
+  filters: Record<string, any> | undefined,
+  sorter: any,
+  extra?: { action?: string; currentDataSource?: any[] },
+) {
+  if (extra?.action === 'sort') {
+    const nextSort: Record<string, AntdSortOrder> = {};
+    const list = Array.isArray(sorter) ? sorter : sorter ? [sorter] : [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const colKey = String(
+        item.columnKey ??
+          item.column?.key ??
+          item.field ??
+          item.column?.dataIndex ??
+          '',
+      );
+      if (!colKey) continue;
+      const norm = normalizeSortOrderValue(item.order);
+      if (norm.order) {
+        nextSort[colKey] = norm.order;
+      }
+    }
+    innerSortMap.value = nextSort;
+  }
+
+  if (extra?.action === 'filter' && filters && typeof filters === 'object') {
+    const nextFilters: Record<string, any[] | null> = {};
+    for (const [k, v] of Object.entries(filters)) {
+      nextFilters[k] = Array.isArray(v) && v.length > 0 ? v : null;
+    }
+    innerFilteredMap.value = nextFilters;
+  }
+
+  emit('change', pagination, filters, sorter, extra);
+}
+
+function clearSort() {
+  innerSortMap.value = {};
+}
+
+function clearFilters(columnKeys?: string | string[]) {
+  if (!columnKeys) {
+    innerFilteredMap.value = {};
+    return;
+  }
+  const keys = Array.isArray(columnKeys) ? columnKeys : [columnKeys];
+  if (keys.length === 0) {
+    innerFilteredMap.value = {};
+    return;
+  }
+  const next = { ...innerFilteredMap.value };
+  for (const key of keys) {
+    delete next[key];
+  }
+  innerFilteredMap.value = next;
+}
+
+function clearSelection() {
+  if (localSelectedRowKeys.value.length > 0) {
+    localSelectedRowKeys.value = [];
+  }
+  emit('selectionChange', [], []);
+}
+
+function resetState() {
+  clearSort();
+  clearFilters();
+  clearSelection();
 }
 
 function handleResizeColumn(...args: any[]) {
@@ -548,6 +854,14 @@ function handleExpand(...args: any[]) {
 function handleExpandedRowsChange(...args: any[]) {
   emit('expandedRowsChange', ...args);
 }
+
+defineExpose({
+  clearFilter: clearFilters,
+  clearFilters,
+  clearSelection,
+  clearSort,
+  resetState,
+});
 </script>
 
 <template>
@@ -605,43 +919,76 @@ function handleExpandedRowsChange(...args: any[]) {
   </div>
 </template>
 
-<style scoped lang="less">
+<style scoped>
 .aigen-antd-table-wrap {
   width: 100%;
 }
 
-// 固定列（left / right）使用 Antd 主题 token 设置不透明背景、层级与边缘阴影，
-// 防止宽表横向滚动或局部重绘时相邻列文字穿透操作列
+/* 固定列（left / right）在透明 token（如 colorFillAlter）底层叠加不透明 colorBgContainer，
+ * 防止横向滚动/悬停/排序时相邻列文字穿透，并保留 ::after 边缘阴影（不在 td/th 上设置 overflow: hidden） */
 :deep(.ant-table-cell-fix-left),
 :deep(.ant-table-cell-fix-right) {
-  background: var(--aigen-table-bg, #ffffff) !important;
-  z-index: 2;
-  overflow: hidden;
-}
-
-:deep(.ant-table-thead > tr > .ant-table-cell-fix-left),
-:deep(.ant-table-thead > tr > .ant-table-cell-fix-right) {
-  background: var(--aigen-table-bg-header, #fafafa) !important;
+  background-color: var(--aigen-table-bg, #ffffff) !important;
   z-index: 3;
 }
 
+:deep(.ant-table-thead > tr > .ant-table-cell-fix-left),
+:deep(.ant-table-thead > tr > .ant-table-cell-fix-right),
+:deep(.ant-table-summary .ant-table-cell-fix-left),
+:deep(.ant-table-summary .ant-table-cell-fix-right) {
+  background-color: var(--aigen-table-bg, #ffffff) !important;
+  background-image: linear-gradient(
+    var(--aigen-table-bg-header, rgba(0, 0, 0, 0.02)),
+    var(--aigen-table-bg-header, rgba(0, 0, 0, 0.02))
+  ) !important;
+  z-index: 4;
+}
+
+:deep(
+  .ant-table-tbody
+    > tr.ant-table-row
+    > td.ant-table-column-sort.ant-table-cell-fix-left
+),
+:deep(
+  .ant-table-tbody
+    > tr.ant-table-row
+    > td.ant-table-column-sort.ant-table-cell-fix-right
+),
 :deep(.ant-table-tbody > tr.ant-table-row:hover > .ant-table-cell-fix-left),
-:deep(.ant-table-tbody > tr.ant-table-row:hover > .ant-table-cell-fix-right) {
-  background: var(--aigen-table-bg-hover, #fafafa) !important;
+:deep(.ant-table-tbody > tr.ant-table-row:hover > .ant-table-cell-fix-right),
+:deep(
+  .ant-table-tbody
+    > tr.ant-table-row
+    > .ant-table-cell-row-hover.ant-table-cell-fix-left
+),
+:deep(
+  .ant-table-tbody
+    > tr.ant-table-row
+    > .ant-table-cell-row-hover.ant-table-cell-fix-right
+) {
+  background-color: var(--aigen-table-bg, #ffffff) !important;
+  background-image: linear-gradient(
+    var(--aigen-table-bg-hover, rgba(0, 0, 0, 0.02)),
+    var(--aigen-table-bg-hover, rgba(0, 0, 0, 0.02))
+  ) !important;
 }
 
 :deep(.ant-table-tbody > tr.ant-table-row-selected > .ant-table-cell-fix-left),
 :deep(
   .ant-table-tbody > tr.ant-table-row-selected > .ant-table-cell-fix-right
 ) {
-  background: var(--aigen-table-bg-selected, #e6f4ff) !important;
+  background-color: var(--aigen-table-bg, #ffffff) !important;
+  background-image: linear-gradient(
+    var(--aigen-table-bg-selected, #e6f4ff),
+    var(--aigen-table-bg-selected, #e6f4ff)
+  ) !important;
 }
 
-:deep(.ant-table-cell-fix-right-first::after) {
+:deep(.ant-table-ping-right .ant-table-cell-fix-right-first::after) {
   box-shadow: inset -10px 0 8px -8px rgba(5, 5, 5, 0.08);
 }
 
-:deep(.ant-table-cell-fix-left-last::after) {
+:deep(.ant-table-ping-left .ant-table-cell-fix-left-last::after) {
   box-shadow: inset 10px 0 8px -8px rgba(5, 5, 5, 0.08);
 }
 
@@ -649,6 +996,8 @@ function handleExpandedRowsChange(...args: any[]) {
 :deep(.ant-table-cell-fix-left .aigen-table-cell-slot.is-runtime) {
   flex-wrap: nowrap;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 :deep(.aigen-table-cell-slot),
