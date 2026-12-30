@@ -3,6 +3,8 @@ import { computed, useAttrs } from 'vue';
 
 import { ElDatePicker } from 'element-plus';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
   inheritAttrs: false,
 });
@@ -36,7 +38,7 @@ const pickerAttrs = computed<Record<string, unknown>>(() => {
     showTime,
     type,
     ...rest
-  } = attrs as Record<string, unknown>;
+  } = stripInternalWrapperAttrs(attrs);
   let resolvedType = type;
   if (showTime === true) {
     if (!type || type === 'date') resolvedType = 'datetime';

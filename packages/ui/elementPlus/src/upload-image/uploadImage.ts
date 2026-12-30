@@ -5,9 +5,15 @@ import { computed, defineComponent, h, ref, watch } from 'vue';
 import { pluginManager } from '@aigen-designer/manager';
 import { ElImageViewer, ElMessage, ElUpload } from 'element-plus';
 
+import {
+  pickRootAttrs,
+  stripInternalWrapperAttrs,
+} from '../shared/wrapperAttrs';
+
 // 封装上传文件组件
 export default defineComponent({
   emits: ['update:modelValue', 'change'],
+  inheritAttrs: false,
   props: {
     modelValue: {
       default: '',
@@ -112,7 +118,13 @@ export default defineComponent({
         onChange: _ignoredOnChange,
         'onUpdate:modelValue': _ignoredUpdate,
         ...restAttrs
-      } = attrs as Record<string, any>;
+      } = stripInternalWrapperAttrs(attrs, [
+        'class',
+        'data-aigen-id',
+        'id',
+        'readonly',
+        'style',
+      ]);
       return {
         ...restAttrs,
         accept:
@@ -138,11 +150,13 @@ export default defineComponent({
     });
 
     return () => {
+      const rootAttrs = pickRootAttrs(attrs);
       // const type = attrs.type;
       return h(
         'div',
         {
-          class: 'aigen-upload-image',
+          ...rootAttrs,
+          class: ['aigen-upload-image', rootAttrs.class],
         },
         {
           default: () => [

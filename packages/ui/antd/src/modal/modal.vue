@@ -6,6 +6,8 @@ import { computed, useAttrs, useSlots } from 'vue';
 import { useModalAdapter } from '@aigen-designer/hooks';
 import { Button, Modal, Space, version } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
   inheritAttrs: false,
 });
@@ -151,7 +153,7 @@ const getProps = computed<Record<string, any>>(() => {
     showOk: _showOkCamel,
     visible: _visible,
     ...restAttrs
-  } = attrs as Record<string, any>;
+  } = stripInternalWrapperAttrs(attrs);
 
   const handleAfterClose = () => {
     if (typeof propAfterClose === 'function') {

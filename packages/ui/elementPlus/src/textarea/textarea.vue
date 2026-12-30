@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref, useAttrs } from 'vue';
 
 import { ElInput } from 'element-plus';
+
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
+defineOptions({
+  inheritAttrs: false,
+});
 
 const props = withDefaults(
   defineProps<{
@@ -10,6 +16,10 @@ const props = withDefaults(
   {
     placeholder: '请输入',
   },
+);
+const rawAttrs = useAttrs();
+const bindAttrs = computed(() =>
+  stripInternalWrapperAttrs(rawAttrs, ['placeholder', 'type']),
 );
 
 const textareaRef = ref<InstanceType<typeof ElInput> | null>(null);
@@ -24,5 +34,10 @@ defineExpose({
 </script>
 
 <template>
-  <ElInput ref="textareaRef" :placeholder="props.placeholder" type="textarea" />
+  <ElInput
+    ref="textareaRef"
+    v-bind="bindAttrs"
+    :placeholder="props.placeholder"
+    type="textarea"
+  />
 </template>

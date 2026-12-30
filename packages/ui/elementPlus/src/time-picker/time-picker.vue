@@ -3,6 +3,8 @@ import { computed, useAttrs } from 'vue';
 
 import { ElTimePicker } from 'element-plus';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
   inheritAttrs: false,
 });
@@ -34,7 +36,7 @@ const pickerAttrs = computed<Record<string, unknown>>(() => {
     onChange: _ignoredOnChange,
     'onUpdate:modelValue': _ignoredUpdate,
     ...rest
-  } = attrs as Record<string, unknown>;
+  } = stripInternalWrapperAttrs(attrs);
   return rest;
 });
 

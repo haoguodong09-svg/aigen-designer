@@ -6,6 +6,8 @@ import { defineComponent, h, renderSlot } from 'vue';
 
 import { Card } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 function forwardNamedSlots(
   slots: Slots,
   componentSchema: ComponentSchema | undefined,
@@ -29,6 +31,7 @@ function forwardNamedSlots(
 }
 
 export default defineComponent({
+  inheritAttrs: false,
   props: {
     componentSchema: {
       default: () => ({}),
@@ -36,7 +39,7 @@ export default defineComponent({
       type: Object as PropType<ComponentSchema>,
     },
   },
-  setup(props, { slots }) {
+  setup(props, { attrs, slots }) {
     return () => {
       const schemaProps = props.componentSchema?.props ?? {};
       const children = props.componentSchema?.children ?? [];
@@ -45,6 +48,7 @@ export default defineComponent({
         Card,
         {
           ...schemaProps,
+          ...stripInternalWrapperAttrs(attrs, ['title']),
           'data-aigen-id': props.componentSchema?.id,
           title: schemaProps.title ?? props.componentSchema?.label ?? '',
         },

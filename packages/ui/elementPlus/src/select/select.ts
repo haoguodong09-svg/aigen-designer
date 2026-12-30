@@ -2,10 +2,13 @@ import { defineComponent, h, ref } from 'vue';
 
 import { ElOption, ElSelect } from 'element-plus';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 // 二次封装组件
 export default defineComponent({
   // 同时支持两种 v-model 协议：value 与 modelValue
   emits: ['update:modelValue', 'update:value'],
+  inheritAttrs: false,
   setup(_, { attrs, emit, expose }) {
     const selectRef = ref();
     const dynamicOptions = ref<any[] | null>(null);
@@ -32,7 +35,7 @@ export default defineComponent({
         'onUpdate:value': _ignoredUpdateValue,
         value: _ignoredValue,
         ...restAttrs
-      } = attrs as Record<string, any>;
+      } = stripInternalWrapperAttrs(attrs);
       const props: Record<string, any> = {
         ...restAttrs,
         key: String(attrs.multiple),
@@ -42,18 +45,17 @@ export default defineComponent({
         ref: selectRef,
       };
 
-      return h(
-        ElSelect,
-        props,
-        options.map((option: any) =>
-          h(ElOption, {
-            disabled: option.disabled,
-            key: option.value,
-            label: option.label,
-            value: option.value,
-          }),
-        ),
-      );
+      return h(ElSelect, props, {
+        default: () =>
+          options.map((option: any) =>
+            h(ElOption, {
+              disabled: option.disabled,
+              key: option.value,
+              label: option.label,
+              value: option.value,
+            }),
+          ),
+      });
     };
   },
 });

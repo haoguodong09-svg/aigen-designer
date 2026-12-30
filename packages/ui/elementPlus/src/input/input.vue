@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import type { ComponentSchema } from '@aigen-designer/types';
 
-import { computed, ref, useSlots } from 'vue';
+import { computed, ref, useAttrs, useSlots } from 'vue';
 
 import { ElInput } from 'element-plus';
+
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
+defineOptions({
+  inheritAttrs: false,
+});
 
 const props = withDefaults(
   defineProps<{
@@ -14,6 +20,10 @@ const props = withDefaults(
     componentSchema: undefined,
     placeholder: '请输入',
   },
+);
+const rawAttrs = useAttrs();
+const bindAttrs = computed(() =>
+  stripInternalWrapperAttrs(rawAttrs, ['placeholder']),
 );
 
 const inputRef = ref();
@@ -41,7 +51,7 @@ defineExpose({
 </script>
 
 <template>
-  <ElInput ref="inputRef" :placeholder="props.placeholder">
+  <ElInput ref="inputRef" v-bind="bindAttrs" :placeholder="props.placeholder">
     <template v-if="hasPrefixSlot" #prefix>
       <slot name="prefix">
         <slot

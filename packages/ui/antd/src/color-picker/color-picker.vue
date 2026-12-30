@@ -1,7 +1,10 @@
 <script lang="ts" setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, useAttrs, watch } from 'vue';
+
+import { pickRootAttrs } from '../shared/wrapperAttrs';
 
 defineOptions({
+  inheritAttrs: false,
   name: 'AigenColorPicker',
 });
 
@@ -21,11 +24,12 @@ const props = withDefaults(
     value: '',
   },
 );
-
 const emit = defineEmits<{
   (e: 'change', value: string): void;
   (e: 'update:value', value: string): void;
 }>();
+const attrs = useAttrs();
+const rootAttrs = computed(() => pickRootAttrs(attrs));
 
 const PRESET_COLORS = [
   '#000000',
@@ -259,9 +263,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    v-bind="$attrs"
+    :data-aigen-id="rootAttrs['data-aigen-id']"
+    :id="rootAttrs.id"
+    :style="rootAttrs.style"
     class="aigen-antd-color-picker"
-    :class="{ 'is-disabled': props.disabled }"
+    :class="[rootAttrs.class, { 'is-disabled': props.disabled }]"
   >
     <button
       ref="swatchRef"

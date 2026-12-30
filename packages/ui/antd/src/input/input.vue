@@ -1,10 +1,16 @@
 <script lang="ts" setup>
 import type { ComponentSchema } from '@aigen-designer/types';
 
-import { computed, onBeforeUnmount, ref, useSlots } from 'vue';
+import { computed, onBeforeUnmount, ref, useAttrs, useSlots } from 'vue';
 
 import { useEventBus, useFormItem } from '@aigen-designer/hooks';
 import { Input } from 'ant-design-vue';
+
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
+defineOptions({
+  inheritAttrs: false,
+});
 
 const props = withDefaults(
   defineProps<{
@@ -22,6 +28,15 @@ const props = withDefaults(
     options: () => [],
     placeholder: '请输入',
   },
+);
+const rawAttrs = useAttrs();
+const bindAttrs = computed(() =>
+  stripInternalWrapperAttrs(rawAttrs, [
+    'data-selector',
+    'dataSelector',
+    'options',
+    'placeholder',
+  ]),
 );
 
 const inputRef = ref();
@@ -84,7 +99,7 @@ defineExpose({
 </script>
 
 <template>
-  <Input ref="inputRef" :placeholder="props.placeholder">
+  <Input ref="inputRef" v-bind="bindAttrs" :placeholder="props.placeholder">
     <template v-if="hasPrefixSlot" #prefix>
       <slot name="prefix">
         <slot

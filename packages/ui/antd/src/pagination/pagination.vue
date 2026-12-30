@@ -3,11 +3,14 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed, ref, watch } from 'vue';
+import { computed, ref, useAttrs, watch } from 'vue';
 
 import { Pagination } from 'ant-design-vue';
 
+import { pickRootAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
+  inheritAttrs: false,
   name: 'AigenPagination',
 });
 
@@ -17,13 +20,14 @@ const props = defineProps({
     type: Object as PropType<ComponentSchema>,
   },
 });
-
 const emit = defineEmits<{
   (e: 'change', page: number, pageSize: number): void;
   (e: 'showSizeChange', current: number, size: number): void;
   (e: 'update:current', page: number): void;
   (e: 'update:pageSize', size: number): void;
 }>();
+const attrs = useAttrs();
+const rootAttrs = computed(() => pickRootAttrs(attrs));
 
 const rawProps = computed<Record<string, any>>(
   () => props.componentSchema?.props ?? {},
@@ -173,7 +177,13 @@ function handleShowSizeChange(current: number, size: number) {
 </script>
 
 <template>
-  <div class="aigen-antd-pagination-wrap" :style="alignStyle">
+  <div
+    :data-aigen-id="rootAttrs['data-aigen-id']"
+    :id="rootAttrs.id"
+    class="aigen-antd-pagination-wrap"
+    :class="[rootAttrs.class]"
+    :style="[alignStyle, rootAttrs.style]"
+  >
     <Pagination
       v-bind="paginationBindProps"
       @change="handleChange"

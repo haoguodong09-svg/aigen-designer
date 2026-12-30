@@ -13,6 +13,15 @@ import { pluginManager } from '@aigen-designer/manager';
 import { getUUID } from '@aigen-designer/utils';
 import { Form, Image, message, Upload } from 'ant-design-vue';
 
+import {
+  pickRootAttrs,
+  stripInternalWrapperAttrs,
+} from '../shared/wrapperAttrs';
+
+defineOptions({
+  inheritAttrs: false,
+});
+
 const props = withDefaults(
   defineProps<{
     fileList?: UploadProps['fileList'];
@@ -158,6 +167,8 @@ const beforeUpload = (): boolean | void => {
   }
 };
 
+const rootAttrs = computed(() => pickRootAttrs(attrs));
+
 const getUploadProps = computed<UploadProps>(() => {
   const {
     customRequest: attrCustomRequest,
@@ -166,7 +177,13 @@ const getUploadProps = computed<UploadProps>(() => {
     'onUpdate:modelValue': _ignoredUpdate,
     'file-list': _ignoredFileListKebab,
     ...restAttrs
-  } = attrs as Record<string, any>;
+  } = stripInternalWrapperAttrs(attrs, [
+    'class',
+    'data-aigen-id',
+    'id',
+    'readonly',
+    'style',
+  ]);
   const customRequest =
     attrCustomRequest ?? pluginManager.global.customUploadRequest;
   return {
@@ -212,7 +229,13 @@ function previewError(): void {
 </script>
 
 <template>
-  <div class="aigen-upload-image">
+  <div
+    :data-aigen-id="rootAttrs['data-aigen-id']"
+    :id="rootAttrs.id"
+    :style="rootAttrs.style"
+    class="aigen-upload-image"
+    :class="[rootAttrs.class]"
+  >
     <Upload v-bind="getUploadProps">
       <div v-if="(innerFileList?.length ?? 0) < props.maxCount">
         <span

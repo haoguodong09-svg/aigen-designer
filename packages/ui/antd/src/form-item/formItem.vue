@@ -5,14 +5,20 @@ import { computed, onBeforeUnmount, onUpdated, ref, useAttrs } from 'vue';
 
 import { FormItem } from 'ant-design-vue';
 
-type FormItemCheckPayload = {
-  message?: string;
-  result?: boolean;
-};
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
+defineOptions({
+  inheritAttrs: false,
+});
 
 const props = defineProps<{
   checkPayload?: FormItemCheckPayload | null;
 }>();
+
+type FormItemCheckPayload = {
+  message?: string;
+  result?: boolean;
+};
 
 const rawAttrs = useAttrs();
 const hostElRef = ref<HTMLElement | null>(null);
@@ -124,14 +130,13 @@ onBeforeUnmount(() => {
 });
 
 const attrs = computed<any>(() => {
-  const {
-    draggable: _draggable,
-    onContextmenu: _onContextmenu,
-    onDragend: _onDragend,
-    onDragstart: _onDragstart,
-    style: _style,
-    ...rest
-  } = rawAttrs;
+  const rest = stripInternalWrapperAttrs(rawAttrs, [
+    'draggable',
+    'onContextmenu',
+    'onDragend',
+    'onDragstart',
+    'style',
+  ]);
   const fieldKey = rest.field ? String(rest.field) : undefined;
   if (!props.checkPayload) {
     return {

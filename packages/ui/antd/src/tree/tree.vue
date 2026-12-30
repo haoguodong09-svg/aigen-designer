@@ -3,12 +3,16 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 
 import { Tree } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
   name: 'AigenTree',
+  // eslint-disable-next-line perfectionist/sort-objects
+  inheritAttrs: false,
 });
 
 const props = defineProps({
@@ -23,6 +27,8 @@ const emit = defineEmits<{
   (e: 'expand', ...args: any[]): void;
   (e: 'select', ...args: any[]): void;
 }>();
+
+const attrs = useAttrs();
 
 const rawProps = computed<Record<string, any>>(
   () => props.componentSchema?.props ?? {},
@@ -48,6 +54,7 @@ const treeProps = computed(() => {
   const { treeData: _treeData, ...rest } = rawProps.value;
   return {
     ...rest,
+    ...stripInternalWrapperAttrs(attrs, ['treeData']),
     treeData: parsedTreeData.value,
   };
 });

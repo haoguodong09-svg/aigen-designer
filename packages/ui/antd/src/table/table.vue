@@ -4,7 +4,7 @@ import type { TableProps } from 'ant-design-vue';
 
 import type { PropType } from 'vue';
 
-import { computed, h, inject, ref, useSlots, watch } from 'vue';
+import { computed, h, inject, ref, useAttrs, useSlots, watch } from 'vue';
 
 import { PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
 import {
@@ -15,6 +15,7 @@ import {
 } from '@aigen-designer/utils';
 import { Table, theme } from 'ant-design-vue';
 
+import { pickRootAttrs } from '../shared/wrapperAttrs';
 import TableCellScope from './TableCellScope.vue';
 
 export interface TableFilterSchema {
@@ -66,6 +67,7 @@ export interface TableSortState {
 }
 
 defineOptions({
+  inheritAttrs: false,
   name: 'AigenTable',
 });
 
@@ -85,6 +87,8 @@ const emit = defineEmits<{
   (e: 'selectionChange', ...args: any[]): void;
 }>();
 
+const attrs = useAttrs();
+const rootAttrs = computed(() => pickRootAttrs(attrs));
 const slots = useSlots();
 const pageManager = inject(PAGE_MANAGER_KEY, null);
 const { token } = theme.useToken();
@@ -426,6 +430,9 @@ const normalizedColumns = computed<TableProps['columns']>(() => {
       }) => {
         const slotFn = slots[slotName];
         if (isDesignEditMode.value) {
+          if (record === null || record === undefined) {
+            return null;
+          }
           if (index > 0) {
             return h(
               'div',
@@ -434,12 +441,21 @@ const normalizedColumns = computed<TableProps['columns']>(() => {
             );
           }
           return h(
-            'div',
+            TableCellScope,
+            { record, rowIndex: index, text },
             {
-              class: 'aigen-table-cell-slot',
-              'data-table-slot': slotName,
+              default: () =>
+                h(
+                  'div',
+                  {
+                    class: 'aigen-table-cell-slot',
+                    'data-table-slot': slotName,
+                  },
+                  slotFn
+                    ? slotFn({ column: col, index, record, text })
+                    : undefined,
+                ),
             },
-            slotFn ? slotFn({ column: col, index, record, text }) : undefined,
           );
         }
 
@@ -865,7 +881,13 @@ defineExpose({
 </script>
 
 <template>
-  <div class="aigen-antd-table-wrap" :style="tableThemeVars">
+  <div
+    :data-aigen-id="rootAttrs['data-aigen-id']"
+    :id="rootAttrs.id"
+    class="aigen-antd-table-wrap"
+    :class="[rootAttrs.class]"
+    :style="[tableThemeVars, rootAttrs.style]"
+  >
     <Table
       v-bind="tableBindProps"
       :columns="normalizedColumns"
@@ -889,13 +911,20 @@ defineExpose({
         #expandedRowRender="{ record, index }"
       >
         <template v-if="isDesignEditMode">
-          <div v-if="index === 0" class="aigen-table-cell-slot">
-            <slot
-              name="expandedRowRender"
-              :record="record"
-              :index="index"
-            ></slot>
-          </div>
+          <TableCellScope
+            v-if="index === 0 && record !== null && record !== undefined"
+            :record="record"
+            :row-index="index"
+            :text="undefined"
+          >
+            <div class="aigen-table-cell-slot">
+              <slot
+                name="expandedRowRender"
+                :record="record"
+                :index="index"
+              ></slot>
+            </div>
+          </TableCellScope>
           <div v-else class="aigen-table-cell-slot-mirror">
             同第 1 行展开插槽
           </div>

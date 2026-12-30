@@ -3,12 +3,16 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed, ref, watch } from 'vue';
+import { computed, ref, useAttrs, watch } from 'vue';
 
 import { Steps } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
   name: 'AigenSteps',
+  // eslint-disable-next-line perfectionist/sort-objects
+  inheritAttrs: false,
 });
 
 const props = defineProps({
@@ -22,6 +26,8 @@ const emit = defineEmits<{
   (e: 'change', current: number): void;
   (e: 'update:current', current: number): void;
 }>();
+
+const attrs = useAttrs();
 
 const rawProps = computed<Record<string, any>>(
   () => props.componentSchema?.props ?? {},
@@ -59,6 +65,7 @@ const stepsProps = computed(() => {
   const { current: _current, items: _items, ...rest } = rawProps.value;
   return {
     ...rest,
+    ...stripInternalWrapperAttrs(attrs, ['current', 'items']),
     current: localCurrent.value,
     items: parsedItems.value,
   };

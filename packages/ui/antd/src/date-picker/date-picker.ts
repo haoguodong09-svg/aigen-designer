@@ -1,6 +1,8 @@
 import { defineComponent, h, useAttrs, watch } from 'vue';
 
 import { DatePicker } from 'ant-design-vue';
+
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
 // 二次封装组件
 export default defineComponent({
   emits: ['update:modelValue', 'change', 'blur'],
@@ -75,7 +77,7 @@ export default defineComponent({
         onChange: _ignoredOnChange,
         'onUpdate:value': _ignoredOnUpdateValue,
         ...restAttrs
-      } = attrs as Record<string, any>;
+      } = stripInternalWrapperAttrs(attrs);
 
       const compProps: Record<string, any> = {
         // 透传属性面板配置的其余 props（format/valueFormat/disabled 等）与事件，

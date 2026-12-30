@@ -3,12 +3,16 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 
 import { Empty } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
   name: 'AigenEmpty',
+  // eslint-disable-next-line perfectionist/sort-objects
+  inheritAttrs: false,
 });
 
 const props = defineProps({
@@ -17,6 +21,8 @@ const props = defineProps({
     type: Object as PropType<ComponentSchema>,
   },
 });
+
+const attrs = useAttrs();
 
 const rawProps = computed<Record<string, any>>(
   () => props.componentSchema?.props ?? {},
@@ -32,6 +38,7 @@ const emptyProps = computed(() => {
   const { imageStyleType: _imageStyleType, ...rest } = rawProps.value;
   return {
     ...rest,
+    ...stripInternalWrapperAttrs(attrs, ['image', 'imageStyleType']),
     image: resolvedImage.value,
   };
 });

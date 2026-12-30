@@ -10,6 +10,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  useAttrs,
   useSlots,
   watch,
 } from 'vue';
@@ -23,6 +24,7 @@ import {
 } from '@aigen-designer/utils';
 import { ElPagination, ElRadio, ElTable, ElTableColumn } from 'element-plus';
 
+import { pickRootAttrs } from '../shared/wrapperAttrs';
 import TableCellScope from './TableCellScope.vue';
 
 export interface TableFilterSchema {
@@ -67,6 +69,7 @@ type ElSortOrder = 'ascending' | 'descending' | null;
 type CanonicalSortOrder = 'ascend' | 'descend' | null;
 
 defineOptions({
+  inheritAttrs: false,
   name: 'AigenElTable',
 });
 
@@ -86,6 +89,8 @@ const emit = defineEmits<{
   (e: 'sortChange', ...args: any[]): void;
 }>();
 
+const attrs = useAttrs();
+const rootAttrs = computed(() => pickRootAttrs(attrs));
 const slots = useSlots();
 const pageManager = inject(PAGE_MANAGER_KEY, null);
 const wrapRef = ref<HTMLElement | null>(null);
@@ -183,7 +188,7 @@ const rawColumns = computed<TableColumnSchema[]>(() => {
 });
 
 const hasCustomSlotColumn = computed(() =>
-  rawColumns.value.some((col) => Boolean(col.customSlot && col.slotName)),
+  rawColumns.value.some((col) => Boolean(col.slotName)),
 );
 
 const normalizedColumns = computed(() => {
@@ -880,7 +885,14 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="wrapRef" class="aigen-el-table-wrap">
+  <div
+    ref="wrapRef"
+    :data-aigen-id="rootAttrs['data-aigen-id']"
+    :id="rootAttrs.id"
+    class="aigen-el-table-wrap"
+    :class="[rootAttrs.class]"
+    :style="rootAttrs.style"
+  >
     <div
       v-if="hasTitleSlot"
       class="aigen-table-extra-slot aigen-el-table-title"
@@ -948,15 +960,22 @@ defineExpose({
         type="expand"
       >
         <template #default="{ row, $index }">
-          <template v-if="$index >= 0">
+          <template v-if="$index >= 0 && row != null">
             <template v-if="isDesignEditMode">
-              <div v-if="$index === 0" class="aigen-table-cell-slot">
-                <slot
-                  name="expandedRowRender"
-                  :record="row"
-                  :index="$index"
-                ></slot>
-              </div>
+              <TableCellScope
+                v-if="$index === 0"
+                :record="row"
+                :row-index="$index"
+                :text="undefined"
+              >
+                <div class="aigen-table-cell-slot">
+                  <slot
+                    name="expandedRowRender"
+                    :record="row"
+                    :index="$index"
+                  ></slot>
+                </div>
+              </TableCellScope>
               <div v-else class="aigen-table-cell-slot-mirror">
                 同第 1 行展开插槽
               </div>
@@ -1031,28 +1050,36 @@ defineExpose({
           <template v-if="$index >= 0">{{ $index + 1 }}</template>
         </template>
         <template v-else-if="col.slotName" #default="{ row, $index }">
-          <template v-if="$index >= 0">
+          <template v-if="$index >= 0 && row != null">
             <template v-if="isDesignEditMode">
               <div v-if="$index > 0" class="aigen-table-cell-slot-mirror">
                 同第 1 行插槽
               </div>
-              <div
+              <TableCellScope
                 v-else
-                class="aigen-table-cell-slot"
-                :data-table-slot="col.slotName"
+                :record="row"
+                :row-index="$index"
+                :text="
+                  col.dataIndex ? getValueByPath(row, col.dataIndex) : undefined
+                "
               >
-                <slot
-                  :name="col.slotName"
-                  :column="col.raw"
-                  :index="$index"
-                  :record="row"
-                  :text="
-                    col.dataIndex
-                      ? getValueByPath(row, col.dataIndex)
-                      : undefined
-                  "
-                ></slot>
-              </div>
+                <div
+                  class="aigen-table-cell-slot"
+                  :data-table-slot="col.slotName"
+                >
+                  <slot
+                    :name="col.slotName"
+                    :column="col.raw"
+                    :index="$index"
+                    :record="row"
+                    :text="
+                      col.dataIndex
+                        ? getValueByPath(row, col.dataIndex)
+                        : undefined
+                    "
+                  ></slot>
+                </div>
+              </TableCellScope>
             </template>
             <TableCellScope
               v-else

@@ -6,6 +6,8 @@ import { computed, useAttrs, useSlots } from 'vue';
 import { useModalAdapter } from '@aigen-designer/hooks';
 import { ElButton, ElDialog } from 'element-plus';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
   inheritAttrs: false,
 });
@@ -148,7 +150,7 @@ const getProps = computed<Record<string, any>>(() => {
     showOk: _showOk,
     visible: _visible,
     ...restAttrs
-  } = attrs as Record<string, any>;
+  } = stripInternalWrapperAttrs(attrs);
 
   const interactiveTarget = isInteractiveCanvasMode.value
     ? teleportContainer.value

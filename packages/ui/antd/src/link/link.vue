@@ -3,11 +3,14 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 
 import { TypographyLink as Link } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
+  inheritAttrs: false,
   name: 'AigenLink',
 });
 
@@ -18,14 +21,20 @@ const props = defineProps({
   },
 });
 
+const attrs = useAttrs();
+
 const VALID_LINK_TYPES = new Set(['danger', 'secondary', 'success', 'warning']);
 
 const linkProps = computed(() => {
   const raw = props.componentSchema?.props ?? {};
   const { type, ...rest } = raw;
+  const effectiveType = attrs.type === undefined ? type : attrs.type;
   return {
     ...rest,
-    ...(typeof type === 'string' && VALID_LINK_TYPES.has(type) ? { type } : {}),
+    ...stripInternalWrapperAttrs(attrs, ['type']),
+    ...(typeof effectiveType === 'string' && VALID_LINK_TYPES.has(effectiveType)
+      ? { type: effectiveType }
+      : {}),
   };
 });
 </script>

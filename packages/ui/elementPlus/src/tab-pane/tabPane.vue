@@ -1,15 +1,23 @@
 <script setup lang="ts">
 import type { ComponentSchema } from '@aigen-designer/types';
 
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 
 import { ElTabPane } from 'element-plus';
+
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
+defineOptions({
+  inheritAttrs: false,
+});
+
+const props = defineProps<Props>();
+
+const rawAttrs = useAttrs();
 
 interface Props {
   componentSchema: ComponentSchema;
 }
-
-const props = defineProps<Props>();
 
 // 获取子组件
 const children = computed(() => {
@@ -17,14 +25,32 @@ const children = computed(() => {
 });
 
 const componentProps = computed(() => {
-  const schemaProps = props.componentSchema?.props ?? {};
+  const isNonEmpty = (v: unknown): boolean =>
+    v !== undefined && v !== null && v !== '';
+  const {
+    key: rawKey,
+    label: rawLabel,
+    name: rawName,
+    tab: rawTab,
+    ...schemaProps
+  } = props.componentSchema?.props ?? {};
+  const label = isNonEmpty(rawLabel)
+    ? rawLabel
+    : isNonEmpty(rawTab)
+      ? rawTab
+      : isNonEmpty(props.componentSchema?.label)
+        ? props.componentSchema?.label
+        : props.componentSchema?.id;
+  const name = isNonEmpty(rawKey)
+    ? rawKey
+    : isNonEmpty(rawName)
+      ? rawName
+      : (props.componentSchema?.id ?? props.componentSchema?.label);
   return {
     ...schemaProps,
-    label:
-      schemaProps.label ??
-      props.componentSchema?.label ??
-      props.componentSchema?.id,
-    name: props.componentSchema?.id ?? props.componentSchema?.label,
+    ...stripInternalWrapperAttrs(rawAttrs, ['key', 'label', 'name', 'tab']),
+    label,
+    name,
   };
 });
 </script>

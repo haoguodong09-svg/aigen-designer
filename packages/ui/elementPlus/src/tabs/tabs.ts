@@ -6,8 +6,11 @@ import { computed, defineComponent, h, ref, renderSlot, watch } from 'vue';
 
 import { ElTabs } from 'element-plus';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 export default defineComponent({
   emits: ['update:modelValue'],
+  inheritAttrs: false,
   props: {
     componentSchema: {
       default: () => ({}),
@@ -16,25 +19,43 @@ export default defineComponent({
     },
   },
   setup(props, { attrs, emit, slots }) {
+    const isNonEmpty = (v: unknown): boolean =>
+      v !== undefined && v !== null && v !== '';
+    const getPaneKey = (node: ComponentSchema) => {
+      const p = node.props ?? {};
+      if (isNonEmpty(p.key)) return p.key;
+      if (isNonEmpty(p.name)) return p.name;
+      return node.id ?? node.label;
+    };
+    const getPaneLabel = (node: ComponentSchema) => {
+      const p = node.props ?? {};
+      if (isNonEmpty(p.label)) return p.label;
+      if (isNonEmpty(p.tab)) return p.tab;
+      if (isNonEmpty(node.label)) return node.label;
+      return node.id;
+    };
+
     const modelValue = ref();
     watch(
       () => props.componentSchema?.props?.defaultValue,
       (newValue) => {
-        const tabPaneKeys = props.componentSchema?.children?.map(
-          (node) => node.id ?? node.label,
-        );
-        const tabPaneLabels = props.componentSchema?.children?.map(
-          (node) => node.label,
-        );
-        if (newValue && tabPaneKeys?.includes(newValue)) {
+        const children = props.componentSchema?.children ?? [];
+        const tabPaneKeys = children.map((node) => getPaneKey(node));
+        if (isNonEmpty(newValue) && tabPaneKeys.includes(newValue)) {
           modelValue.value = newValue;
-        } else if (newValue && tabPaneLabels?.includes(newValue)) {
-          const matched = props.componentSchema?.children?.find(
-            (node) => node.label === newValue,
+        } else if (isNonEmpty(newValue)) {
+          const matched = children.find(
+            (node) =>
+              node.id === newValue ||
+              node.props?.key === newValue ||
+              node.props?.name === newValue ||
+              node.label === newValue ||
+              node.props?.label === newValue ||
+              node.props?.tab === newValue,
           );
-          modelValue.value = matched?.id ?? matched?.label;
+          modelValue.value = matched ? getPaneKey(matched) : tabPaneKeys[0];
         } else {
-          modelValue.value = tabPaneKeys?.[0];
+          modelValue.value = tabPaneKeys[0];
         }
       },
       {
@@ -43,8 +64,11 @@ export default defineComponent({
     );
 
     const tabsProps = computed(() => ({
-      ...attrs,
       ...props.componentSchema?.props,
+      ...stripInternalWrapperAttrs(attrs, [
+        'modelValue',
+        'onUpdate:modelValue',
+      ]),
       modelValue: modelValue.value,
       'onUpdate:modelValue': (e: any) => {
         modelValue.value = e;
@@ -75,8 +99,8 @@ export default defineComponent({
             return schemaNodes.map((item: any) => {
               item.props = item.props || {};
               const s = item.props.schema;
-              item.props.name = s.id ?? s.label;
-              item.props.label = s.props?.label ?? s.label ?? s.id;
+              item.props.name = getPaneKey(s);
+              item.props.label = getPaneLabel(s);
               return item;
             });
           }
@@ -84,7 +108,8 @@ export default defineComponent({
           return children.map((paneSchema: ComponentSchema) =>
             renderSlot(slots, 'node', {
               componentSchema: paneSchema,
-              name: paneSchema.id ?? paneSchema.label,
+              label: getPaneLabel(paneSchema),
+              name: getPaneKey(paneSchema),
             }),
           );
         },

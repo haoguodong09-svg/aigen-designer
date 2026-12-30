@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref, useAttrs } from 'vue';
 
 import { Textarea } from 'ant-design-vue';
+
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
+defineOptions({
+  inheritAttrs: false,
+});
 
 const props = withDefaults(
   defineProps<{
@@ -12,6 +18,10 @@ const props = withDefaults(
     componentSchema: undefined,
     placeholder: '请输入',
   },
+);
+const rawAttrs = useAttrs();
+const bindAttrs = computed(() =>
+  stripInternalWrapperAttrs(rawAttrs, ['placeholder']),
 );
 
 const textareaRef = ref();
@@ -31,5 +41,9 @@ defineExpose({
 </script>
 
 <template>
-  <Textarea ref="textareaRef" :placeholder="props.placeholder" />
+  <Textarea
+    ref="textareaRef"
+    v-bind="bindAttrs"
+    :placeholder="props.placeholder"
+  />
 </template>

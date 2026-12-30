@@ -7,6 +7,8 @@ import { computed, useAttrs, useSlots } from 'vue';
 
 import { Alert } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
   inheritAttrs: false,
   name: 'AigenAlert',
@@ -41,15 +43,9 @@ const hasExplicitDescription = computed(() => {
 //    空字符串或纯空白仍会吞掉对应插槽；仅在回退到 children 插槽时剥离空的同名属性
 const bindProps = computed<Record<string, any>>(() => {
   const next: Record<string, any> = {
-    ...attrs,
+    ...stripInternalWrapperAttrs(attrs, ['modelValue']),
     ...rawProps.value,
   };
-  delete next.bindModel;
-  delete next.componentSchema;
-  delete next.isProperty;
-  delete next.modelValue;
-  delete next.ruleField;
-  delete next.showHiddenItems;
   if (hasChildContent.value && !hasExplicitMessage.value) {
     delete next.message;
   } else if (

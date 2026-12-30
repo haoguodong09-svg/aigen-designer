@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import type { ComponentSchema } from '@aigen-designer/types';
 
-import { computed, ref } from 'vue';
+import { computed, ref, useAttrs } from 'vue';
 
 import { Form, Select } from 'ant-design-vue';
+
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
+defineOptions({
+  inheritAttrs: false,
+});
 
 const props = withDefaults(
   defineProps<{
@@ -17,12 +23,15 @@ const props = withDefaults(
     placeholder: '请选择',
   },
 );
-
 // 显式声明 change 事件：阻止父级透传的 onChange 通过 fallthrough attrs 与本组件 @change 合并成数组，
 // 避免触发 Ant Design Vue Select 的 prop 校验警告（Expected Function, got Array）
 const emit = defineEmits<{
   change: [value: unknown, option: unknown];
 }>();
+const rawAttrs = useAttrs();
+const bindAttrs = computed(() =>
+  stripInternalWrapperAttrs(rawAttrs, ['options', 'placeholder']),
+);
 
 const formItemContext = Form.useInjectFormItemContext();
 const selectRef = ref<{ blur?: () => void; focus?: () => void }>();
@@ -57,6 +66,7 @@ defineExpose({
 <template>
   <Select
     ref="selectRef"
+    v-bind="bindAttrs"
     :options="currentOptions"
     :placeholder="props.placeholder"
     @change="handleChange"

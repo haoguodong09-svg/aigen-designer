@@ -12,6 +12,8 @@ import {
 } from '@aigen-designer/hooks';
 import { Form } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 interface FormInstance extends InstanceType<typeof Form> {
   clearValidate?: (name?: string | string[]) => void;
   getData?: () => FormDataModel;
@@ -271,8 +273,8 @@ const mountedForm = (vNode: VNode) => {
 
 const formProps = computed(() => {
   const recordProps = props.componentSchema?.props ?? {};
-  // 过滤 AigenNode 透传的父级 model（如页面级 pageFormData），防止覆盖表单自身的 formData
-  const { model: _ignoredModel, ...restAttrs } = attrs;
+  // 过滤 AigenNode 透传的父级 model（如页面级 pageFormData）与内部包装属性，防止覆盖表单自身的 formData 或泄漏到 DOM
+  const restAttrs = stripInternalWrapperAttrs(attrs, ['model']);
   let labelCol = recordProps.labelCol;
   let wrapperCol = recordProps.wrapperCol;
   if (recordProps.layout === 'vertical') {

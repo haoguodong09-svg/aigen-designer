@@ -3,11 +3,14 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 
 import { ElStatistic } from 'element-plus';
 
+import { pickRootAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
+  inheritAttrs: false,
   name: 'AigenElStatistic',
 });
 
@@ -17,6 +20,8 @@ const props = defineProps({
     type: Object as PropType<ComponentSchema>,
   },
 });
+const attrs = useAttrs();
+const rootAttrs = computed(() => pickRootAttrs(attrs));
 
 const rawProps = computed<Record<string, any>>(
   () => props.componentSchema?.props ?? {},
@@ -119,7 +124,14 @@ const elStatisticProps = computed(() => {
 </script>
 
 <template>
-  <div class="aigen-statistic" :title="fullValueTitle">
+  <div
+    :data-aigen-id="rootAttrs['data-aigen-id']"
+    :id="rootAttrs.id"
+    :style="rootAttrs.style"
+    class="aigen-statistic"
+    :class="[rootAttrs.class]"
+    :title="fullValueTitle"
+  >
     <ElStatistic v-if="coercedValue.isNumeric" v-bind="elStatisticProps">
       <template v-if="rawProps.prefix" #prefix>
         <span>{{ rawProps.prefix }}</span>

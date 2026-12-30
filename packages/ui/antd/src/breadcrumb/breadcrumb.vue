@@ -3,9 +3,11 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 
 import { Breadcrumb, BreadcrumbItem } from 'ant-design-vue';
+
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
 
 interface BreadcrumbItemData {
   href?: string;
@@ -14,6 +16,8 @@ interface BreadcrumbItemData {
 
 defineOptions({
   name: 'AigenBreadcrumb',
+  // eslint-disable-next-line perfectionist/sort-objects
+  inheritAttrs: false,
 });
 
 const props = defineProps({
@@ -22,6 +26,10 @@ const props = defineProps({
     type: Object as PropType<ComponentSchema>,
   },
 });
+const attrs = useAttrs();
+const bindAttrs = computed(() =>
+  stripInternalWrapperAttrs(attrs, ['items', 'separator']),
+);
 
 const rawProps = computed<Record<string, any>>(
   () => props.componentSchema?.props ?? {},
@@ -45,7 +53,7 @@ const parsedItems = computed<BreadcrumbItemData[]>(() => {
 </script>
 
 <template>
-  <Breadcrumb :separator="rawProps.separator || '/'">
+  <Breadcrumb v-bind="bindAttrs" :separator="rawProps.separator || '/'">
     <BreadcrumbItem v-for="(item, idx) in parsedItems" :key="idx">
       <a v-if="item.href" :href="item.href">{{ item.title }}</a>
       <span v-else>{{ item.title }}</span>

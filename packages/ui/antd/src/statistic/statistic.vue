@@ -3,11 +3,14 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 
 import { Statistic } from 'ant-design-vue';
 
+import { pickRootAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
+  inheritAttrs: false,
   name: 'AigenStatistic',
 });
 
@@ -17,6 +20,8 @@ const props = defineProps({
     type: Object as PropType<ComponentSchema>,
   },
 });
+const attrs = useAttrs();
+const rootAttrs = computed(() => pickRootAttrs(attrs));
 
 const statisticProps = computed(() => {
   const raw = props.componentSchema?.props ?? {};
@@ -59,7 +64,14 @@ const valueTooltip = computed(() => {
 </script>
 
 <template>
-  <div class="aigen-statistic-box" :title="valueTooltip">
+  <div
+    :data-aigen-id="rootAttrs['data-aigen-id']"
+    :id="rootAttrs.id"
+    :style="rootAttrs.style"
+    class="aigen-statistic-box"
+    :class="[rootAttrs.class]"
+    :title="valueTooltip"
+  >
     <Statistic class="aigen-statistic" v-bind="statisticProps" />
   </div>
 </template>

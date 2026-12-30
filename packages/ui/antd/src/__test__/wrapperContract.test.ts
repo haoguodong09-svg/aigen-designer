@@ -9,10 +9,18 @@ import '@aigen-designer/manager';
 // eslint-disable-next-line perfectionist/sort-imports
 import { PAGE_MANAGER_KEY } from '@aigen-designer/hooks';
 
+import AigenAlert from '../alert/alert.vue';
+import AigenBadge from '../badge/badge.vue';
+import AigenCard from '../card/card';
 import AigenDatePicker from '../date-picker/date-picker';
 import AigenFormItem from '../form-item/formItem.vue';
 import AigenForm from '../form/form.vue';
+import AigenInput from '../input/input.vue';
 import AigenSelect from '../select/select.vue';
+import AigenStatistic from '../statistic/statistic.vue';
+import AigenSwitch from '../switch/switch';
+import AigenUploadFile from '../upload-file/uploadFile.vue';
+import AigenUploadImage from '../upload-image/uploadImage.vue';
 
 function ensureMatchMedia() {
   if (typeof window.matchMedia === 'function') return;
@@ -173,6 +181,167 @@ describe('antd UI wrapper contracts', () => {
       wrapper.unmount();
     } finally {
       warnSpy.mockRestore();
+    }
+  });
+
+  it('P1-14: Antd statistic / upload / badge 包装组件禁止属性泄漏并保留布局属性', () => {
+    const statWrapper = mount(AigenStatistic, {
+      attrs: {
+        bindModel: 'value',
+        class: 'custom-stat',
+        'data-aigen-id': 'stat_1',
+        hidden: false,
+        isProperty: false,
+        prefix: '$',
+        ruleField: [],
+        showHiddenItems: false,
+        title: 'Revenue',
+      },
+      props: {
+        componentSchema: {
+          id: 'stat_1',
+          props: { prefix: '$', title: 'Revenue', value: 1234 },
+          type: 'statistic',
+        },
+      },
+    });
+    const statEl = statWrapper.element as HTMLElement;
+    expect(statEl.dataset.aigenId).toBe('stat_1');
+    expect(statEl.classList.contains('custom-stat')).toBe(true);
+    expect(statEl.getAttribute('prefix')).toBeNull();
+    expect(statEl.getAttribute('componentschema')).toBeNull();
+    expect(statEl.getAttribute('bindmodel')).toBeNull();
+    expect(statEl.getAttribute('title')).toBe('$ 1,234');
+    statWrapper.unmount();
+
+    for (const UploadComp of [AigenUploadFile, AigenUploadImage]) {
+      const upWrapper = mount(UploadComp, {
+        attrs: {
+          action: '/api/upload',
+          bindModel: 'modelValue',
+          class: 'custom-upload',
+          componentSchema: { id: 'up_1', type: 'upload-file' },
+          'data-aigen-id': 'up_1',
+          headers: { Authorization: 'Bearer token' },
+          isProperty: false,
+          ruleField: [],
+          showHiddenItems: false,
+        },
+      });
+      const rootEl = upWrapper.element as HTMLElement;
+      expect(rootEl.dataset.aigenId).toBe('up_1');
+      expect(rootEl.classList.contains('custom-upload')).toBe(true);
+      expect(rootEl.getAttribute('action')).toBeNull();
+      expect(rootEl.getAttribute('headers')).toBeNull();
+      expect(rootEl.getAttribute('componentschema')).toBeNull();
+      expect(rootEl.getAttribute('bindmodel')).toBeNull();
+      upWrapper.unmount();
+    }
+
+    const badgeWrapper = mount(AigenBadge, {
+      attrs: {
+        bindModel: 'value',
+        class: 'custom-badge',
+        'data-aigen-id': 'badge_1',
+        status: '',
+      },
+      props: {
+        componentSchema: {
+          id: 'badge_1',
+          props: { count: 5, status: '' },
+          type: 'badge',
+        },
+      },
+    });
+    const badgeEl = badgeWrapper.element as HTMLElement;
+    expect(badgeEl.dataset.aigenId).toBe('badge_1');
+    expect(badgeEl.classList.contains('custom-badge')).toBe(true);
+    expect(badgeEl.getAttribute('bindmodel')).toBeNull();
+    expect(badgeEl.getAttribute('componentschema')).toBeNull();
+    badgeWrapper.unmount();
+
+    // 直接传入 status="success"（无 schema.props.status）时不得被误剥离
+    const statusBadge = mount(AigenBadge, {
+      attrs: {
+        bindModel: 'value',
+        status: 'success',
+        text: '正常',
+      },
+    });
+    expect(statusBadge.find('.ant-badge-status-success').exists()).toBe(true);
+    expect(
+      (statusBadge.element as HTMLElement).getAttribute('bindmodel'),
+    ).toBeNull();
+    statusBadge.unmount();
+
+    // 抽样挂载其余封装（含 previously-RAW 的 date-picker / switch / alert）与 Group B（card / input）
+    const sampleWrappers: Array<{
+      comp: any;
+      label: string;
+      props?: Record<string, any>;
+    }> = [
+      { comp: AigenDatePicker, label: 'date-picker' },
+      { comp: AigenSwitch, label: 'switch' },
+      {
+        comp: AigenAlert,
+        label: 'alert',
+        props: {
+          componentSchema: {
+            id: 'al_1',
+            props: { message: '提示' },
+            type: 'alert',
+          },
+        },
+      },
+      {
+        comp: AigenCard,
+        label: 'card',
+        props: {
+          componentSchema: {
+            id: 'card_1',
+            label: '卡片标题',
+            props: {},
+            type: 'card',
+          },
+        },
+      },
+      {
+        comp: AigenInput,
+        label: 'input',
+        props: {
+          componentSchema: { id: 'inp_1', props: {}, type: 'input' },
+        },
+      },
+    ];
+    for (const { comp, label, props: compProps } of sampleWrappers) {
+      const w = mount(comp, {
+        attrs: {
+          'bind-model': 'value',
+          bindModel: 'value',
+          class: 'sample-cls',
+          componentSchema: { id: 'leak_check', type: 'sample' },
+          'data-aigen-id': 'sample_id',
+          hidden: false,
+          isProperty: false,
+          ruleField: [],
+          showHiddenItems: false,
+        },
+        props: compProps,
+      });
+      const html = w.html();
+      for (const bad of [
+        'bindmodel=',
+        'bind-model=',
+        'componentschema=',
+        'isproperty=',
+        'rulefield=',
+        'showhiddenitems=',
+        'hidden="false"',
+      ]) {
+        expect(html.toLowerCase(), `${label} ${bad}`).not.toContain(bad);
+      }
+      expect(w.find('.sample-cls').exists(), `${label}: ${html}`).toBe(true);
+      w.unmount();
     }
   });
 });

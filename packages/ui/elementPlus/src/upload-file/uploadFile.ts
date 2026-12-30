@@ -10,8 +10,14 @@ import { pluginManager } from '@aigen-designer/manager';
 import { getFileNameByUrl } from '@aigen-designer/utils';
 import { ElButton, ElMessage, ElUpload } from 'element-plus';
 
+import {
+  pickRootAttrs,
+  stripInternalWrapperAttrs,
+} from '../shared/wrapperAttrs';
+
 export default defineComponent({
   emits: ['update:modelValue', 'change'],
+  inheritAttrs: false,
   props: {
     fileList: {
       default: undefined,
@@ -129,7 +135,13 @@ export default defineComponent({
         'onUpdate:modelValue': _ignoredUpdate,
         'file-list': _ignoredFileListKebab,
         ...restAttrs
-      } = attrs as Record<string, any>;
+      } = stripInternalWrapperAttrs(attrs, [
+        'class',
+        'data-aigen-id',
+        'id',
+        'readonly',
+        'style',
+      ]);
       return {
         ...restAttrs,
         action: pluginManager.global.uploadFile ?? attrs.action,
@@ -148,7 +160,7 @@ export default defineComponent({
     });
 
     return () => {
-      return h('div', null, {
+      return h('div', pickRootAttrs(attrs), {
         default: () => [
           h(ElUpload, getUploadProps.value, {
             default: () => [

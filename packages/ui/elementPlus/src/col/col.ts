@@ -6,7 +6,10 @@ import { defineComponent, h, renderSlot } from 'vue';
 
 import { ElCol } from 'element-plus';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 export default defineComponent({
+  inheritAttrs: false,
   props: {
     componentSchema: {
       default: () => ({}),
@@ -14,7 +17,7 @@ export default defineComponent({
       type: Object as PropType<ComponentSchema>,
     },
   },
-  setup(props, { slots }) {
+  setup(props, { attrs, slots }) {
     return () => {
       const schemaProps = props.componentSchema?.props ?? {};
       const children = props.componentSchema?.children ?? [];
@@ -23,6 +26,7 @@ export default defineComponent({
         ElCol,
         {
           ...schemaProps,
+          ...stripInternalWrapperAttrs(attrs),
           'data-aigen-id': props.componentSchema?.id,
         },
         {

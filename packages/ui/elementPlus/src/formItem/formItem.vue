@@ -3,23 +3,30 @@ import { computed, ref, useAttrs } from 'vue';
 
 import { ElFormItem } from 'element-plus';
 
-type FormItemCheckPayload = {
-  message?: string;
-  result?: boolean;
-};
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
+defineOptions({
+  inheritAttrs: false,
+});
 
 const props = defineProps<{
   checkPayload?: FormItemCheckPayload | null;
 }>();
 
+type FormItemCheckPayload = {
+  message?: string;
+  result?: boolean;
+};
+
 const rawAttrs = useAttrs();
 const attrs = computed<any>(() => {
+  const cleanAttrs = stripInternalWrapperAttrs(rawAttrs);
   if (!props.checkPayload) {
-    return rawAttrs;
+    return cleanAttrs;
   }
 
   return {
-    ...rawAttrs,
+    ...cleanAttrs,
     error: props.checkPayload.result
       ? ''
       : (props.checkPayload.message ?? '校验失败'),

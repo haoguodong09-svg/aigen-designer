@@ -3,6 +3,10 @@ import { computed } from 'vue';
 
 import { provideTableRowScope } from '@aigen-designer/hooks';
 
+defineOptions({
+  inheritAttrs: false,
+});
+
 const props = defineProps<{
   record: Record<string, any>;
   rowIndex: number;

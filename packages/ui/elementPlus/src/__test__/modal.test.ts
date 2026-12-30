@@ -5,7 +5,7 @@ import { ElDialog } from 'element-plus';
 import { describe, expect, it, vi } from 'vitest';
 
 // 必须在 @aigen-designer/hooks 之前加载，避免循环 barrel 初始化异常
-import Modal from '../modal/modal.vue';
+import '@aigen-designer/manager';
 // eslint-disable-next-line perfectionist/sort-imports
 import {
   provideCanvasModalContext,
@@ -13,7 +13,7 @@ import {
   providePageManager,
 } from '@aigen-designer/hooks';
 
-import '@aigen-designer/manager';
+import Modal from '../modal/modal.vue';
 
 describe('elementPlus modal 适配器设计态、运行态与底部按钮归一化', () => {
   it('画布设计态初始收起，openModal 后渲染卡片并支持 title 插槽回退与双关闭去重', async () => {

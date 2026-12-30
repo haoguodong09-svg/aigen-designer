@@ -6,6 +6,8 @@ import { defineComponent, h, renderSlot } from 'vue';
 
 import { ElCard } from 'element-plus';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 function forwardNamedSlots(
   slots: Slots,
   componentSchema: ComponentSchema | undefined,
@@ -29,6 +31,7 @@ function forwardNamedSlots(
 }
 
 export default defineComponent({
+  inheritAttrs: false,
   props: {
     componentSchema: {
       default: () => ({}),
@@ -36,7 +39,7 @@ export default defineComponent({
       type: Object as PropType<ComponentSchema>,
     },
   },
-  setup(props, { slots }) {
+  setup(props, { attrs, slots }) {
     return () => {
       const { title: schemaTitle, ...restSchemaProps } =
         props.componentSchema?.props ?? {};
@@ -74,6 +77,7 @@ export default defineComponent({
         ElCard,
         {
           ...restSchemaProps,
+          ...stripInternalWrapperAttrs(attrs, ['header', 'title']),
           'data-aigen-id': props.componentSchema?.id,
           header:
             restSchemaProps.header ??

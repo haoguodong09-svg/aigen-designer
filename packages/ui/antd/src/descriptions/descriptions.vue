@@ -3,9 +3,11 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 
 import { Descriptions, DescriptionsItem } from 'ant-design-vue';
+
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
 
 interface DescriptionItemData {
   label?: string;
@@ -14,6 +16,7 @@ interface DescriptionItemData {
 }
 
 defineOptions({
+  inheritAttrs: false,
   name: 'AigenDescriptions',
 });
 
@@ -23,6 +26,8 @@ const props = defineProps({
     type: Object as PropType<ComponentSchema>,
   },
 });
+
+const attrs = useAttrs();
 
 const rawProps = computed<Record<string, any>>(
   () => props.componentSchema?.props ?? {},
@@ -48,6 +53,7 @@ const descriptionsProps = computed(() => {
   const { items: _items, ...rest } = rawProps.value;
   return {
     ...rest,
+    ...stripInternalWrapperAttrs(attrs, ['items', 'title']),
     title: rawProps.value.title || undefined,
   };
 });

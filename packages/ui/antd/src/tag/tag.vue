@@ -3,11 +3,14 @@ import type { ComponentSchema } from '@aigen-designer/types';
 
 import type { PropType } from 'vue';
 
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 
 import { Tag } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 defineOptions({
+  inheritAttrs: false,
   name: 'AigenTag',
 });
 
@@ -17,6 +20,8 @@ const props = defineProps({
     type: Object as PropType<ComponentSchema>,
   },
 });
+
+const attrs = useAttrs();
 
 const iconName = computed(() => {
   const icon = props.componentSchema?.props?.icon;
@@ -38,11 +43,17 @@ const iconClass = computed(() => {
 
 const tagProps = computed(() => {
   const rawProps = props.componentSchema?.props ?? {};
-  if (typeof rawProps.icon !== 'string') {
-    return rawProps;
-  }
-  const { icon: _ignored, ...rest } = rawProps;
-  return rest;
+  const base =
+    typeof rawProps.icon === 'string'
+      ? (({ icon: _ignored, ...rest }) => rest)(rawProps)
+      : rawProps;
+  return {
+    ...base,
+    ...stripInternalWrapperAttrs(
+      attrs,
+      typeof rawProps.icon === 'string' ? ['icon'] : undefined,
+    ),
+  };
 });
 </script>
 <template>

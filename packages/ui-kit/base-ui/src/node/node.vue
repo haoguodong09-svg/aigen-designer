@@ -616,12 +616,21 @@ function resolvePropBinding(val: unknown): unknown {
 }
 
 // 获取组件props数据
+const bindModelName = computed(
+  () => getComponentConfig.value?.bindModel ?? 'modelValue',
+);
+
 const getProps = isPropMode
   ? computed(() => {
       const schema = activeSchema.value;
-      const bindModel = getComponentConfig.value?.bindModel ?? 'modelValue';
       const rawProps = schema.props ?? {};
       const { className: rawClassName, style, ...restProps } = rawProps;
+      const {
+        isProperty: _isProperty,
+        ruleField: _ruleField,
+        showHiddenItems: _showHiddenItems,
+        ...forwardedProps
+      } = props;
       const extraClasses: unknown[] = [];
       if (attrs.class) extraClasses.push(attrs.class);
       if (typeof rawClassName === 'string' && rawClassName.trim()) {
@@ -631,21 +640,18 @@ const getProps = isPropMode
       if (rawProps.readonly) extraClasses.push('aigen-readonly');
 
       return {
-        ...props,
+        ...forwardedProps,
         ...attrs,
         ...restProps,
         ...(extraClasses.length > 0 ? { class: extraClasses } : {}),
-        bindModel,
         componentSchema: schema,
         disabled: Boolean(rawProps.disabled ?? attrs.disabled),
-        hidden: !show.value,
         readonly: Boolean(rawProps.readonly ?? attrs.readonly),
         style: normalizeStyleObject(style),
       };
     })
   : computed(() => {
       const schema = innerSchema!;
-      const bindModel = getComponentConfig.value?.bindModel ?? 'modelValue';
       const onEvent: { [type: string]: Function } = {};
       if (
         !pageManager.isDesignMode.value ||
@@ -744,13 +750,18 @@ const getProps = isPropMode
       // 剥离后再透传，避免污染原生受控组件（如 Element Plus DatePicker 期望 Date 而非字符串）
       const { defaultValue: _designerDefaultValue, ...runtimeProps } =
         resolvedProps;
+      const {
+        isProperty: _isProperty,
+        ruleField: _ruleField,
+        showHiddenItems: _showHiddenItems,
+        ...forwardedProps
+      } = props;
 
       return {
-        ...props,
+        ...forwardedProps,
         ...(useFormItemWrapper ? {} : attrs),
         ...runtimeProps,
         ...(extraClasses.length > 0 ? { class: extraClasses } : {}),
-        bindModel,
         componentSchema: resolvedComponentSchema,
         disabled:
           fieldStateType.value !== 'WRITE' &&
@@ -759,7 +770,6 @@ const getProps = isPropMode
               disabled.value ||
               resolvedProps.disabled
             : derivedState.value.disabled),
-        hidden: !show.value,
         readonly: resolvedReadonly,
         ...(derivedState.value?.options === undefined
           ? {}
@@ -1082,7 +1092,7 @@ if (!isPropMode) {
     v-if="props.isProperty && componentRef && show"
     :is="componentRef"
     v-bind="getProps"
-    v-model:[getProps.bindModel]="innerValue"
+    v-model:[bindModelName]="innerValue"
   />
   <dynamicFormItem
     v-else-if="componentRef && show"
@@ -1099,7 +1109,7 @@ if (!isPropMode) {
           : props.componentSchema?.id
       "
       v-bind="getProps"
-      v-model:[getProps.bindModel]="innerValue"
+      v-model:[bindModelName]="innerValue"
       @check="handleCheck"
       @vue:mounted="handleAddComponentInstance"
     >

@@ -10,7 +10,10 @@ import {
 } from '@aigen-designer/hooks';
 import { ElCollapse } from 'element-plus';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 export default defineComponent({
+  inheritAttrs: false,
   props: {
     componentSchema: {
       default: () => ({}),
@@ -18,18 +21,37 @@ export default defineComponent({
       type: Object as PropType<ComponentSchema>,
     },
   },
-  setup(props, { slots }) {
+  setup(props, { attrs, slots }) {
     const { activeKeys, setActiveKeys } = useCollapseDesign(
       () => props.componentSchema,
     );
 
     const collapseProps = computed(() => ({
       ...props.componentSchema?.props,
+      ...stripInternalWrapperAttrs(attrs, [
+        'modelValue',
+        'onUpdate:modelValue',
+      ]),
       modelValue: props.componentSchema?.props?.accordion
         ? activeKeys.value[0]
         : activeKeys.value,
       'onUpdate:modelValue': setActiveKeys,
     }));
+
+    const isNonEmpty = (v: unknown): boolean =>
+      v !== undefined && v !== null && v !== '';
+    const getPanelKey = (item: ComponentSchema) => {
+      const p = item.props ?? {};
+      if (isNonEmpty(p.key)) return String(p.key);
+      if (isNonEmpty(p.name)) return String(p.name);
+      return item.id;
+    };
+    const getPanelTitle = (item: ComponentSchema) => {
+      const p = item.props ?? {};
+      if (isNonEmpty(p.title)) return p.title;
+      if (isNonEmpty(p.header)) return p.header;
+      return item.label ?? '折叠面板项';
+    };
 
     return () => {
       const children = (props.componentSchema?.children ?? []).filter(
@@ -42,8 +64,8 @@ export default defineComponent({
           const editItems = resolveCollapseEditItems(
             rawNodes,
             (item, schema) => {
-              item.props.name = schema.id;
-              item.props.title = schema.label ?? '折叠面板项';
+              item.props.name = getPanelKey(schema);
+              item.props.title = getPanelTitle(schema);
             },
           );
           if (editItems.length > 0) {
@@ -53,8 +75,8 @@ export default defineComponent({
           return children.map((subcomponentSchema: ComponentSchema) =>
             renderSlot(slots, 'node', {
               componentSchema: subcomponentSchema,
-              name: subcomponentSchema.id,
-              title: subcomponentSchema.label ?? '折叠面板项',
+              name: getPanelKey(subcomponentSchema),
+              title: getPanelTitle(subcomponentSchema),
             }),
           );
         },

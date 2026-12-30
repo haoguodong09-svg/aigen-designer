@@ -2,6 +2,8 @@ import { defineComponent, h, ref, useAttrs } from 'vue';
 
 import { Switch } from 'ant-design-vue';
 
+import { stripInternalWrapperAttrs } from '../shared/wrapperAttrs';
+
 /**
  * Ant Design Vue Switch 轻量适配层：
  * - 阻止历史/AI 生成 Schema 中的 `value` / `defaultChecked` 透传到原生 Switch，
@@ -34,7 +36,7 @@ export default defineComponent({
         'onUpdate:value': _ignoredOnUpdateValue,
         value,
         ...restAttrs
-      } = attrs as Record<string, unknown>;
+      } = stripInternalWrapperAttrs(attrs);
 
       const resolvedChecked =
         props.checked === undefined
