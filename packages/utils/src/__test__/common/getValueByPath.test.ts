@@ -83,4 +83,18 @@ describe('getValueByPath 函数测试', () => {
       getValueByPath(dataWithArray, 'user.profiles[0].settings.theme'),
     ).toBe('dark');
   });
+
+  it('应该支持带引号的方括号键名（如 step-1 / a.b）并继续拦截危险键名', () => {
+    const stepData = {
+      steps: {
+        'a.b': { ok: true },
+        'step-1': { code: 200 },
+      },
+    };
+    expect(getValueByPath(stepData, "steps['step-1'].code")).toBe(200);
+    expect(getValueByPath(stepData, 'steps["a.b"].ok')).toBe(true);
+    expect(() =>
+      getValueByPath(stepData, "steps['__proto__'].polluted"),
+    ).toThrow(/危险键名/);
+  });
 });

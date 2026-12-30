@@ -134,10 +134,70 @@ export function normalizeStyleObject(style: unknown): Record<string, any> {
  * @param path 点分隔的路径字符串
  */
 function parsePath(path: string): string[] {
-  return path
-    .replaceAll(/\[(\d+)\]/g, '.$1')
-    .split('.')
-    .filter(Boolean);
+  const segments: string[] = [];
+  let i = 0;
+  const len = path.length;
+  let current = '';
+  const flush = () => {
+    if (current) {
+      segments.push(current);
+      current = '';
+    }
+  };
+  while (i < len) {
+    const ch = path[i];
+    if (ch === '.') {
+      flush();
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      const next = path[i + 1];
+      if (next === "'" || next === '"') {
+        const quote = next;
+        let j = i + 2;
+        let key = '';
+        let closed = false;
+        while (j < len) {
+          if (path[j] === '\\' && j + 1 < len) {
+            key += path[j + 1];
+            j += 2;
+            continue;
+          }
+          if (path[j] === quote) {
+            if (path[j + 1] === ']') {
+              closed = true;
+              i = j + 2;
+              break;
+            }
+            break;
+          }
+          key += path[j];
+          j += 1;
+        }
+        if (closed) {
+          flush();
+          segments.push(key);
+          continue;
+        }
+      } else {
+        const closeIdx = path.indexOf(']', i + 1);
+        if (closeIdx !== -1) {
+          const inner = path.slice(i + 1, closeIdx);
+          if (/^\d+$/.test(inner)) {
+            flush();
+            segments.push(inner);
+            i = closeIdx + 1;
+            continue;
+          }
+        }
+      }
+    }
+    current += ch;
+    i += 1;
+  }
+  flush();
+  return segments;
 }
 
 /**

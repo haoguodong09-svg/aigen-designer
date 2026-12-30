@@ -7,12 +7,22 @@ import { getValueByPath } from './data';
  * 与 doActions / reactiveRuleEngine 表达式上下文（{ event, formData, vars }）同构。
  */
 export interface ConditionContext {
-  /** 触发事件参数（doActions 的 args） */
-  event?: unknown[];
+  /** 触发事件参数（已与动作参数/出码对齐，默认取首参 $event = eventArgs[0]） */
+  $event?: unknown;
+  /** 动作流水线上一步返回值 */
+  $prev?: unknown;
+  /** 动作流水线各具名步骤返回值映射 */
+  $steps?: Record<string, unknown>;
+  /** 触发事件参数（兼容旧数组或解包后的事件载荷） */
+  event?: unknown;
   /** 表单数据（formData 上下文） */
   formData?: Record<string, any>;
   /** 具名表单数据映射（支持 forms.<formName>.<field> / <formName>.<field> 显式寻址） */
   forms?: Record<string, unknown>;
+  /** 动作流水线上一步返回值（无 $ 别名） */
+  prev?: unknown;
+  /** 动作流水线各具名步骤返回值映射（无 $ 别名） */
+  steps?: Record<string, unknown>;
   /** 页面状态变量（vars 上下文），条件求值支持显式 vars./$vars. 前缀及未命中 formData 时的回退读取 */
   vars?: Record<string, any>;
 }
@@ -126,9 +136,50 @@ function hasPath(obj: unknown, path: string): boolean {
   return true;
 }
 
+function resolveRootField(
+  field: string,
+  rootName: string,
+  rootValue: unknown,
+): { matched: boolean; value: unknown } {
+  if (field === rootName) {
+    return { matched: true, value: rootValue };
+  }
+  if (field.startsWith(`${rootName}.`)) {
+    if (
+      rootValue === null ||
+      rootValue === undefined ||
+      typeof rootValue !== 'object'
+    ) {
+      return { matched: true, value: undefined };
+    }
+    return {
+      matched: true,
+      value: getValueByPath(
+        rootValue as object,
+        field.slice(rootName.length + 1),
+      ),
+    };
+  }
+  if (field.startsWith(`${rootName}[`)) {
+    if (
+      rootValue === null ||
+      rootValue === undefined ||
+      typeof rootValue !== 'object'
+    ) {
+      return { matched: true, value: undefined };
+    }
+    return {
+      matched: true,
+      value: getValueByPath(rootValue as object, field.slice(rootName.length)),
+    };
+  }
+  return { matched: false, value: undefined };
+}
+
 /**
  * 统一解析条件字段值：
- * - 显式前缀优先：$vars. / vars. -> context.vars；$formData. / formData. -> context.formData；
+ * - 显式前缀优先：$prev / prev、$steps / steps、$event / event、
+ *   $vars. / vars. -> context.vars；$formData. / formData. -> context.formData；
  *   $forms. / forms. -> context.forms
  * - 当 context.forms 存在且 field 形如 `<formName>.<field>`（<formName> 命中 context.forms 自有键）时，
  *   优先从对应具名表单中读取
@@ -140,6 +191,26 @@ function resolveConditionValue(
   context: ConditionContext,
 ): unknown {
   if (!field) return undefined;
+  const prevVal = context.$prev === undefined ? context.prev : context.$prev;
+  const prevMatch = resolveRootField(field, '$prev', prevVal);
+  if (prevMatch.matched) return prevMatch.value;
+  const prevAliasMatch = resolveRootField(field, 'prev', prevVal);
+  if (prevAliasMatch.matched) return prevAliasMatch.value;
+
+  const stepsVal =
+    context.$steps === undefined ? context.steps : context.$steps;
+  const stepsMatch = resolveRootField(field, '$steps', stepsVal);
+  if (stepsMatch.matched) return stepsMatch.value;
+  const stepsAliasMatch = resolveRootField(field, 'steps', stepsVal);
+  if (stepsAliasMatch.matched) return stepsAliasMatch.value;
+
+  const eventVal =
+    context.$event === undefined ? context.event : context.$event;
+  const eventMatch = resolveRootField(field, '$event', eventVal);
+  if (eventMatch.matched) return eventMatch.value;
+  const eventAliasMatch = resolveRootField(field, 'event', eventVal);
+  if (eventAliasMatch.matched) return eventAliasMatch.value;
+
   if (field.startsWith('$vars.')) {
     return getValueByPath(context.vars ?? {}, field.slice(6));
   }

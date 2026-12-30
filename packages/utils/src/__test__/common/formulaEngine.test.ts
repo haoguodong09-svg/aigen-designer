@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
 import jsep from 'jsep';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { FormulaEngine } from '../../';
 
@@ -21,7 +21,7 @@ describe('FormulaEngine', () => {
   });
 
   it('应正确计算基础表达式', () => {
-    const engine = new FormulaEngine({ formData: { qty: 2, price: 5 } });
+    const engine = new FormulaEngine({ formData: { price: 5, qty: 2 } });
     expect(engine.calculate('$formData.qty * $formData.price')).toBe(10);
     expect(engine.calculate('SUM(1, 2, 3)')).toBe(6);
     expect(engine.calculate('1 + 2 * 3')).toBe(7);
@@ -126,5 +126,81 @@ describe('FormulaEngine', () => {
   it('未知裸标识符应返回 0', () => {
     const engine = new FormulaEngine();
     expect(engine.calculate('unknownVar + 1')).toBe(1);
+  });
+
+  it('应支持动态下标、白名单方法链、$forms 根变量、null 中间值返回 undefined 与原型链拦截 (P1-06)', () => {
+    const engine = new FormulaEngine({
+      forms: { orderForm: { total: 88 } },
+    });
+
+    expect(
+      engine.calculate('$formData.items[$vars.idx].price', {
+        formData: { items: [{ price: 10 }, { price: 25 }] },
+        vars: { idx: 1 },
+      }),
+    ).toBe(25);
+
+    expect(
+      engine.calculate('$formData.items.slice(0, 1)[0].price', {
+        formData: { items: [{ price: 42 }, { price: 99 }] },
+      }),
+    ).toBe(42);
+
+    expect(
+      engine.calculate('$formData.name.trim().toUpperCase()', {
+        formData: { name: '  aigen  ' },
+      }),
+    ).toBe('AIGEN');
+
+    expect(
+      engine.calculate('$formData.user.name', {
+        formData: { user: null },
+      }),
+    ).toBeUndefined();
+
+    expect(engine.calculate('$forms.orderForm.total')).toBe(88);
+    expect(
+      engine.calculate('$forms.extra.count', {
+        forms: { extra: { count: 7 } },
+      }),
+    ).toBe(7);
+
+    expect(engine.calculate('unknownObj.foo')).toBeUndefined();
+    expect(engine.calculate('$formData.__proto__.polluted')).toBeUndefined();
+    expect(engine.calculate('$formData.constructor.name')).toBeUndefined();
+    expect(
+      engine.calculate('$formData.items.slice(0, 1)[0].constructor.name', {
+        formData: { items: [{ a: 1 }] },
+      }),
+    ).toBeUndefined();
+    expect(
+      engine.calculate('$formData.x.constructor("return 1")()', {
+        formData: { x: 1 },
+      }),
+    ).toBeUndefined();
+    expect(
+      engine.calculate('$formData.items["slice"](0, 1)', {
+        formData: { items: [1, 2] },
+      }),
+    ).toBeUndefined();
+    expect(
+      engine.calculate('$formData[$vars.k]', {
+        formData: { a: 1 },
+        vars: { k: '__proto__' },
+      }),
+    ).toBeUndefined();
+    expect(
+      engine.calculate('$formData[$vars.k]', {
+        formData: { a: 1 },
+        vars: { k: Object.create(null) },
+      }),
+    ).toBeUndefined();
+    const shadowed: any = [10, 20];
+    shadowed.slice = () => 'pwn';
+    expect(
+      engine.calculate('$formData.items.slice(0, 1)[0]', {
+        formData: { items: shadowed },
+      }),
+    ).toBe(10);
   });
 });

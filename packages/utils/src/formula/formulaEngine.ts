@@ -34,6 +34,45 @@ const internalFunctions: Record<string, FormulaFunction> = {
     args.reduce((a, b) => (Number(a) || 0) + (Number(b) || 0), 0),
 };
 
+const SAFE_ARRAY_METHODS = new Set([
+  'at',
+  'concat',
+  'flat',
+  'includes',
+  'indexOf',
+  'join',
+  'lastIndexOf',
+  'slice',
+]);
+
+const SAFE_STRING_METHODS = new Set([
+  'at',
+  'concat',
+  'endsWith',
+  'includes',
+  'indexOf',
+  'lastIndexOf',
+  'padEnd',
+  'padStart',
+  'replace',
+  'replaceAll',
+  'slice',
+  'split',
+  'startsWith',
+  'substring',
+  'toLowerCase',
+  'toUpperCase',
+  'trim',
+  'trimEnd',
+  'trimStart',
+]);
+
+const DANGEROUS_MEMBER_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
 // --- 核心引擎类 ---
 
 export class FormulaEngine {
@@ -60,9 +99,17 @@ export class FormulaEngine {
     if (!expression || typeof expression !== 'string') return null;
 
     // 合并初始上下文和运行时上下文
+    const mergedForms = {
+      ...this.context.forms,
+      ...this.context.$forms,
+      ...runtimeContext.forms,
+      ...runtimeContext.$forms,
+    };
     const mergedContext: FormulaContext = {
+      $forms: mergedForms,
       event: { ...this.context.event, ...runtimeContext.event },
       formData: { ...this.context.formData, ...runtimeContext.formData },
+      forms: mergedForms,
       prev: runtimeContext.prev ?? this.context.prev,
       steps: { ...this.context.steps, ...runtimeContext.steps },
       vars: { ...this.context.vars, ...runtimeContext.vars },
@@ -150,9 +197,53 @@ export class FormulaEngine {
         return this._applyOperator(binNode.operator, left, right);
       }
 
-      // 4. 函数调用: SUM(...)
+      // 4. 函数调用: SUM(...) 或白名单数组/字符串方法链 $formData.items.slice(0, 1)
       case 'CallExpression': {
         const callNode = node as jsep.CallExpression;
+        if (callNode.callee.type === 'MemberExpression') {
+          const calleeMember = callNode.callee as jsep.MemberExpression;
+          if (calleeMember.computed) {
+            console.warn('Dynamic method call is not allowed in formula');
+            return undefined;
+          }
+          const methodName = (calleeMember.property as jsep.Identifier).name;
+          if (
+            calleeMember.object.type === 'Identifier' &&
+            this._resolveRoot(
+              (calleeMember.object as jsep.Identifier).name,
+              ctx,
+            ) === undefined
+          ) {
+            return undefined;
+          }
+          const target = this._execute(calleeMember.object, ctx);
+          const args = callNode.arguments.map((arg) => this._execute(arg, ctx));
+          if (Array.isArray(target) && SAFE_ARRAY_METHODS.has(methodName)) {
+            const protoFn = (
+              Array.prototype as unknown as Record<string, unknown>
+            )[methodName];
+            if (typeof protoFn === 'function') {
+              return protoFn.apply(target, args);
+            }
+          }
+          if (
+            typeof target === 'string' &&
+            SAFE_STRING_METHODS.has(methodName)
+          ) {
+            const protoFn = (
+              String.prototype as unknown as Record<string, unknown>
+            )[methodName];
+            if (typeof protoFn === 'function') {
+              return protoFn.apply(target, args);
+            }
+          }
+          console.warn(`Unsupported member method: ${methodName}`);
+          return undefined;
+        }
+        if (callNode.callee.type !== 'Identifier') {
+          console.warn(`Unsupported callee type: ${callNode.callee.type}`);
+          return undefined;
+        }
         const callee = callNode.callee as jsep.Identifier;
         const funcName = callee.name.toUpperCase();
 
@@ -180,50 +271,39 @@ export class FormulaEngine {
         return (node as jsep.Literal).value;
       }
 
-      // 带前缀的变量: $formData.qty 或 $formData.user.address.city
+      // 带前缀的变量: $formData.qty、动态下标 $formData.items[$vars.idx].price 或方法链结果
       case 'MemberExpression': {
         const memberNode = node as jsep.MemberExpression;
-        const propertyNode = memberNode.property as jsep.Identifier;
-        const propertyName = propertyNode.name || (propertyNode as any).value;
-
-        // 递归解析 object 部分，获取根对象名和属性路径
-        let currentNode = memberNode.object;
-        const propertyPath: string[] = [propertyName];
-        let rootObjectName = '';
-
-        while (currentNode) {
-          if (currentNode.type === 'Identifier') {
-            rootObjectName = (currentNode as jsep.Identifier).name;
-            break;
-          } else if (currentNode.type === 'MemberExpression') {
-            const nestedMember = currentNode as jsep.MemberExpression;
-            const nestedProperty = nestedMember.property as jsep.Identifier;
-            const nestedPropertyName =
-              nestedProperty.name || (nestedProperty as any).value;
-            propertyPath.unshift(nestedPropertyName);
-            currentNode = nestedMember.object;
-          } else {
-            break;
-          }
+        if (
+          memberNode.object.type === 'Identifier' &&
+          this._resolveRoot(
+            (memberNode.object as jsep.Identifier).name,
+            ctx,
+          ) === undefined
+        ) {
+          return undefined;
         }
-
-        // 根值可能是任意类型（如 $prev 为原始值），按索引容器处理逐层取值
-        const source = (this._resolveRoot(rootObjectName, ctx) ?? {}) as Record<
-          string,
-          unknown
-        >;
-
-        // 沿着属性路径逐层获取值
-        let value: unknown = source;
-        for (const prop of propertyPath) {
-          if (value === null) {
-            value = 0;
-            break;
-          }
-          value = (value as Record<PropertyKey, unknown>)[prop];
+        const target = this._execute(memberNode.object, ctx);
+        if (target === null || target === undefined) {
+          return undefined;
         }
-
-        return value;
+        const key = memberNode.computed
+          ? this._execute(memberNode.property, ctx)
+          : (memberNode.property as jsep.Identifier).name;
+        if (
+          key === undefined ||
+          key === null ||
+          (typeof key !== 'string' &&
+            typeof key !== 'number' &&
+            typeof key !== 'boolean' &&
+            typeof key !== 'symbol') ||
+          DANGEROUS_MEMBER_KEYS.has(String(key))
+        ) {
+          return undefined;
+        }
+        const propKey: PropertyKey =
+          typeof key === 'boolean' ? String(key) : key;
+        return (target as Record<PropertyKey, unknown>)[propKey];
       }
 
       // 5. 一元运算符: -5, !true
@@ -247,7 +327,7 @@ export class FormulaEngine {
   }
 
   /**
-   * 解析根变量名到上下文值：$event/$formData/$vars/$prev/$steps。
+   * 解析根变量名到上下文值：$event/$formData/$forms/$vars/$prev/$steps。
    * 未知名返回 undefined（由调用方决定回退策略）。
    */
   private _resolveRoot(name: string, ctx: FormulaContext): unknown {
@@ -257,6 +337,9 @@ export class FormulaEngine {
       }
       case '$formData': {
         return ctx.formData ?? {};
+      }
+      case '$forms': {
+        return ctx.$forms ?? ctx.forms ?? {};
       }
       case '$prev': {
         return ctx.prev ?? null;

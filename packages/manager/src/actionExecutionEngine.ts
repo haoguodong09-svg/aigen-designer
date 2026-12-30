@@ -159,15 +159,30 @@ export class ActionExecutionEngine {
         }
       };
 
-      // 4. 评估单步先验条件
+      // 4. 评估单步先验条件（与 resolveActionArgs / Codegen 对齐：$event 为剥离行上下文后的首参 eventArgs[0]）
+      const maybeRowCtx =
+        rawArgs.length > 0 &&
+        rawArgs[rawArgs.length - 1] &&
+        typeof rawArgs[rawArgs.length - 1] === 'object' &&
+        ('record' in (rawArgs[rawArgs.length - 1] as object) ||
+          'row' in (rawArgs[rawArgs.length - 1] as object))
+          ? rawArgs[rawArgs.length - 1]
+          : undefined;
+      const eventArgs = maybeRowCtx ? rawArgs.slice(0, -1) : rawArgs;
+      const conditionEvent =
+        eventArgs.length > 0
+          ? eventArgs[0]
+          : Array.isArray(ctx.triggerEvent)
+            ? ctx.triggerEvent[0]
+            : ctx.triggerEvent;
       const currentContext = {
-        $event: ctx.triggerEvent,
+        $event: conditionEvent,
         $formData: ctx.formData,
         $forms: formsObj,
         $prev: ctx.prevResult,
         $steps: ctx.stepResults,
         $vars: ctx.vars,
-        event: ctx.triggerEvent,
+        event: conditionEvent,
         formData: ctx.formData,
         forms: formsObj,
         prev: ctx.prevResult,
@@ -291,13 +306,26 @@ export class ActionExecutionEngine {
     action: ActionsModel,
     args: unknown[],
   ): Promise<unknown> {
-    const url = action.target || (args[1] as string);
-    if (!url) {
+    const rawTarget =
+      typeof action.target === 'string' && action.target.trim() !== ''
+        ? action.target
+        : undefined;
+    let url: unknown = rawTarget;
+    let body: unknown;
+    if (rawTarget) {
+      body = args[1] ?? args[0];
+    } else if (typeof args[0] === 'string' && args[0].trim() !== '') {
+      url = args[0];
+      body = args[1];
+    } else if (typeof args[1] === 'string' && args[1].trim() !== '') {
+      url = args[1];
+      body = args[0];
+    }
+    if (typeof url !== 'string' || !url.trim()) {
       console.warn('[Aigen Action]: API 请求缺少 URL');
       return undefined;
     }
     const method = (action.methodName || 'get').toUpperCase();
-    const body = args[1] ?? args[0];
     const headers = (args[2] as Record<string, string>) || {};
 
     if (typeof this.options.pageManager?.request === 'function') {
@@ -418,12 +446,9 @@ export class ActionExecutionEngine {
         if (this.options.pageEventBus?.emit) {
           // 兼容两种参数布局：
           // 1) args = [payload]（推荐：事件名在 methodName/target 中）
-          // 2) args = [eventName, payload]（旧/手工配置）
-          let payload: unknown =
+          // 2) args = [eventName, payload]（旧/手工配置，首参等于事件名时取次参）
+          const payload: unknown =
             args.length > 1 && args[0] === eventName ? args[1] : args[0];
-          if (args.length > 1 && args[0] !== eventName) {
-            payload = args[1];
-          }
           const tracePayload: TraceContext = {
             causalChain: ctx.causalChain,
             depth: ctx.causalChain.length,

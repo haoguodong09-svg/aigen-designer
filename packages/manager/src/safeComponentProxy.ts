@@ -77,7 +77,7 @@ function resolveUnmountedFormName(
 export function createSafeComponentProxy(options: SafeProxyOptions) {
   const { componentId, pageManager, scopeName = 'default' } = options;
 
-  return new Proxy({} as Record<string, unknown>, {
+  return new Proxy({} as Record<string, any>, {
     get(_target, propKey: string | symbol) {
       // 1. 拦截 Promise Thenable 与 Symbol 属性，根绝死锁挂起
       if (propKey === 'then' || typeof propKey === 'symbol') {
