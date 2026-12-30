@@ -11,6 +11,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 let VariablesPanel: Component;
 let wrapper: null | ReturnType<typeof mount> = null;
+let lastDesignerContext: null | {
+  pageSchema: { vars: Record<string, unknown> };
+  revoke: { push: ReturnType<typeof vi.fn> };
+} = null;
 
 beforeAll(async () => {
   vi.spyOn(pluginManager.global.$message, 'success').mockImplementation(
@@ -27,6 +31,8 @@ function mountVariablesPanel() {
     pageSchema: reactive({ vars: {} }),
     revoke: { push: vi.fn() },
   };
+  lastDesignerContext =
+    designerContext as unknown as typeof lastDesignerContext;
   const pageManager = {
     applyVarsSchema: vi.fn(),
     vars: ref({}),
@@ -48,6 +54,7 @@ function mountVariablesPanel() {
 afterEach(() => {
   wrapper?.unmount();
   wrapper = null;
+  lastDesignerContext = null;
   document.body.innerHTML = '';
 });
 
@@ -65,6 +72,47 @@ describe('变量面板', () => {
 
     await vi.waitFor(() => {
       expect(document.body.querySelector('.aigen-var-drawer')).toBeNull();
+    });
+  });
+
+  it('编辑中的变量被外部清空（画布清空/撤销重做）时自动关闭编辑抽屉并重置编辑态', async () => {
+    const panel = mountVariablesPanel();
+    const context = lastDesignerContext;
+    if (!context) throw new Error('designer context not initialized');
+    context.pageSchema.vars = { token: 'abc' };
+    await nextTick();
+
+    await panel.find('.aigen-var-item').trigger('click');
+    await nextTick();
+    expect(document.body.querySelector('.aigen-var-drawer')).not.toBeNull();
+
+    // 模拟画布清空重置 vars
+    context.pageSchema.vars = {};
+    await nextTick();
+
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('.aigen-var-drawer')).toBeNull();
+    });
+    expect((panel.vm as any).discardChanges).toBeTypeOf('function');
+  });
+
+  it('删除确认框指向的变量被外部移除时自动关闭确认框', async () => {
+    const panel = mountVariablesPanel();
+    const context = lastDesignerContext;
+    if (!context) throw new Error('designer context not initialized');
+    context.pageSchema.vars = { token: 'abc' };
+    await nextTick();
+
+    await panel.find('.aigen-var-icon-btn.is-danger').trigger('click');
+    await nextTick();
+    expect(document.body.querySelector('.aigen-var-confirm')).not.toBeNull();
+
+    // 模拟外部（画布清空/撤销重做）删除该变量
+    context.pageSchema.vars = {};
+    await nextTick();
+
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('.aigen-var-confirm')).toBeNull();
     });
   });
 });

@@ -8,6 +8,7 @@ import type {
 import { effectScope, reactive, watch } from 'vue';
 
 import {
+  deepClone,
   deepEqual,
   evaluateCondition,
   FormulaEngine,
@@ -66,6 +67,8 @@ export function createReactiveEngine(
 
   let isEvaluating = false;
   let hasPendingEvaluation = false;
+  /** 最近一次规则求值完成后的派生状态快照，用于区分规则正常产物与 setAttr 等外部写入 */
+  let lastEvaluatedStateSnapshot: Record<string, ComponentDerivedState> = {};
 
   const DERIVED_EFFECT_KEYS: (keyof ComponentDerivedState)[] = [
     'hidden',
@@ -486,6 +489,9 @@ export function createReactiveEngine(
           activation,
         );
       }
+      lastEvaluatedStateSnapshot = deepClone({
+        ...reactiveStateMap,
+      }) as Record<string, ComponentDerivedState>;
     } finally {
       isEvaluating = false;
       if (hasPendingEvaluation) {
@@ -520,6 +526,22 @@ export function createReactiveEngine(
   return {
     destroy: () => scope.stop(),
     evaluateAllRules,
+    hasDirtyState: () =>
+      !deepEqual(reactiveStateMap, lastEvaluatedStateSnapshot),
     reactiveStateMap,
+    /**
+     * 清空运行态规则缓存：直接丢弃派生状态与 computedValue 激活记录，
+     * 不执行 assignedOriginal 回写，避免旧表单已被清空后再次被旧值污染。
+     */
+    resetState: () => {
+      for (const key of Object.keys(reactiveStateMap)) {
+        delete reactiveStateMap[key];
+      }
+      managedStateKeys = new Map();
+      activeComputedMap.clear();
+      isEvaluating = false;
+      hasPendingEvaluation = false;
+      lastEvaluatedStateSnapshot = {};
+    },
   };
 }

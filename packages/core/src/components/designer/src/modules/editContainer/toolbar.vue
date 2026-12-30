@@ -355,7 +355,7 @@ function handleSetCanvas(type: string) {
           id="aigen-reset-confirm-content"
           class="aigen-leave-confirm-content"
         >
-          确定要清空当前画布吗？页面中的组件与配置将被移除，可通过撤销恢复。
+          确定要清空当前画布吗？页面中的组件、变量、方法、联动规则与样式将被重置，可通过撤销恢复。
         </div>
         <div class="aigen-leave-confirm-actions">
           <button

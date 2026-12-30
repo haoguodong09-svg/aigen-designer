@@ -427,10 +427,41 @@ export function useRevoke(
     }
 
     if (isImportant) {
-      commitCurrentState(type, undoCallback, redoCallback);
+      // 重要操作（清空重置/初始化/保存页面 Schema 等）强制同步落链：
+      // 避免 Worker 异步 diff 回调尚未完成时立即 undo() 把刚提交记录当过期丢弃
+      commitCurrentState(type, undoCallback, redoCallback, true);
       return;
     }
     debounceCommit(type, undoCallback, redoCallback);
+  }
+
+  /**
+   * 立刻同步提交当前防抖窗口内挂起的编辑。
+   * 清空画布等破坏性操作前调用，确保防抖窗口内最后一次编辑先落入历史链，
+   * 撤销时能准确回到清空前一刻的状态（纯同步 diff，不等待 Worker 异步回调）。
+   * @returns 是否提交了挂起记录
+   */
+  function flush(): boolean {
+    if (
+      debounceTimer === null ||
+      pendingCommitType === null ||
+      pendingCommitVersion !== chainVersion
+    ) {
+      if (debounceTimer !== null) {
+        clearPendingDebounce();
+      }
+      return false;
+    }
+    const capturedType = pendingCommitType;
+    const capturedUndo = pendingUndo;
+    const capturedRedo = pendingRedo;
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+    pendingCommitType = null;
+    pendingUndo = undefined;
+    pendingRedo = undefined;
+    commitCurrentState(capturedType, capturedUndo, capturedRedo, true);
+    return true;
   }
 
   /**
@@ -556,6 +587,7 @@ export function useRevoke(
     type: string,
     undo?: () => void,
     redo?: () => void,
+    forceSync = false,
   ): void {
     // 取消仍挂起的防抖提交（重要操作直接提交时，防止旧的防抖回调重复提交）
     clearPendingDebounce();
@@ -621,7 +653,7 @@ export function useRevoke(
       }
     };
 
-    if (isWorkerAvailable()) {
+    if (isWorkerAvailable() && !forceSync) {
       // W16 Worker：diff 计算与序列化移入 Worker，响应后主线程合并
       computeDiffAsync(diffBaseline, capturedState).then(
         applyCommit,
@@ -923,6 +955,7 @@ export function useRevoke(
     currentRecord,
     dispose,
     exportHistory,
+    flush,
     getRedoCount,
     getUndoCount,
     importHistory,

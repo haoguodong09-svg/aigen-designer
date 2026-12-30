@@ -502,4 +502,59 @@ describe('页面 Schema 源码面板', () => {
 
     wrapper.unmount();
   });
+
+  it('脏草稿与画布外部新内容一致时不误报冲突并视为已同步', async () => {
+    const context = createDesignerContext();
+    const wrapper = mountPanel(context);
+    await nextTick();
+
+    const syncedSchema = {
+      ...structuredClone(initialSchema),
+      vars: { synced: true },
+    };
+    const syncedText = formatPageSchema(syncedSchema);
+    fakeEditor.setValue(syncedText);
+    await nextTick();
+    expect((wrapper.vm as any).hasUnsavedChanges()).toBe(true);
+
+    context.pageSchema.vars = { synced: true };
+    await nextTick();
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('.aigen-page-schema-conflict').exists()).toBe(false);
+      expect((wrapper.vm as any).hasUnsavedChanges()).toBe(false);
+    });
+    expect(fakeEditor.getValue()).toBe(syncedText);
+
+    wrapper.unmount();
+  });
+
+  it('脏草稿下画布重置回旧基线时仍保持冲突与脏态提示', async () => {
+    const context = createDesignerContext();
+    const wrapper = mountPanel(context);
+    await nextTick();
+
+    const draftText = formatPageSchema({
+      ...structuredClone(initialSchema),
+      vars: { draft: true },
+    });
+    fakeEditor.setValue(draftText);
+    await nextTick();
+    expect((wrapper.vm as any).hasUnsavedChanges()).toBe(true);
+
+    // 画布先发生变化，再重置回旧基线（与 savedText 一致但不同于草稿）
+    context.pageSchema.vars = { temp: 1 };
+    await nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    context.pageSchema.vars = {};
+    await nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    await nextTick();
+
+    expect(wrapper.find('.aigen-page-schema-conflict').exists()).toBe(true);
+    expect((wrapper.vm as any).hasUnsavedChanges()).toBe(true);
+    expect(fakeEditor.getValue()).toBe(draftText);
+
+    wrapper.unmount();
+  });
 });

@@ -96,7 +96,15 @@ function applyFollowHighlight() {
 function syncFromPageSchema(force = false) {
   const nextText = formatPageSchema(designer.pageSchema);
   if (!force && isDirty.value) {
-    conflict.value = nextText !== savedText.value;
+    // 外部变更与当前草稿完全一致：视为已同步（例如清空/撤销后画布恰好回到草稿内容）
+    if (nextText === draftText.value) {
+      conflict.value = false;
+      parseError.value = '';
+      savedText.value = nextText;
+      return;
+    }
+    // 外部文本与草稿不同（即使回退到旧基线 savedText）仍需提示覆盖冲突
+    conflict.value = true;
     return;
   }
 

@@ -1,7 +1,14 @@
 <script lang="ts" setup>
 import type { StateAccessor } from '@aigen-designer/types';
 
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from 'vue';
 
 import { AigenIcon } from '@aigen-designer/base-ui';
 import { useDesignerContext, usePageManager } from '@aigen-designer/hooks';
@@ -367,11 +374,36 @@ function openEdit(entry: VarEntry) {
 
 function closeDrawer() {
   isEditing.value = false;
+  editingOriginalName.value = null;
+  varNameInput.value = '';
   nameError.value = '';
   valueError.value = '';
   getterError.value = '';
   setterError.value = '';
 }
+
+// 画布清空 / 撤销重做 / 其它面板删除变量导致 vars 变化时，
+// 自动关闭已失效变量对应的编辑抽屉与删除确认框，避免提交到不存在的变量
+watch(
+  () => designer.pageSchema.vars,
+  (nextVars) => {
+    const varsMap = nextVars ?? {};
+    if (
+      isEditing.value &&
+      editingOriginalName.value &&
+      !Object.prototype.hasOwnProperty.call(varsMap, editingOriginalName.value)
+    ) {
+      closeDrawer();
+    }
+    if (
+      deleteConfirm.value &&
+      !Object.prototype.hasOwnProperty.call(varsMap, deleteConfirm.value.name)
+    ) {
+      cancelDeleteVariable();
+    }
+  },
+  { deep: true },
+);
 
 function applyPreset(presetJson: string) {
   initType.value = 'json';

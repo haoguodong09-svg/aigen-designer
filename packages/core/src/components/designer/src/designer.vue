@@ -164,7 +164,7 @@ provide(DESIGNER_CONTEXT_KEY, {
   pageSchema,
   preview: handlePreview,
   props,
-  reset,
+  reset: handleReset,
   revoke,
   save: handleSave,
   setDisabledHover,
@@ -258,7 +258,7 @@ watch(
     () => revoke.recordList.value.length,
     () => revoke.undoList.value.length,
     () => pageSchema.css,
-    () => JSON.stringify(pageSchema.methods ?? {}),
+    () => safeSerializeSchemaField(pageSchema.methods),
     () => pageSchema.canvas?.mode,
     () => pageSchema.canvas?.width,
     () => pageSchema.canvas?.height,
@@ -271,6 +271,15 @@ watch(
 
 watch(
   () => pageSchema.reactiveRules,
+  () => {
+    if (!draftPersistence.enabled.value) return;
+    draftPersistence.scheduleSave();
+  },
+  { deep: true },
+);
+
+watch(
+  () => pageSchema.vars,
   () => {
     if (!draftPersistence.enabled.value) return;
     draftPersistence.scheduleSave();
@@ -405,6 +414,17 @@ async function setDisabledHover(disabledHover = false) {
 }
 
 /**
+ * 清空重置页面数据：同步退出关联模式并收起画布弹窗栈
+ */
+function handleReset() {
+  if (linkMode.isActive.value) {
+    linkMode.exit();
+  }
+  canvasModal.resetOpenModals();
+  reset();
+}
+
+/**
  * 接受一个PageSchema对象作为参数。根据传入的schemas和script属性，更新页面对应的数据
  */
 function setData(schema: PageSchema) {
@@ -487,6 +507,18 @@ function handleImported(data: PageSchema) {
 }
 
 /**
+ * 预览/草稿同步用的安全序列化：对循环引用、BigInt 等不可 JSON 序列化值降级为空串，
+ * 避免监听器求值抛错导致预览热同步中断或设计器崩溃
+ */
+function safeSerializeSchemaField(value: unknown): string {
+  try {
+    return JSON.stringify(value ?? {}) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * 统一页面 Schema 应用入口：文件导入与页面 Schema 保存共用同一条链路
  */
 function importSchema(
@@ -521,7 +553,9 @@ function ensurePreviewLiveSync() {
       () => revoke.undoList.value.length,
       () => isDark.value,
       () => pageSchema.css,
-      () => JSON.stringify(pageSchema.methods ?? {}),
+      () => safeSerializeSchemaField(pageSchema.methods),
+      () => safeSerializeSchemaField(pageSchema.vars),
+      () => safeSerializeSchemaField(pageSchema.reactiveRules),
       () => pageSchema.canvas?.mode,
     ],
     () => {
@@ -631,7 +665,8 @@ watchEffect(() => {
   const cssText = pageSchema.css ?? '';
   if (!cssText.trim()) {
     if (pageStyleEl) {
-      pageStyleEl.textContent = '';
+      pageStyleEl.remove();
+      pageStyleEl = null;
     }
     return;
   }
@@ -689,7 +724,7 @@ defineExpose({
   importHistory: revoke.importHistory,
   importSchema,
   preview: handlePreview,
-  reset,
+  reset: handleReset,
   revoke,
   save: handleSave,
   setData,

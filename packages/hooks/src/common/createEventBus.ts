@@ -165,6 +165,10 @@ export function createEventBus(channelId: string = 'root') {
   const hasChannelListeners = (bus: EventChannel) =>
     [...bus.listeners.values()].some((set) => set.size > 0);
 
+  // 判断通道是否存在事件缓存
+  const hasChannelCachedEvents = (bus: EventChannel) =>
+    [...bus.eventCache.values()].some((cache) => cache.length > 0);
+
   // 仅在活跃组件实例或 effectScope 内注册自动卸载清理，避免在非 setup 上下文触发 Vue warn
   const registerAutoCleanup = (cleanup: () => void) => {
     if (getCurrentInstance()) {
@@ -217,6 +221,8 @@ export function createEventBus(channelId: string = 'root') {
     clear,
     emit,
     emitRoot,
+    hasActivity: () =>
+      hasChannelListeners(scopedBus) || hasChannelCachedEvents(scopedBus),
     off,
     offRoot,
     on: useAutoCleanupListener,

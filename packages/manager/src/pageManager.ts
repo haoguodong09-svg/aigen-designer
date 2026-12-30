@@ -30,6 +30,7 @@ import {
   adaptLegacySchema,
   compileAccessorFunction,
   deepClone,
+  deepEqual,
   findSchemas,
   FormulaEngine,
   getMatchedById,
@@ -173,6 +174,38 @@ export function createPageManager() {
     stateAccessorMap.clear();
     stateSetterMap.clear();
     activeGetterKeys.clear();
+  }
+
+  // 记录最近一次已同步到运行态的方法表 / 变量 Schema 快照：
+  // init()/reset() 显式同步刷新运行态给 pageSchema.methods/vars 赋值后，
+  // 排队的延迟 Vue watch 会因值与快照一致而跳过，避免重复编译方法与
+  // 覆盖同 tick 同步写入的 setVar 结果；后续用户修改 / 撤销重做仍会被正常监听。
+  let hasSyncedMethodsSnapshot = false;
+  let syncedMethodsSnapshot: PageMethods = {};
+  let hasSyncedVarsSnapshot = false;
+  let syncedVarsSnapshot: Record<string, unknown> = {};
+
+  function isSyncedMethods(methods?: PageMethods): boolean {
+    return (
+      hasSyncedMethodsSnapshot &&
+      deepEqual(methods ?? {}, syncedMethodsSnapshot)
+    );
+  }
+
+  function recordSyncedMethods(methods?: PageMethods): void {
+    hasSyncedMethodsSnapshot = true;
+    syncedMethodsSnapshot = deepClone(methods ?? {});
+  }
+
+  function isSyncedVars(varsSchema?: Record<string, unknown>): boolean {
+    return (
+      hasSyncedVarsSnapshot && deepEqual(varsSchema ?? {}, syncedVarsSnapshot)
+    );
+  }
+
+  function recordSyncedVars(varsSchema?: Record<string, unknown>): void {
+    hasSyncedVarsSnapshot = true;
+    syncedVarsSnapshot = deepClone(varsSchema ?? {});
   }
 
   // 新一代响应式规则引擎（首屏即计算 + 条件反转自愈 + computed 脏检查）
@@ -420,6 +453,7 @@ export function createPageManager() {
     methods: PageMethods | undefined,
     outputError: boolean = false,
   ): void {
+    recordSyncedMethods(methods);
     const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
     if (methods === undefined || methods === null) {
@@ -1312,6 +1346,131 @@ export function createPageManager() {
         }
       }
     }
+    recordSyncedVars(rawVars);
+  }
+
+  /**
+   * 按当前 pageSchema.vars 计算一份「预期运行态变量快照」（不修改任何运行态状态），
+   * 用于 hasDirtyRuntimeState() 判断 vars.value 是否被 setVar / 交互演练等写脏。
+   */
+  function evaluateExpectedVars(
+    rawVars?: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const entries = sortVarEntriesTopologically(Object.entries(rawVars ?? {}));
+    const expected: Record<string, unknown> = {};
+    const formData = getFormData();
+    const formsValue = forms.value;
+    const funcsValue = funcs.value;
+
+    for (const [key, rawDef] of entries) {
+      const rawDefault = unwrapVarDefaultValue(rawDef);
+      expected[key] = isJSExpressionVar(rawDefault)
+        ? resolveBoundValue(rawDefault, {
+            formData,
+            forms: formsValue,
+            funcs: funcsValue,
+            vars: expected,
+          })
+        : deepClone(rawDefault);
+    }
+
+    const getterEntries = entries.filter(
+      ([, rawDef]) =>
+        isStateAccessorVar(rawDef) && Boolean(rawDef.accessor?.getter?.value),
+    );
+    if (getterEntries.length > 0) {
+      const maxPasses = Math.max(1, Math.min(3, getterEntries.length));
+      for (let pass = 0; pass < maxPasses; pass++) {
+        for (const [key, rawDef] of getterEntries) {
+          const getterCode = isStateAccessorVar(rawDef)
+            ? rawDef.accessor?.getter?.value
+            : undefined;
+          if (!getterCode) continue;
+          const getterRunner = compileAccessorFunction(getterCode);
+          if (!getterRunner) continue;
+          try {
+            expected[key] = getterRunner({
+              formData,
+              forms: formsValue,
+              funcs: funcsValue,
+              getVar: (name: string) => expected[name],
+              setVar: (name: string, value: unknown) => {
+                expected[name] = value;
+              },
+              vars: expected,
+            });
+          } catch {
+            // 预期快照求值失败时保留初始值，避免脏检查误抛异常
+          }
+        }
+      }
+    }
+
+    return expected;
+  }
+
+  /**
+   * 同步刷新 Schema 运行态（方法表、状态变量访问器与联动规则）。
+   * init()/reset() 与用户手动修改 pageSchema 后统一走此入口；内部会记录
+   * 已同步快照，确保同一变更排队的延迟 watch 不重复执行、不覆盖后续 setVar。
+   */
+  function syncSchemaRuntime(schema: PageSchema = pageSchema): void {
+    setPageMethods(schema.methods, !isDesignMode.value);
+    applyVarsSchema(schema.vars);
+    reactiveEngine.evaluateAllRules();
+  }
+
+  /**
+   * 统一清理全部运行态数据（画布清空 / 重置链路）：
+   * 表单数据（页面级 + 具名表单）、规则引擎缓存、页面事件总线、待决操作队列、
+   * 变量访问器与运行态方法表。
+   */
+  function resetRuntimeState(): void {
+    for (const key of Object.keys(pageFormData)) {
+      delete pageFormData[key];
+    }
+    const currentForms = forms.value ?? {};
+    for (const key of Object.keys(currentForms)) {
+      const formData = currentForms[key];
+      if (formData && typeof formData === 'object') {
+        for (const field of Object.keys(formData as Record<string, unknown>)) {
+          delete (formData as Record<string, unknown>)[field];
+        }
+      }
+    }
+    forms.value = {};
+    reactiveEngine.resetState();
+    pageEventBus.clear();
+    pendingOperations.value = {};
+    clearStateAccessors();
+    vars.value = {};
+    funcs.value = {};
+    scriptError.value = null;
+  }
+
+  /**
+   * 判断运行态是否存在未随 Schema 重置的脏数据。
+   * 干净初始态（页面级/具名表单为空、规则引擎无缓存、待决操作为空、
+   * 事件总线无活跃监听与缓存、运行态变量与当前 vars Schema 预期一致）返回 false。
+   */
+  function hasDirtyRuntimeState(): boolean {
+    if (Object.keys(pageFormData).length > 0) return true;
+    if (Object.keys(forms.value ?? {}).length > 0) return true;
+    // 规则求值正常产物不算脏；setAttr 等外部写入或规则清空后的残留才视为运行态脏
+    if (reactiveEngine.hasDirtyState()) return true;
+    const pending = pendingOperations.value ?? {};
+    if (
+      Object.values(pending).some(
+        (queue) => Array.isArray(queue) && queue.length > 0,
+      )
+    ) {
+      return true;
+    }
+    if (pageEventBus.hasActivity()) return true;
+    if (!deepEqual(vars.value, evaluateExpectedVars(pageSchema.vars))) {
+      return true;
+    }
+    return false;
   }
 
   // P3：把页面事件与全局变量方法注册为公共方法（methodsMap），
@@ -1349,6 +1508,7 @@ export function createPageManager() {
   watch(
     () => pageSchema.methods,
     (methods) => {
+      if (isSyncedMethods(methods)) return;
       setPageMethods(methods, !isDesignMode.value);
     },
     { deep: true, immediate: true },
@@ -1365,9 +1525,9 @@ export function createPageManager() {
   watch(
     () => pageSchema.vars,
     (nextVars) => {
-      if (isDesignMode.value) {
-        applyVarsSchema(nextVars);
-      }
+      if (!isDesignMode.value) return;
+      if (isSyncedVars(nextVars)) return;
+      applyVarsSchema(nextVars);
     },
     { deep: true },
   );
@@ -1398,6 +1558,7 @@ export function createPageManager() {
     getFormData,
     getScopeFormData,
     getVar,
+    hasDirtyRuntimeState,
     hook,
     isDesignMode,
     isInteractiveMode,
@@ -1411,6 +1572,7 @@ export function createPageManager() {
     removeComponentInstance,
     replaceFormData,
     resetFormData,
+    resetRuntimeState,
     resolveFieldName,
     scriptError,
     setDefaultComponentIds,
@@ -1422,6 +1584,7 @@ export function createPageManager() {
     setPageMethods,
     setPageSchema,
     setVar,
+    syncSchemaRuntime,
     vars,
   });
 

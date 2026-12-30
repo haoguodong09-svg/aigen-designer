@@ -36,9 +36,17 @@ export function usePageMethodsDraft(options: UsePageMethodsDraftOptions) {
   function syncFromPageSchema(force = false) {
     const nextText = buildScriptFromMethods(pageSchema.methods);
     if (!force && isDirty.value) {
-      conflict.value =
-        normalizeLineBreaks(nextText) !==
-        normalizeLineBreaks(savedScript.value);
+      // 外部变更与当前草稿一致：视为已同步，不再误报冲突
+      if (
+        normalizeLineBreaks(nextText) === normalizeLineBreaks(draftScript.value)
+      ) {
+        conflict.value = false;
+        parseError.value = '';
+        savedScript.value = nextText;
+        return;
+      }
+      // 外部文本与草稿不同（即使回退到旧基线 savedScript）仍需提示冲突
+      conflict.value = true;
       return;
     }
     conflict.value = false;

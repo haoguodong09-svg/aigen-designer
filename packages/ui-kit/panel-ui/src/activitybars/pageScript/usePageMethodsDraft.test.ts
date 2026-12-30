@@ -2,6 +2,7 @@ import type { PageSchema } from '@aigen-designer/types';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { buildScriptFromMethods } from './methodCodec';
 import { usePageMethodsDraft } from './usePageMethodsDraft';
 
 describe('usePageMethodsDraft', () => {
@@ -79,5 +80,57 @@ describe('usePageMethodsDraft', () => {
     draft.resetDraft();
     expect(draft.conflict.value).toBe(false);
     expect(draft.draftScript.value).toContain('function external()');
+  });
+
+  it('脏草稿与外部新文本一致时视为已同步，不再误报冲突', () => {
+    const pageSchema: PageSchema = {
+      methods: {},
+      schemas: [],
+    };
+    const draft = usePageMethodsDraft({ pageSchema });
+    const nextMethods = {
+      synced: {
+        type: 'JSFunction' as const,
+        value: 'function synced() {\n  return 1;\n}',
+      },
+    };
+    draft.setDraft(buildScriptFromMethods(nextMethods));
+    expect(draft.isDirty.value).toBe(true);
+
+    pageSchema.methods = nextMethods;
+    draft.syncFromPageSchema(false);
+
+    expect(draft.conflict.value).toBe(false);
+    expect(draft.isDirty.value).toBe(false);
+    expect(draft.savedScript.value).toContain('function synced()');
+    expect(draft.draftScript.value).toContain('function synced()');
+  });
+
+  it('脏草稿下外部回退到旧基线（nextText 与 savedScript 相同）仍保持冲突提示', () => {
+    const initialMethods = {
+      init: {
+        type: 'JSFunction' as const,
+        value: 'function init() {\n  return 1;\n}',
+      },
+    };
+    const pageSchema: PageSchema = {
+      methods: initialMethods,
+      schemas: [],
+    };
+    const draft = usePageMethodsDraft({ pageSchema });
+    draft.setDraft('function localDraft() {\n  return 2;\n}');
+    expect(draft.isDirty.value).toBe(true);
+
+    pageSchema.methods = {
+      init: {
+        type: 'JSFunction',
+        value: 'function init() {\n  return 1;\n}',
+      },
+    };
+    draft.syncFromPageSchema(false);
+
+    expect(draft.conflict.value).toBe(true);
+    expect(draft.isDirty.value).toBe(true);
+    expect(draft.draftScript.value).toContain('localDraft');
   });
 });
