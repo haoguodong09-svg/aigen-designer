@@ -19,6 +19,8 @@ import {
   findSchemaInfoById,
   getUUID,
   insertSchema,
+  isFormulaExpressionModel,
+  isJSExpressionBinding,
   moveSchema,
   removeSchemaById,
   setValueByPath,
@@ -286,6 +288,59 @@ function collectInlineNodeWarnings(node: ComponentSchema): string[] {
   return warnings;
 }
 
+function isValidNodeLabel(val: unknown): boolean {
+  return (
+    typeof val === 'string' ||
+    isJSExpressionBinding(val) ||
+    isFormulaExpressionModel(val)
+  );
+}
+
+/**
+ * 将扁平化的 add_node / batch_add_nodes 参数字段统一合并到目标 ComponentSchema，
+ * 保证 id / label(string|JSExpression|formula) / field / rules / props / on / slots / children 行为一致。
+ */
+function applyFlatNodeFields(
+  targetNode: ComponentSchema,
+  raw: Record<string, unknown>,
+): null | string {
+  if (
+    raw.label !== undefined &&
+    raw.label !== null &&
+    !isValidNodeLabel(raw.label)
+  ) {
+    return 'label 须为字符串或 { type: "JSExpression", value: string } / { __isExpression__: true, content: string } 绑定对象';
+  }
+  if (typeof raw.id === 'string' && raw.id.trim()) {
+    targetNode.id = raw.id.trim();
+  }
+  if (raw.label !== undefined && raw.label !== null) {
+    targetNode.label = deepClone(raw.label) as ComponentSchema['label'];
+  }
+  if (typeof raw.field === 'string') {
+    targetNode.field = raw.field;
+  }
+  if (Array.isArray(raw.rules)) {
+    targetNode.rules = deepClone(raw.rules) as ComponentSchema['rules'];
+  }
+  if (raw.props && typeof raw.props === 'object' && !Array.isArray(raw.props)) {
+    targetNode.props = {
+      ...targetNode.props,
+      ...deepClone(raw.props as Record<string, unknown>),
+    };
+  }
+  if (raw.on && typeof raw.on === 'object' && !Array.isArray(raw.on)) {
+    targetNode.on = deepClone(raw.on) as ComponentSchema['on'];
+  }
+  if (raw.slots && typeof raw.slots === 'object' && !Array.isArray(raw.slots)) {
+    targetNode.slots = deepClone(raw.slots) as ComponentSchema['slots'];
+  }
+  if (Array.isArray(raw.children)) {
+    targetNode.children = deepClone(raw.children) as ComponentSchema[];
+  }
+  return null;
+}
+
 function assignIdsRecursively(node: ComponentSchema): void {
   if (!node.id) {
     node.id = `${node.type}_${getUUID(6)}`;
@@ -455,32 +510,108 @@ export function createBuiltinTools(
   return [
     // ── 1. 规划域 ──
     {
-      description: '更新当前任务的结构化执行计划（用于多步任务进度跟踪）',
+      description:
+        '更新当前任务的结构化执行计划（用于多步任务进度跟踪；支持 mode="merge" 局部合并或 mode="replace" 全量替换，续跑模式下默认 merge 保留既有步骤）',
       domain: 'plan',
       execute(args, ctx) {
         const rawSteps = Array.isArray(args.steps) ? args.steps : [];
-        const steps: HarnessPlanStep[] = rawSteps.map((raw, idx) => {
+        const incomingMeta = rawSteps.map((raw, idx) => {
           const s = (raw ?? {}) as Record<string, unknown>;
-          return {
-            id: String(s.id ?? `step_${idx + 1}`),
+          const hasExplicitId =
+            typeof s.id === 'string' && s.id.trim().length > 0;
+          const hasExplicitTitle =
+            typeof s.title === 'string' && s.title.trim().length > 0;
+          const rawStatus = s.status;
+          const hasExplicitStatus =
+            rawStatus === 'in_progress' ||
+            rawStatus === 'completed' ||
+            rawStatus === 'blocked' ||
+            rawStatus === 'pending';
+          const step: HarnessPlanStep = {
+            id: hasExplicitId ? String(s.id).trim() : `step_${idx + 1}`,
             note: typeof s.note === 'string' ? s.note : undefined,
-            status:
-              s.status === 'in_progress' ||
-              s.status === 'completed' ||
-              s.status === 'blocked'
-                ? s.status
-                : 'pending',
-            title: String(s.title ?? `步骤 ${idx + 1}`),
+            status: hasExplicitStatus ? rawStatus : 'pending',
+            title: hasExplicitTitle ? String(s.title) : `步骤 ${idx + 1}`,
+          };
+          return {
+            hasExplicitId,
+            hasExplicitStatus,
+            hasExplicitTitle,
+            step,
           };
         });
+
+        const existingSteps = ctx.getPlan?.() ?? [];
+        const effectiveMode =
+          args.mode === 'merge' || args.mode === 'replace'
+            ? args.mode
+            : ctx.isResume
+              ? 'merge'
+              : 'replace';
+
+        let steps: HarnessPlanStep[];
+        if (effectiveMode === 'merge' && existingSteps.length > 0) {
+          steps = existingSteps.map((s) => ({ ...s }));
+          for (const {
+            hasExplicitId,
+            hasExplicitStatus,
+            hasExplicitTitle,
+            step,
+          } of incomingMeta) {
+            const matchIdx = hasExplicitId
+              ? steps.findIndex((item) => item.id === step.id)
+              : steps.findIndex(
+                  (item) => item.title.trim() === step.title.trim(),
+                );
+            if (matchIdx === -1) {
+              if (!hasExplicitId) {
+                const usedIds = new Set(steps.map((item) => item.id));
+                let nextIdx = steps.length + 1;
+                while (usedIds.has(`step_${nextIdx}`)) nextIdx += 1;
+                step.id = `step_${nextIdx}`;
+              }
+              steps.push(step);
+            } else {
+              const prev = steps[matchIdx];
+              const nextStatus = hasExplicitStatus ? step.status : prev.status;
+              const staleAutoNote =
+                prev.status === 'blocked' &&
+                (nextStatus === 'in_progress' || nextStatus === 'completed') &&
+                (prev.note === '执行异常中断' ||
+                  prev.note === '已达本段预算上限，等待继续' ||
+                  prev.note === '连续无新进展，已暂停' ||
+                  prev.note === '检测到重复调用，已暂停' ||
+                  prev.note === '运行已结束（未显式标记完成）');
+              steps[matchIdx] = {
+                ...prev,
+                id: hasExplicitId ? step.id : prev.id,
+                note: step.note ?? (staleAutoNote ? undefined : prev.note),
+                status: nextStatus,
+                title: hasExplicitTitle ? step.title : prev.title,
+              };
+            }
+          }
+        } else {
+          steps = incomingMeta.map((item) => item.step);
+        }
+
         ctx.onUpdatePlan(steps);
-        return { data: { count: steps.length, steps }, ok: true };
+        return {
+          data: { count: steps.length, mode: effectiveMode, steps },
+          ok: true,
+        };
       },
       name: 'update_plan',
       parameters: {
         properties: {
+          mode: {
+            description:
+              '更新模式：merge 按 id/标题合并保留既有步骤，replace 全量替换；未传时续跑回合默认 merge，常规回合默认 replace',
+            enum: ['merge', 'replace'],
+            type: 'string',
+          },
           steps: {
-            description: '完整任务步骤列表',
+            description: '任务步骤列表（merge 模式下可仅传需新增或更新的步骤）',
             type: 'array',
             items: {
               properties: {
@@ -625,13 +756,9 @@ export function createBuiltinTools(
             };
           }
           newNode = deepClone(cfg.defaultSchema);
-          if (typeof args.label === 'string') newNode.label = args.label;
-          if (typeof args.field === 'string') newNode.field = args.field;
-          if (args.props && typeof args.props === 'object') {
-            newNode.props = {
-              ...newNode.props,
-              ...(args.props as Record<string, unknown>),
-            };
+          const flatErr = applyFlatNodeFields(newNode, args);
+          if (flatErr) {
+            return { error: flatErr, ok: false };
           }
           assignIdsRecursively(newNode);
           const normalizedList = normalizeAiNodeList(
@@ -686,11 +813,16 @@ export function createBuiltinTools(
       parameters: {
         properties: {
           field: { description: '表单字段名（可选）', type: 'string' },
-          label: { description: '节点标题/文本（可选）', type: 'string' },
+          id: { description: '自定义节点 ID（可选）', type: 'string' },
+          label: {
+            description:
+              '节点标题/文本（字符串，或 { type: "JSExpression", value: "..." } / { __isExpression__: true, content: "..." } 绑定对象）',
+          },
           node: {
             description: '完整的 ComponentSchema（可选，优先级高于 type）',
             type: 'object',
           },
+          on: { description: '事件动作配置对象（可选）', type: 'object' },
           position: {
             description:
               'in=插入目标容器内部末尾（向表单/容器内追加子组件必须用 in）；top/bottom/left/right=插入到目标节点同级前后（会成为兄弟节点，而非容器子节点）',
@@ -698,12 +830,18 @@ export function createBuiltinTools(
             type: 'string',
           },
           props: { description: '覆盖的组件属性', type: 'object' },
+          rules: { description: '表单校验规则数组（可选）', type: 'array' },
           slotName: { description: '具名插槽（可选）', type: 'string' },
+          slots: {
+            description: '具名插槽节点映射对象（可选）',
+            type: 'object',
+          },
           targetId: { description: '目标节点 ID，默认为 root', type: 'string' },
           type: {
             description: '组件类型（如 input、button、form）',
             type: 'string',
           },
+          children: { description: '子节点数组（可选）', type: 'array' },
         },
         type: 'object',
       },
@@ -786,10 +924,12 @@ export function createBuiltinTools(
             const conflictingKeys = [
               'children',
               'field',
+              'id',
               'label',
               'on',
               'props',
               'rules',
+              'slots',
               'type',
             ].filter((k) => item[k] !== undefined);
             if (conflictingKeys.length > 0) {
@@ -829,28 +969,10 @@ export function createBuiltinTools(
               continue;
             }
             newNode = deepClone(cfg.defaultSchema);
-            if (typeof item.id === 'string' && item.id.trim()) {
-              newNode.id = item.id.trim();
-            }
-            if (typeof item.label === 'string') newNode.label = item.label;
-            if (typeof item.field === 'string') newNode.field = item.field;
-            if (Array.isArray(item.rules)) {
-              newNode.rules = deepClone(item.rules) as ComponentSchema['rules'];
-            }
-            if (item.props && typeof item.props === 'object') {
-              newNode.props = {
-                ...newNode.props,
-                ...(item.props as Record<string, unknown>),
-              };
-            }
-            if (item.on && typeof item.on === 'object') {
-              newNode.on = deepClone(item.on) as ComponentSchema['on'];
-            }
-            if (item.slots && typeof item.slots === 'object') {
-              newNode.slots = deepClone(item.slots) as ComponentSchema['slots'];
-            }
-            if (Array.isArray(item.children)) {
-              newNode.children = deepClone(item.children) as ComponentSchema[];
+            const flatErr = applyFlatNodeFields(newNode, item);
+            if (flatErr) {
+              results.push({ error: flatErr, index, ok: false, type });
+              continue;
             }
             assignIdsRecursively(newNode);
             const normalizedList = normalizeAiNodeList(
@@ -950,7 +1072,10 @@ export function createBuiltinTools(
               properties: {
                 field: { type: 'string' },
                 id: { type: 'string' },
-                label: { type: 'string' },
+                label: {
+                  description:
+                    '节点标题/文本（字符串，或 { type: "JSExpression", value: "..." } / { __isExpression__: true, content: "..." } 绑定对象）',
+                },
                 node: { type: 'object' },
                 on: { type: 'object' },
                 props: { type: 'object' },
@@ -1738,7 +1863,7 @@ export function createBuiltinTools(
     },
     {
       description:
-        '新增或修改页面 JS 方法（强约束为 { type: "JSFunction", value: string }）。方法内 this 提供兄弟方法（如 this.refreshTable()）、this.vars、this.find(id)/find(value, field)、state、pluginManager、publicMethods（严禁使用 this.$form / this.$message / this.$refs）；绑定事件请写入节点 node.on: { eventName: [{ type: "custom", methodName }] }',
+        '新增或修改页面 JS 方法（强约束为 { type: "JSFunction", value: string }）。方法内 this 提供兄弟方法（如 this.refreshTable()）、this.vars、this.find(id)/find(value, field)、this.$confirm（等价 this.state.$confirm）、this.state（仅承载全局服务如 this.state.$message，勿存页面变量）、pluginManager、publicMethods（严禁使用 this.$form / this.$message / this.$notification / this.$refs）；绑定事件请写入节点 node.on: { eventName: [{ type: "custom", methodName }] }',
       domain: 'methods',
       execute(args, ctx) {
         const name = String(args.name ?? '').trim();

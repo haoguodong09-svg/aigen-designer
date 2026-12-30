@@ -171,6 +171,7 @@ export interface AiRuntimeController {
   upsertProvider: (provider: AiProviderConfig) => void;
   upsertUserSkill: (skill: SkillDefinition) => SkillStoreOperationResult;
   vault: KeyVault;
+  vaultRevision: import('vue').Ref<number>;
 }
 
 let activeRuntime: AiRuntimeController | null = null;
@@ -216,6 +217,10 @@ export function createAiRuntime(
   options: AiRuntimeOptions = installedOptions,
 ): AiRuntimeController {
   const vault = new KeyVault({ externalKms: options.externalKms });
+  const vaultRevision = ref(0);
+  vault.subscribe(() => {
+    vaultRevision.value += 1;
+  });
   const providerRegistry = createDefaultProviderRegistry();
   const initialSettings = loadAiSettings(options.proxyUrl ?? '');
   if (options.defaultMode) initialSettings.mode = options.defaultMode;
@@ -307,8 +312,12 @@ export function createAiRuntime(
     undo: host.undo,
   };
 
-  const knowledgeBase = new ComponentKnowledgeBase(() =>
-    pluginManager.component.getComponentConfigs(),
+  const knowledgeBase = new ComponentKnowledgeBase(
+    () => pluginManager.component.getComponentConfigs(),
+    () =>
+      typeof pluginManager.global.uiLibrary === 'string'
+        ? pluginManager.global.uiLibrary
+        : undefined,
   );
   const skillRegistry = new SkillRegistry({
     builtinSkills: BUILTIN_SKILLS,
@@ -1437,6 +1446,7 @@ export function createAiRuntime(
     upsertProvider,
     upsertUserSkill,
     vault,
+    vaultRevision,
   };
 
   activeRuntime = runtime;

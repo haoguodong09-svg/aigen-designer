@@ -395,4 +395,77 @@ describe('schemaPatchEngine', () => {
       value: '{ width: vars.w }',
     });
   });
+
+  it('同时支持 number/date/time 与 input-number/date-picker/time-picker 的表单属性提升规整', () => {
+    const types = [
+      'number',
+      'date',
+      'time',
+      'input-number',
+      'date-picker',
+      'time-picker',
+    ] as const;
+    const ops = types.map((type, idx) => ({
+      op: 'add' as const,
+      path: '/schemas/0/children/-',
+      value: {
+        id: `field_${idx}`,
+        props: {
+          name: `f_${idx}`,
+          rules: [{ message: '必填', required: true }],
+        },
+        type,
+      },
+    }));
+
+    const proposal = buildSchemaPatchProposal(baseSchema, JSON.stringify(ops));
+    const children = proposal.nextSchema.schemas[0].children ?? [];
+    expect(children).toHaveLength(types.length);
+    for (const [idx, node] of children.entries()) {
+      expect(node.input).toBe(true);
+      expect(node.field).toBe(`f_${idx}`);
+      expect(node.rules).toEqual([{ message: '必填', required: true }]);
+      expect(node.props?.rules).toBeUndefined();
+    }
+  });
+
+  it('展开 form-item 包裹的 6 类数字/日期/时间控件并安全处理 JSExpression label', () => {
+    const types = [
+      'number',
+      'date',
+      'time',
+      'input-number',
+      'date-picker',
+      'time-picker',
+    ] as const;
+    const ops = types.map((type, idx) => ({
+      op: 'add' as const,
+      path: '/schemas/0/children/-',
+      value: {
+        field: `wrapped_${idx}`,
+        id: `fi_${idx}`,
+        props: { label: `标签${idx}`, required: true },
+        type: 'form-item',
+        children: [
+          {
+            id: `inner_${idx}`,
+            label: {
+              type: 'JSExpression',
+              value: `'动态_${idx}'`,
+            },
+            type,
+          },
+        ],
+      },
+    }));
+    const proposal = buildSchemaPatchProposal(baseSchema, JSON.stringify(ops));
+    const children = proposal.nextSchema.schemas[0].children ?? [];
+    expect(children).toHaveLength(types.length);
+    for (const [idx, node] of children.entries()) {
+      expect(node.type).toBe(types[idx]);
+      expect(node.input).toBe(true);
+      expect(node.field).toBe(`wrapped_${idx}`);
+      expect(node.rules).toEqual([{ message: '该项不能为空', required: true }]);
+    }
+  });
 });

@@ -153,7 +153,17 @@ function exportJson() {
             <span class="status-pill" :class="`is-${a.status}`">
               {{ a.status }}
             </span>
+            <span class="status-pill" :class="`is-risk-${a.riskLevel}`">
+              {{ a.riskLevel }}
+            </span>
             <span class="muted">{{ a.durationMs }}ms</span>
+          </div>
+          <div class="trace-item__meta trace-item__audit-meta">
+            <span>mode: {{ a.mode }}</span>
+            <span>approval: {{ a.approval }}</span>
+            <span v-if="a.approvalWaitMs !== undefined">
+              wait: {{ a.approvalWaitMs }}ms
+            </span>
           </div>
           <div class="trace-item__meta">{{ a.argsSummary }}</div>
           <div v-if="a.error" class="trace-item__err">{{ a.error }}</div>
@@ -300,6 +310,12 @@ function exportJson() {
   word-break: break-all;
 }
 
+.trace-item__audit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .trace-item__err {
   color: var(--ai-danger);
   margin-top: 4px;
@@ -334,8 +350,14 @@ function exportJson() {
   background: var(--ai-danger-soft);
 }
 
-.status-pill.is-paused {
+.status-pill.is-paused,
+.status-pill.is-risk-write {
   color: var(--ai-warning);
   background: var(--ai-warning-soft);
+}
+
+.status-pill.is-risk-destructive {
+  color: var(--ai-danger);
+  background: var(--ai-danger-soft);
 }
 </style>

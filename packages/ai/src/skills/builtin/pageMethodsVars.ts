@@ -26,8 +26,8 @@ export const PAGE_METHODS_VARS_SKILL: SkillDefinition = {
     '  - `this.findAll`、`this.findInstance`、`this.findInstanceAll`',
     '  - `this.getVar(key)`、`this.setVar(key, value)`、`this.vars`（页面响应式变量代理，支持 `this.vars.xxx = ...` 直接触发响应式更新与 setter）',
     '  - `this.pluginManager`、`this.publicMethods`',
-    '  - `this.state`（跨页面全局非响应式对象 `pluginManager.global`；**全局轻提示请统一使用 `this.state.$message?.success/info/warning/error("...")`**，推荐在 CRUD 新增/编辑/删除成功分支给出明确提示）',
-    '  - `await this.$confirm({ title, content, danger: true })`（**统一 Promise 确认弹窗**：返回 `Promise<boolean>`，所有行删除/批量删除操作须先 `const ok = await this.$confirm({ title: "确认删除", content: "...", danger: true }); if (!ok) return;`）',
+    '  - `this.state`（跨页面全局非响应式服务对象 `pluginManager.global`，仅承载全局服务而不存放页面变量；**全局轻提示请统一使用 `this.state.$message?.success/info/warning/error("...")`**，与出码模板 `usePageContextTemplate.ts` 一致）',
+    '  - `await this.$confirm({ title, content, danger: true })`（亦等价于 `this.state.$confirm(...)`；**统一 Promise 确认弹窗**：返回 `Promise<boolean>`，所有行删除/批量删除操作须先 `const ok = await this.$confirm({ title: "确认删除", content: "...", danger: true }); if (!ok) return;`）',
     '',
     '#### 三、高频禁止项',
     '- **严禁**在 `this.findInstance(...)` 上调用 `.getData() / .validate() / .resetData() / .setData()`（`findInstance` 返回原始 Vue 实例而非 `exposed` 代理，请一律用 `this.find(id)`）。',
@@ -73,5 +73,5 @@ export const PAGE_METHODS_VARS_SKILL: SkillDefinition = {
   },
   source: 'builtin',
   summary:
-    '- `vars` 禁 `spell`；`JSExpression` 仅初始化求值且须加 `vars.` 前缀，持续派生用 `accessor.getter`\n- 用 `this.find(id)` 调表单代理（禁 `findInstance().getData()`）；页面变量用 `this.vars` 或 `getVar/setVar`\n- 轻提示用 `this.state.$message?.success(...)`；禁臆造 `this.$form`/`this.$message`/`this.$refs`',
+    '- `vars` 禁 `spell`；`JSExpression` 仅初始化求值且须加 `vars.` 前缀，持续派生用 `accessor.getter`\n- 用 `this.find(id)` 调表单代理（禁 `findInstance().getData()`）；页面变量用 `this.vars` 或 `getVar/setVar`\n- `this.state` 仅放全局服务：轻提示用 `this.state.$message?.success(...)`，确认框用 `this.$confirm(...)` / `this.state.$confirm(...)`；禁臆造 `this.$form`/`this.$message`/`this.$notification`/`this.$refs`',
 };

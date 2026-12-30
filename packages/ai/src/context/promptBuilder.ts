@@ -9,6 +9,11 @@ import type {
 
 import type { ComponentKnowledgeBase } from './componentKnowledge';
 
+import {
+  ANTD_ONLY_COMPONENT_TYPES,
+  normalizeUiLibraryName,
+} from './componentKnowledge';
+
 export interface BuildPromptInput {
   activeSkillsPrompt?: string;
   contextAttachments?: AiContextAttachment[];
@@ -24,6 +29,8 @@ export interface BuildPromptInput {
   pageSchema?: PageSchema;
   skillCatalog?: string;
   transientDirective?: string;
+  /** 显式覆盖当前画布 UI 框架标识；未传时读取 `knowledgeBase.getUiLibrary()` */
+  uiLibrary?: string;
   verificationFeedback?: string[];
 }
 
@@ -160,6 +167,7 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     pageSchema,
     skillCatalog,
     transientDirective,
+    uiLibrary,
     verificationFeedback,
   } = input;
   const highOutputBudget = (maxOutputTokens ?? 0) >= 32_768;
@@ -174,8 +182,26 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     ? ''
     : formatDirectiveBlock(transientDirective);
 
+  const activeUiLibrary =
+    normalizeUiLibraryName(uiLibrary) ?? knowledgeBase.getUiLibrary();
+  let uiFrameworkLine = '';
+  if (activeUiLibrary === 'ant-design-vue') {
+    uiFrameworkLine =
+      '- **当前 UI 框架: Ant Design Vue (`ant-design-vue`)**；仅使用下方「可用组件摘要」中已注册的组件 `type` 或内置布局/文本节点。';
+  } else if (activeUiLibrary === 'element-plus') {
+    const missingTypes = knowledgeBase.getUnavailableTypes(
+      ANTD_ONLY_COMPONENT_TYPES,
+    );
+    const missingHint =
+      missingTypes.length > 0
+        ? `（当前画布未注册：${missingTypes.map((t) => `\`${t}\``).join('、')}）`
+        : '';
+    uiFrameworkLine = `- **当前 UI 框架: Element Plus (\`element-plus\`)**；**严禁生成未注册的 Antd 专属组件 \`type\`**${missingHint}。需要相应效果时请改用已注册组件或内置节点（如分页用 \`table\` 内置分页、分隔线用 \`hr\`、链接用 \`a\` 或 \`button\`、间距排布用 \`flex-box\`/\`row\`/\`col\`、树形数据用 \`tree-table\` 或 \`cascader\`、状态标签/徽标/提示用 \`text\`/\`span\`/\`card\`/\`statistic\`、分组折叠用 \`tabs\`/\`collapse\`）。`;
+  }
+
   const schemaContract = [
     '## aigen-designer Schema 核心底线',
+    ...(uiFrameworkLine ? [uiFrameworkLine] : []),
     '- 顶层键固定顺序: `canvas`, `css`, `vars`, `schemas`, `reactiveRules`, `methods`。',
     '- **严禁生成或写入已废弃的 `script` 字段**；方法须置于 `methods`，结构为 `{ [methodName]: { type: "JSFunction", value: "function name(...) { ... }" } }`。',
     '- 根节点为 `{ id: "root", type: "page", label: "页面", children: [] }`，禁止删除 `root`。',

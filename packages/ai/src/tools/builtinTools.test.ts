@@ -886,4 +886,138 @@ describe('builtinTools (30 tools)', () => {
     expect(insertedTable?.props?.scroll?.x).toBe('max-content');
     expect(insertedTable?.props?.columns?.[0]?.width).toBe(140);
   });
+
+  it('add_node 扁平分支保留 id/rules/slots/children/on 且 add_node 与 batch_add_nodes 均支持 JSExpression label (P1-07)', async () => {
+    const bridge = createTestBridge();
+    const registry = new ToolRegistry();
+    registry.registerAll(createBuiltinTools(bridge));
+    const addNode = getTool(registry, 'add_node');
+    const batchAdd = getTool(registry, 'batch_add_nodes');
+
+    const exprLabel = {
+      type: 'JSExpression',
+      value: "vars.mode === 'edit' ? '编辑' : '新增'",
+    };
+
+    const addArgs = {
+      id: 'create_btn',
+      label: exprLabel,
+      on: { click: [{ methodName: 'handleCreate', type: 'custom' }] },
+      props: { type: 'primary' },
+      rules: [{ message: '必填', required: true }],
+      slots: { icon: [{ id: 'slot_icon', type: 'icon' }] },
+      targetId: 'root',
+      type: 'button',
+      children: [{ id: 'inner_txt', props: { text: '子文本' }, type: 'span' }],
+    };
+    expect(registry.validateArgs(addNode, addArgs)).toBeNull();
+    const addRes = await addNode.execute(addArgs, createCtx(bridge));
+    expect(addRes.ok).toBe(true);
+    const created = bridge.pageSchema.schemas[0].children?.find(
+      (n) => n.id === 'create_btn',
+    );
+    expect(created).toBeDefined();
+    expect(created?.label).toEqual(exprLabel);
+    expect(created?.on?.click).toEqual([
+      { methodName: 'handleCreate', type: 'custom' },
+    ]);
+    expect(created?.rules).toEqual([{ message: '必填', required: true }]);
+    expect(created?.slots?.icon?.[0]?.id).toBe('slot_icon');
+    expect(created?.children?.[0]?.id).toBe('inner_txt');
+
+    const invalidAdd = await addNode.execute(
+      { label: { bad: 1 }, targetId: 'root', type: 'button' },
+      createCtx(bridge),
+    );
+    expect(invalidAdd.ok).toBe(false);
+
+    const batchArgs = {
+      targetId: 'root',
+      items: [
+        {
+          id: 'btn_expr',
+          label: exprLabel,
+          type: 'button',
+        },
+        {
+          id: 'btn_formula',
+          label: {
+            __isExpression__: true,
+            content: 'IF($vars.ok, "通过", "待审")',
+          },
+          type: 'button',
+        },
+        {
+          id: 'btn_invalid',
+          label: { bad: true },
+          type: 'button',
+        },
+      ],
+    };
+    expect(registry.validateArgs(batchAdd, batchArgs)).toBeNull();
+    const batchRes = await batchAdd.execute(batchArgs, createCtx(bridge));
+    expect(batchRes.ok).toBe(true);
+    const results = (
+      batchRes.data as { results: Array<{ id?: string; ok: boolean }> }
+    ).results;
+    expect(results[0].ok).toBe(true);
+    expect(results[1].ok).toBe(true);
+    expect(results[2].ok).toBe(false);
+    expect(
+      bridge.pageSchema.schemas[0].children?.find((n) => n.id === 'btn_expr')
+        ?.label,
+    ).toEqual(exprLabel);
+    expect(
+      bridge.pageSchema.schemas[0].children?.find((n) => n.id === 'btn_formula')
+        ?.label,
+    ).toEqual({
+      __isExpression__: true,
+      content: 'IF($vars.ok, "通过", "待审")',
+    });
+
+    // batch_add_nodes rejects mixing node with top-level id / slots
+    const conflictBatch = await batchAdd.execute(
+      {
+        targetId: 'root',
+        items: [
+          {
+            id: 'dup_id',
+            node: { id: 'inner_id', type: 'button' },
+          },
+          {
+            node: { id: 'inner_id_2', type: 'button' },
+            slots: { icon: [] },
+          },
+        ],
+      },
+      createCtx(bridge),
+    );
+    expect(conflictBatch.ok).toBe(false);
+    const conflictResults = (
+      conflictBatch.data as { results: Array<{ error?: string; ok: boolean }> }
+    ).results;
+    expect(conflictResults[0].error).toContain('id');
+    expect(conflictResults[1].error).toContain('slots');
+
+    // flat add_node ignores array props/on/slots instead of spreading them as objects
+    const arrIgnored = await addNode.execute(
+      {
+        id: 'arr_guard_btn',
+        on: [] as unknown as Record<string, unknown>,
+        props: ['bad'] as unknown as Record<string, unknown>,
+        slots: [] as unknown as Record<string, unknown>,
+        targetId: 'root',
+        type: 'button',
+      },
+      createCtx(bridge),
+    );
+    expect(arrIgnored.ok).toBe(true);
+    const arrGuardNode = bridge.pageSchema.schemas[0].children?.find(
+      (n) => n.id === 'arr_guard_btn',
+    );
+    expect(Array.isArray(arrGuardNode?.props)).toBe(false);
+    expect(arrGuardNode?.props).not.toHaveProperty('0');
+    expect(arrGuardNode?.on).toBeUndefined();
+    expect(arrGuardNode?.slots).toBeUndefined();
+  });
 });

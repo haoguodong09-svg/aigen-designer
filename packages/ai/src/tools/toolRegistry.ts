@@ -17,7 +17,9 @@ export interface AiToolExecutionContext {
   deferHistoryPush?: (label: string) => void;
   getOverview: () => import('@aigen-designer/types').PageContextOverview;
   getPageSchema: () => PageSchema;
+  getPlan?: () => HarnessPlanStep[];
   getSelectedNode: () => import('@aigen-designer/types').ComponentSchema | null;
+  isResume?: boolean;
   knowledgeBase: import('../context/componentKnowledge').ComponentKnowledgeBase;
   mode: AiMode;
   onSkillLoaded?: (skillId: string) => void;

@@ -114,6 +114,18 @@ const canvasOverview = computed(() =>
   }),
 );
 
+const lastErrorAlreadyInCard = computed(() => {
+  const err = runtime.lastError.value?.trim();
+  if (!err) return false;
+  const list = runtime.activeConversation.value?.messages ?? [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const msg = list[i];
+    if (msg.role === 'user') break;
+    if (msg.error?.message?.trim() === err) return true;
+  }
+  return false;
+});
+
 const availableModels = computed(() => {
   const provider = runtime.activeProvider.value;
   if (!provider) return [];
@@ -134,6 +146,7 @@ const activeThinkingMode = computed(() => {
 });
 
 const configuredProviderGroups = computed<ProviderModelGroup[]>(() => {
+  void runtime.vaultRevision?.value;
   const groups: ProviderModelGroup[] = [];
   for (const provider of runtime.settings.value.providers) {
     const isProxy = Boolean(provider.useProxy && provider.proxyUrl);
@@ -172,6 +185,11 @@ const configuredProviderGroups = computed<ProviderModelGroup[]>(() => {
     });
   }
   return groups;
+});
+
+const vaultIsLocked = computed(() => {
+  void runtime.vaultRevision?.value;
+  return runtime.vault.isLocked();
 });
 
 const enabledTools = runtime.effectiveTools;
@@ -261,16 +279,21 @@ function handleGlobalKeydown(event: KeyboardEvent) {
   if (!runtime.isOpen.value || event.isComposing || event.key !== 'Escape') {
     return;
   }
+  if (subView.value !== 'none') {
+    subView.value = 'none';
+    return;
+  }
   if (composerRef.value?.hasActiveMenu) {
     composerRef.value.closeMenu();
     return;
   }
-  if (runtime.pendingDecision.value) {
-    runtime.resolveDecision({ action: 'skip', answers: {} });
+  if (runtime.pendingApproval.value) {
+    event.preventDefault();
+    runtime.resolveApproval('deny');
     return;
   }
-  if (subView.value !== 'none') {
-    subView.value = 'none';
+  if (runtime.pendingDecision.value) {
+    runtime.resolveDecision({ action: 'skip', answers: {} });
     return;
   }
   if (!isBusy.value) {
@@ -610,9 +633,27 @@ onBeforeUnmount(() => {
           @reject-patch="runtime.rejectPatchProposal"
         />
 
-        <div v-if="runtime.lastError.value" class="ai-inline-err" role="alert">
+        <div
+          v-if="runtime.lastError.value && !lastErrorAlreadyInCard"
+          class="ai-inline-err"
+          role="alert"
+        >
           <AiIcon name="triangle-alert" :size="14" />
           <span>{{ runtime.lastError.value }}</span>
+          <button
+            type="button"
+            class="ai-inline-err__action"
+            @click="subView = 'settings'"
+          >
+            去配置
+          </button>
+        </div>
+        <div
+          v-else-if="runtime.lastError.value && lastErrorAlreadyInCard"
+          class="ai-inline-err ai-inline-err--compact"
+        >
+          <AiIcon name="triangle-alert" :size="13" />
+          <span>如需调整服务商或密钥，请检查模型配置</span>
           <button
             type="button"
             class="ai-inline-err__action"
@@ -722,7 +763,7 @@ onBeforeUnmount(() => {
           :thinking-enabled="Boolean(runtime.settings.value.thinkingEnabled)"
           :thinking-mode="activeThinkingMode"
           :tools="enabledTools"
-          :vault-locked="runtime.vault.isLocked()"
+          :vault-locked="vaultIsLocked"
           @compact-context="runtime.compactConversation()"
           @create-conversation="
             runtime.createConversation();

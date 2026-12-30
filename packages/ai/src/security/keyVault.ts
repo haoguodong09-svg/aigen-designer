@@ -197,6 +197,7 @@ export class KeyVault {
     KeyVaultOptions['deviceKeyStore']
   >;
   private readonly externalKms?: ExternalKmsAdapter;
+  private readonly listeners = new Set<() => void>();
   private readonly memoryPlaintextCache = new Map<string, string>();
   private passphraseKey: CryptoKey | null = null;
   private passphraseSalt: null | Uint8Array = null;
@@ -233,6 +234,7 @@ export class KeyVault {
   clearAll(): void {
     this.storage.removeItem(VAULT_STORAGE_KEY);
     this.memoryPlaintextCache.clear();
+    this.notify();
   }
 
   deleteSecret(id: string): void {
@@ -240,6 +242,7 @@ export class KeyVault {
     delete store.entries[id];
     this.writeStore(store);
     this.memoryPlaintextCache.delete(id);
+    this.notify();
   }
 
   /**
@@ -274,6 +277,7 @@ export class KeyVault {
       this.memoryPlaintextCache.set(id, secret);
     }
     this.writeStore(nextStore);
+    this.notify();
   }
 
   /**
@@ -337,6 +341,7 @@ export class KeyVault {
   lock(): void {
     this.passphraseKey = null;
     this.memoryPlaintextCache.clear();
+    this.notify();
   }
 
   /**
@@ -357,6 +362,17 @@ export class KeyVault {
     store.entries[id] = envelope;
     this.writeStore(store);
     this.memoryPlaintextCache.set(id, trimmed);
+    this.notify();
+  }
+
+  /**
+   * 订阅保险库状态变更（保存/删除/清空/锁定/解锁/切换模式），用于驱动 UI 响应式更新
+   */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   /**
@@ -379,6 +395,7 @@ export class KeyVault {
       this.memoryPlaintextCache.set(id, secret);
     }
     this.writeStore(nextStore);
+    this.notify();
   }
 
   /**
@@ -404,6 +421,7 @@ export class KeyVault {
       if (check !== VERIFIER_PLAINTEXT) return false;
       this.passphraseKey = derivedKey;
       this.passphraseSalt = salt;
+      this.notify();
       return true;
     } catch {
       return false;
@@ -561,6 +579,12 @@ export class KeyVault {
       if (value) out[id] = value;
     }
     return out;
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 
   private readMeta(): null | VaultMeta {

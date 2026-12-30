@@ -28,6 +28,25 @@ export function redactSecrets(
   return result;
 }
 
+const SENSITIVE_RAW_FIELD_RE = new RegExp(
+  `("(?:${[...SENSITIVE_FIELD_NAMES].join('|')})"\\s*:\\s*")([^"\\\\]*(?:\\\\.[^"\\\\]*)*)("?)`,
+  'gi',
+);
+
+/**
+ * 对无法 JSON.parse 的原始/截断参数串同时执行前缀与敏感字段名脱敏
+ */
+export function redactRawSecretFields(
+  input: string,
+  extraSecrets: string[] = [],
+): string {
+  if (!input) return input;
+  return redactSecrets(input, extraSecrets).replaceAll(
+    SENSITIVE_RAW_FIELD_RE,
+    '$1[REDACTED]$3',
+  );
+}
+
 /**
  * 脱敏对象中的敏感字段（用于审计日志与错误上报）
  */

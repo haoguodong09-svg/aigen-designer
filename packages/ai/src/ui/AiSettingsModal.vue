@@ -185,9 +185,25 @@ const filteredModels = computed(() => {
 });
 
 const hasStoredKey = computed(() => {
+  void props.runtime.vaultRevision?.value;
   const id = selectedProvider.value?.id;
   if (!id) return false;
   return props.runtime.vault.hasSecret(`provider:${id}`);
+});
+
+const vaultIsLocked = computed(() => {
+  void props.runtime.vaultRevision?.value;
+  return props.runtime.vault.isLocked();
+});
+
+const vaultMode = computed(() => {
+  void props.runtime.vaultRevision?.value;
+  return props.runtime.vault.getMode();
+});
+
+const vaultSecretCount = computed(() => {
+  void props.runtime.vaultRevision?.value;
+  return props.runtime.vault.listSecretIds().length;
 });
 
 function addPresetProvider(presetId: string) {
@@ -492,9 +508,11 @@ async function handleSwitchDeviceKey() {
 
         <template v-if="selectedProvider">
           <div class="ai-section">
-            <label class="ai-field">
+            <label class="ai-field" for="ai-provider-name">
               <span class="ai-field__label">显示名称</span>
               <input
+                id="ai-provider-name"
+                name="providerName"
                 class="ai-input"
                 :value="selectedProvider.name"
                 @input="
@@ -513,9 +531,11 @@ async function handleSwitchDeviceKey() {
               />
             </div>
 
-            <label class="ai-field">
+            <label class="ai-field" for="ai-provider-base-url">
               <span class="ai-field__label">Base URL</span>
               <input
+                id="ai-provider-base-url"
+                name="baseUrl"
                 class="ai-input is-mono"
                 :value="selectedProvider.baseUrl"
                 placeholder="https://api.deepseek.com/v1"
@@ -528,23 +548,35 @@ async function handleSwitchDeviceKey() {
               />
             </label>
 
-            <div class="ai-field">
-              <span class="ai-field__label">
-                API Key
+            <form class="ai-field" @submit.prevent="handleSaveKey">
+              <input
+                type="text"
+                name="username"
+                class="ai-sr-only"
+                autocomplete="username"
+                aria-hidden="true"
+                tabindex="-1"
+                readonly
+                :value="selectedProvider.id"
+              />
+              <label class="ai-field__label" for="ai-provider-api-key">
+                <span>API Key</span>
                 <span
                   class="ai-inline-status"
                   :class="{ 'is-ready': hasStoredKey }"
                 >
                   {{ hasStoredKey ? '已加密保存' : '未配置' }}
                 </span>
-              </span>
+              </label>
               <div class="ai-form-row">
                 <div class="ai-pwd-wrap">
                   <input
+                    id="ai-provider-api-key"
                     v-model="apiKeyInput"
+                    name="apiKey"
                     :type="showKeyPlain ? 'text' : 'password'"
                     class="ai-input is-mono"
-                    autocomplete="off"
+                    autocomplete="new-password"
                     :placeholder="
                       selectedProvider.useProxy
                         ? '优先使用此 Key（留空则回退服务端 AI_API_KEY）'
@@ -564,10 +596,9 @@ async function handleSwitchDeviceKey() {
                   </button>
                 </div>
                 <button
-                  type="button"
+                  type="submit"
                   class="btn-primary"
                   :disabled="!apiKeyInput.trim()"
-                  @click="handleSaveKey"
                 >
                   保存
                 </button>
@@ -575,7 +606,7 @@ async function handleSwitchDeviceKey() {
               <span class="ai-field__hint">
                 同一服务商多把 Key 可点「+ 添加服务商」分别保存，互不覆盖。
               </span>
-            </div>
+            </form>
 
             <div class="ai-switch-row">
               <div class="ai-switch-row__text">
@@ -589,9 +620,15 @@ async function handleSwitchDeviceKey() {
               />
             </div>
 
-            <label v-if="selectedProvider.useProxy" class="ai-field">
+            <label
+              v-if="selectedProvider.useProxy"
+              class="ai-field"
+              for="ai-provider-proxy-url"
+            >
               <span class="ai-field__label">代理端点</span>
               <input
+                id="ai-provider-proxy-url"
+                name="proxyUrl"
                 class="ai-input is-mono"
                 :value="selectedProvider.proxyUrl ?? '/api/ai/proxy'"
                 @input="
@@ -620,7 +657,9 @@ async function handleSwitchDeviceKey() {
               </div>
               <div class="ai-form-row">
                 <input
+                  id="ai-new-model-id"
                   v-model="newModelInput"
+                  name="modelId"
                   class="ai-input is-mono"
                   placeholder="输入模型 ID 回车添加，如 GLM-4.5"
                   @keydown.enter.prevent="handleAddManualModel"
@@ -771,96 +810,104 @@ async function handleSwitchDeviceKey() {
         <div class="ai-vault-card">
           <div class="ai-vault-card__head">
             <AiIcon
-              :name="runtime.vault.isLocked() ? 'lock' : 'shield-check'"
+              :name="vaultIsLocked ? 'lock' : 'shield-check'"
               :size="18"
               class="ai-vault-card__icon"
-              :class="{ 'is-locked': runtime.vault.isLocked() }"
+              :class="{ 'is-locked': vaultIsLocked }"
             />
             <div>
               <strong>
-                {{
-                  runtime.vault.isLocked() ? '保险库已锁定' : '加密存储已就绪'
-                }}
+                {{ vaultIsLocked ? '保险库已锁定' : '加密存储已就绪' }}
               </strong>
-              <span>AES-GCM-256 · {{ runtime.vault.getMode() }}</span>
+              <span>AES-GCM-256 · {{ vaultMode }}</span>
             </div>
           </div>
           <div class="ai-vault-card__meta">
-            <span>
-              已托管密钥数：{{ runtime.vault.listSecretIds().length }}
-            </span>
+            <span>已托管密钥数：{{ vaultSecretCount }}</span>
             <span>localStorage 零明文</span>
           </div>
         </div>
 
-        <label class="ai-field">
-          <span class="ai-field__label">保险库口令（至少 6 位）</span>
-          <div class="ai-pwd-wrap">
-            <input
-              v-model="passphraseInput"
-              :type="showPassphrasePlain ? 'text' : 'password'"
-              class="ai-input"
-              autocomplete="new-password"
-              placeholder="设置或输入解锁口令"
-            />
-            <button
-              type="button"
-              class="ai-pwd-toggle"
-              :aria-label="showPassphrasePlain ? '隐藏口令' : '显示口令'"
-              @click="showPassphrasePlain = !showPassphrasePlain"
-            >
-              <AiIcon
-                :name="showPassphrasePlain ? 'eye-off' : 'eye'"
-                :size="13"
+        <form
+          class="ai-vault-form"
+          @submit.prevent="
+            vaultIsLocked ? handleUnlockPassphrase() : handleEnablePassphrase()
+          "
+        >
+          <input
+            type="text"
+            name="username"
+            class="ai-sr-only"
+            autocomplete="username"
+            aria-hidden="true"
+            tabindex="-1"
+            readonly
+            value="aigen-ai-vault"
+          />
+          <div class="ai-field">
+            <label class="ai-field__label" for="ai-vault-passphrase">
+              保险库口令（至少 6 位）
+            </label>
+            <div class="ai-pwd-wrap">
+              <input
+                id="ai-vault-passphrase"
+                v-model="passphraseInput"
+                name="passphrase"
+                :type="showPassphrasePlain ? 'text' : 'password'"
+                class="ai-input"
+                :autocomplete="
+                  vaultIsLocked ? 'current-password' : 'new-password'
+                "
+                placeholder="设置或输入解锁口令"
               />
+              <button
+                type="button"
+                class="ai-pwd-toggle"
+                :aria-label="showPassphrasePlain ? '隐藏口令' : '显示口令'"
+                @click="showPassphrasePlain = !showPassphrasePlain"
+              >
+                <AiIcon
+                  :name="showPassphrasePlain ? 'eye-off' : 'eye'"
+                  :size="13"
+                />
+              </button>
+            </div>
+          </div>
+
+          <div class="ai-btn-group">
+            <button v-if="vaultIsLocked" type="submit" class="btn-primary">
+              <AiIcon name="lock-open" :size="13" />
+              <span>解锁</span>
+            </button>
+            <button
+              :type="vaultIsLocked ? 'button' : 'submit'"
+              class="btn-primary"
+              :disabled="passphraseInput.length < 6"
+              @click="vaultIsLocked ? handleEnablePassphrase() : undefined"
+            >
+              启用 / 更新口令
+            </button>
+            <button
+              v-if="vaultMode === 'passphrase' && !vaultIsLocked"
+              type="button"
+              class="btn-ghost"
+              @click="
+                runtime.vault.lock();
+                setStatus('已锁定并清空内存密钥');
+              "
+            >
+              立即锁定
+            </button>
+            <button
+              v-if="vaultMode === 'passphrase' && !vaultIsLocked"
+              type="button"
+              class="btn-ghost"
+              @click="handleSwitchDeviceKey"
+            >
+              切回设备密钥
             </button>
           </div>
-        </label>
-
-        <div class="ai-btn-group">
-          <button
-            v-if="runtime.vault.isLocked()"
-            type="button"
-            class="btn-primary"
-            @click="handleUnlockPassphrase"
-          >
-            <AiIcon name="lock-open" :size="13" />
-            <span>解锁</span>
-          </button>
-          <button
-            type="button"
-            class="btn-primary"
-            :disabled="passphraseInput.length < 6"
-            @click="handleEnablePassphrase"
-          >
-            启用 / 更新口令
-          </button>
-          <button
-            v-if="
-              runtime.vault.getMode() === 'passphrase' &&
-              !runtime.vault.isLocked()
-            "
-            type="button"
-            class="btn-ghost"
-            @click="
-              runtime.vault.lock();
-              setStatus('已锁定并清空内存密钥');
-            "
-          >
-            立即锁定
-          </button>
-          <button
-            v-if="
-              runtime.vault.getMode() === 'passphrase' &&
-              !runtime.vault.isLocked()
-            "
-            type="button"
-            class="btn-ghost"
-            @click="handleSwitchDeviceKey"
-          >
-            切回设备密钥
-          </button>
-        </div>
+        </form>
 
         <div class="ai-danger-zone">
           <button
@@ -1031,6 +1078,14 @@ async function handleSwitchDeviceKey() {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  margin: 0;
+}
+
+.ai-vault-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
 }
 
 .ai-field__label {
@@ -1422,5 +1477,17 @@ async function handleSwitchDeviceKey() {
 
 .btn-danger-ghost:hover {
   background: var(--ai-danger-soft);
+}
+
+.ai-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 </style>

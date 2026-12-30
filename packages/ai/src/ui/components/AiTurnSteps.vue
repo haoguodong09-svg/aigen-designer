@@ -32,8 +32,9 @@ function formatJsonPretty(raw: string): string {
   }
 }
 
-function formatDuration(ms: number, skipped = false): string {
+function formatDuration(ms: number, skipped = false, errored = false): string {
   if (skipped && ms <= 0) return '—';
+  if (errored && ms <= 0) return '0ms';
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
   if (ms < 1) return '<1ms';
   return `${Math.round(ms * 10) / 10}ms`;
@@ -123,11 +124,12 @@ const statusIcon = computed(() => {
         v-if="
           !isActive &&
           stats.toolCount > 0 &&
-          (stats.totalMs > 0 || allToolsSkipped)
+          (stats.totalMs > 0 || allToolsSkipped || stats.hasError)
         "
         class="ai-run-steps__meta"
+        :class="{ 'is-error': stats.hasError && !allToolsSkipped }"
       >
-        {{ formatDuration(stats.totalMs, allToolsSkipped) }}
+        {{ formatDuration(stats.totalMs, allToolsSkipped, stats.hasError) }}
       </span>
 
       <AiIcon
@@ -225,13 +227,23 @@ const statusIcon = computed(() => {
                   {{ step.rejectedWithNote ? '已改方案' : '已拒绝' }}
                 </span>
                 <span
+                  v-else-if="step.message.toolError"
+                  class="ai-run-steps__badge is-error"
+                >
+                  失败
+                </span>
+                <span
                   v-if="step.message.toolDurationMs !== undefined"
                   class="ai-step__time"
+                  :class="{
+                    'is-error': !step.rejected && step.message.toolError,
+                  }"
                 >
                   {{
                     formatDuration(
                       step.message.toolDurationMs,
-                      Boolean(step.rejected || step.message.toolError),
+                      Boolean(step.rejected),
+                      Boolean(!step.rejected && step.message.toolError),
                     )
                   }}
                 </span>
@@ -391,6 +403,16 @@ const statusIcon = computed(() => {
 .ai-run-steps__badge.is-rejected {
   background: var(--ai-warning-soft);
   color: var(--ai-warning);
+}
+
+.ai-run-steps__badge.is-error {
+  background: var(--ai-danger-soft);
+  color: var(--ai-danger);
+}
+
+.ai-run-steps__meta.is-error,
+.ai-step__time.is-error {
+  color: var(--ai-danger);
 }
 
 .ai-step__dot.is-error {

@@ -18,7 +18,9 @@ const FORM_INPUT_TYPES = new Set([
   'checkbox',
   'color-picker',
   'date',
+  'date-picker',
   'input',
+  'input-number',
   'number',
   'radio',
   'rate',
@@ -27,6 +29,7 @@ const FORM_INPUT_TYPES = new Set([
   'switch',
   'textarea',
   'time',
+  'time-picker',
   'tree-select',
   'upload-file',
   'upload-image',
@@ -82,12 +85,14 @@ function normalizeSingleNode(
   if (node.type === 'button' && node.props && typeof node.props === 'object') {
     const rawText = node.props.text;
     if (typeof rawText === 'string' && rawText.trim()) {
-      const currentLabel = String(node.label ?? '').trim();
+      const currentLabel =
+        typeof node.label === 'string' ? node.label.trim() : '';
       if (
-        !currentLabel ||
-        currentLabel === '按钮' ||
-        currentLabel === '提交按钮' ||
-        currentLabel === 'Button'
+        typeof node.label !== 'object' &&
+        (!currentLabel ||
+          currentLabel === '按钮' ||
+          currentLabel === '提交按钮' ||
+          currentLabel === 'Button')
       ) {
         node.label = rawText.trim();
       }
@@ -275,11 +280,14 @@ function normalizeAiNodeListInternal(
         for (const child of children) {
           if (!child || typeof child !== 'object') continue;
           const lifted = deepClone(child);
+          const liftedLabel =
+            typeof lifted.label === 'string' ? lifted.label : undefined;
           if (
             wrapperLabel &&
             (!lifted.label ||
-              lifted.label.endsWith('输入框') ||
-              lifted.label.endsWith('选择'))
+              (liftedLabel !== undefined &&
+                (liftedLabel.endsWith('输入框') ||
+                  liftedLabel.endsWith('选择'))))
           ) {
             lifted.label = wrapperLabel;
           }
@@ -295,9 +303,15 @@ function normalizeAiNodeListInternal(
             FORM_INPUT_TYPES.has(lifted.type) &&
             !Array.isArray(lifted.rules)
           ) {
+            const labelForMsg =
+              typeof lifted.label === 'string' && lifted.label
+                ? lifted.label
+                : typeof lifted.label === 'number'
+                  ? String(lifted.label)
+                  : '该项';
             lifted.rules = [
               {
-                message: `${lifted.label || '该项'}不能为空`,
+                message: `${labelForMsg}不能为空`,
                 required: true,
               },
             ];

@@ -49,11 +49,56 @@ function inferDescription(config: ComponentConfigModel, type: string): string {
   return parts.join('，');
 }
 
+export type NormalizedUiLibrary = 'ant-design-vue' | 'element-plus';
+
+/**
+ * Ant Design Vue 已注册而 Element Plus (`setupElementPlus`) 未注册的 15 类组件类型。
+ * 提示词与写后自检均会结合运行时 `getConfigs()` 动态过滤，避免未来 EP 补充注册后产生误报。
+ */
+export const ANTD_ONLY_COMPONENT_TYPES = [
+  'alert',
+  'badge',
+  'breadcrumb',
+  'descriptions',
+  'divider',
+  'empty',
+  'link',
+  'pagination',
+  'progress',
+  'rate',
+  'space',
+  'steps',
+  'tag',
+  'tree',
+  'tree-select',
+] as const;
+
+export function normalizeUiLibraryName(
+  raw?: string,
+): NormalizedUiLibrary | undefined {
+  if (!raw) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'antd' || normalized === 'ant-design-vue') {
+    return 'ant-design-vue';
+  }
+  if (
+    normalized === 'element-plus' ||
+    normalized === 'elementplus' ||
+    normalized === 'ep'
+  ) {
+    return 'element-plus';
+  }
+  return undefined;
+}
+
 /**
  * 组件知识库：优先读取 config.ai 元数据，缺省时从 ComponentConfigModel 自动推断
  */
 export class ComponentKnowledgeBase {
-  constructor(private readonly getConfigs: () => ComponentConfigModelRecords) {}
+  constructor(
+    private readonly getConfigs: () => ComponentConfigModelRecords,
+    private readonly getUiLibraryFn?: () => string | undefined,
+  ) {}
 
   formatManifestForPrompt(maxItems = 50): string {
     const list = this.getManifestSummary({ limit: maxItems });
@@ -195,5 +240,18 @@ export class ComponentKnowledgeBase {
     return filter?.limit && filter.limit > 0
       ? items.slice(0, filter.limit)
       : items;
+  }
+
+  getUiLibrary(): NormalizedUiLibrary | undefined {
+    return normalizeUiLibraryName(this.getUiLibraryFn?.());
+  }
+
+  getUnavailableTypes(candidates: readonly string[]): string[] {
+    const configs = this.getConfigs();
+    return candidates.filter((type) => !configs[type]?.defaultSchema);
+  }
+
+  hasComponent(type: string): boolean {
+    return Boolean(this.getConfigs()[type]?.defaultSchema);
   }
 }

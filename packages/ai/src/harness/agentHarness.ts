@@ -88,7 +88,11 @@ import {
   resolveSafeMaxOutputTokens,
 } from '../providers/modelLimits';
 import { resolveThinkingProfile } from '../providers/thinkingProfile';
-import { redactSecrets, summarizeRedactedArgs } from '../security/redactor';
+import {
+  redactRawSecretFields,
+  redactSecrets,
+  summarizeRedactedArgs,
+} from '../security/redactor';
 import { LoopGuard, reconcilePlanSteps, resolveLoopBudget } from './loopGuard';
 import { verifyWorkspaceSchema } from './workspaceVerifier';
 
@@ -1525,6 +1529,7 @@ export class AgentHarness {
             const warnings = verifyWorkspaceSchema(
               this.options.getPageSchema(),
               this.options.getComponentConfig,
+              { uiLibrary: this.options.knowledgeBase.getUiLibrary() },
             );
             trace.verificationWarnings = warnings;
             this.emit({ type: 'verification_result', warnings });
@@ -1605,6 +1610,7 @@ export class AgentHarness {
                     deferHistoryPush,
                     getCreatedCheckpointId: () => createdCheckpointId,
                     guard,
+                    isResume: Boolean(params.isResume),
                     mode: params.mode,
                     onCheckpointCreated: (id) => {
                       createdCheckpointId = id;
@@ -1633,6 +1639,7 @@ export class AgentHarness {
                 deferHistoryPush,
                 getCreatedCheckpointId: () => createdCheckpointId,
                 guard,
+                isResume: Boolean(params.isResume),
                 mode: params.mode,
                 onCheckpointCreated: (id) => {
                   createdCheckpointId = id;
@@ -2101,6 +2108,7 @@ export class AgentHarness {
     deferHistoryPush?: (label: string) => void;
     getCreatedCheckpointId: () => string | undefined;
     guard: LoopGuard;
+    isResume?: boolean;
     mode: AiMode;
     onCheckpointCreated: (id: string) => void;
     onSkillLoaded?: (skillId: string) => void;
@@ -2129,7 +2137,36 @@ export class AgentHarness {
 
     const canonicalArgStr = canonicalizeArgs(tc.arguments);
     const toolFingerprint = `${tc.name}::${canonicalArgStr}`;
+    const recordEarlyFailureAudit = (params: {
+      approval?: AiAuditEntry['approval'];
+      argsSummary: string;
+      error: string;
+      riskLevel?: AiAuditEntry['riskLevel'];
+    }): AiAuditEntry => {
+      const entry: AiAuditEntry = {
+        approval: params.approval ?? 'denied',
+        argsSummary: params.argsSummary,
+        durationMs: 0,
+        error: params.error,
+        id: `audit_${Date.now()}_${tc.id}`,
+        mode,
+        riskLevel: params.riskLevel ?? 'read',
+        status: 'failed',
+        timestamp: Date.now(),
+        toolCallId: tc.id,
+        toolName: tc.name,
+      };
+      this.options.traceCollector.recordAudit(entry);
+      trace.toolCallCount += 1;
+      return entry;
+    };
+    const summarizeRawArgStr = (): string => {
+      const raw = tc.arguments ?? '';
+      const redacted = redactRawSecretFields(raw);
+      return redacted.length > 200 ? `${redacted.slice(0, 200)}…` : redacted;
+    };
 
+    const earlyToolDef = this.options.toolRegistry.get(tc.name);
     const repeatCheck = guard.checkToolCallRepeat(tc.name, canonicalArgStr);
     if (repeatCheck.action === 'nudge') {
       this.emit({
@@ -2137,7 +2174,13 @@ export class AgentHarness {
         reason: toHarnessNudgeReason(repeatCheck.reason),
         type: 'loop_nudge',
       });
+      const auditEntry = recordEarlyFailureAudit({
+        argsSummary: summarizeRawArgStr(),
+        error: repeatCheck.message,
+        riskLevel: earlyToolDef?.riskLevel,
+      });
       return {
+        auditEntry,
         madeProgress: false,
         mutated: false,
         nudgeMessage: repeatCheck.message,
@@ -2158,7 +2201,13 @@ export class AgentHarness {
       };
     }
     if (repeatCheck.action === 'pause') {
+      const auditEntry = recordEarlyFailureAudit({
+        argsSummary: summarizeRawArgStr(),
+        error: repeatCheck.message,
+        riskLevel: earlyToolDef?.riskLevel,
+      });
       return {
+        auditEntry,
         madeProgress: false,
         mutated: false,
         pauseDecision: {
@@ -2182,7 +2231,7 @@ export class AgentHarness {
       };
     }
 
-    const toolDef = this.options.toolRegistry.get(tc.name);
+    const toolDef = earlyToolDef;
     let parsedArgs: Record<string, unknown> = {};
     try {
       parsedArgs = tc.arguments
@@ -2211,7 +2260,13 @@ export class AgentHarness {
           : likelyTruncated
             ? `${tc.name} 上一次调用参数被截断。${chunkHint}。`
             : undefined;
+      const auditEntry = recordEarlyFailureAudit({
+        argsSummary: summarizeRawArgStr(),
+        error: errText,
+        riskLevel: toolDef?.riskLevel,
+      });
       return {
+        auditEntry,
         errorSig: `json:${tc.name}`,
         madeProgress: false,
         mutated: false,
@@ -2247,7 +2302,13 @@ export class AgentHarness {
     if (!toolDef || !this.options.toolRegistry.isEnabled(tc.name)) {
       const errText = `工具不存在或已禁用: ${tc.name}`;
       const errDecision = guard.recordToolError(`disabled:${tc.name}`);
+      const auditEntry = recordEarlyFailureAudit({
+        argsSummary: summarizeRedactedArgs(parsedArgs),
+        error: errText,
+        riskLevel: toolDef?.riskLevel,
+      });
       return {
+        auditEntry,
         errorSig: `disabled:${tc.name}`,
         madeProgress: false,
         mutated: false,
@@ -2283,7 +2344,13 @@ export class AgentHarness {
       const errDecision = guard.recordToolError(
         `validate:${tc.name}:${validationError.slice(0, 40)}`,
       );
+      const auditEntry = recordEarlyFailureAudit({
+        argsSummary: summarizeRedactedArgs(parsedArgs),
+        error: validationError,
+        riskLevel: toolDef.riskLevel,
+      });
       return {
+        auditEntry,
         errorSig: `validate:${tc.name}`,
         madeProgress: false,
         mutated: false,
@@ -2320,7 +2387,9 @@ export class AgentHarness {
         : {}),
       getOverview: this.options.getOverview,
       getPageSchema: this.options.getPageSchema,
+      getPlan: () => [...this.planSteps],
       getSelectedNode: this.options.getSelectedNode,
+      isResume: Boolean(args.isResume),
       knowledgeBase: this.options.knowledgeBase,
       mode,
       onSkillLoaded: args.onSkillLoaded,

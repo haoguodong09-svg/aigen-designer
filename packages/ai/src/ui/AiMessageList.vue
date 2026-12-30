@@ -90,6 +90,12 @@ function submitDenyWithNote() {
 
 function handleDenyKeydown(event: KeyboardEvent) {
   if (event.isComposing) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    showDenyInput.value = false;
+    return;
+  }
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     submitDenyWithNote();

@@ -6,6 +6,13 @@ import type {
 
 import { normalizeImportedPageSchema } from '@aigen-designer/utils';
 
+import {
+  ANTD_ONLY_COMPONENT_TYPES,
+  normalizeUiLibraryName,
+} from '../context/componentKnowledge';
+
+const ANTD_ONLY_COMPONENT_TYPE_SET = new Set<string>(ANTD_ONLY_COMPONENT_TYPES);
+
 const VALID_ACTION_TYPES = new Set([
   'api',
   'component',
@@ -101,6 +108,11 @@ function formatVerificationIssue(issue: VerificationIssue): string {
   return `${issue.message}（建议先调用 load_skill('${issue.recommendedSkill}') 查阅规范）`;
 }
 
+export interface VerifyWorkspaceOptions {
+  /** 当前画布 UI 框架（如 `antd` / `ant-design-vue` / `element-plus`） */
+  uiLibrary?: string;
+}
+
 /**
  * 写后自检钩子（Workspace Verifier）：
  * 返回带可选 `recommendedSkill` 的结构化告警列表，用于从 Harness 侧闭环解决漏触发问题。
@@ -108,7 +120,9 @@ function formatVerificationIssue(issue: VerificationIssue): string {
 export function verifyWorkspaceSchemaIssues(
   schema: PageSchema,
   getComponentConfig: (type: string) => ComponentConfigModel | undefined,
+  options?: VerifyWorkspaceOptions,
 ): VerificationIssue[] {
+  const normalizedUiLibrary = normalizeUiLibraryName(options?.uiLibrary);
   const issues: VerificationIssue[] = [];
   const pushIssue = (message: string, recommendedSkill?: string) => {
     issues.push(recommendedSkill ? { message, recommendedSkill } : { message });
@@ -139,20 +153,35 @@ export function verifyWorkspaceSchemaIssues(
       hits.add(`this.$${match[1]}`);
     }
     if (hits.size > 0) {
+      const suggestions: string[] = [];
+      if (hits.has('this.$form') || hits.has('this.$refs')) {
+        suggestions.push('操作表单/组件实例请改用 this.find(id)');
+      }
+      if (hits.has('this.$message')) {
+        suggestions.push(
+          '全局轻提示请改用 this.state.$message?.success/info/warning/error(...)',
+        );
+      }
+      if (hits.has('this.$notification')) {
+        suggestions.push(
+          '无 this.$notification，请改用 this.state.$message?.info(...) 或确认弹窗 this.$confirm(...) / this.state.$confirm(...)',
+        );
+      }
       pushIssue(
-        `方法 ${name} 调用了运行时不存在的上下文 API（${[...hits].join(', ')}），请改用 this.find(id) 操作表单/组件实例`,
+        `方法 ${name} 调用了运行时与出码上下文均不存在的 API（${[...hits].join(', ')}）；${suggestions.join('；')}（与 usePageContextTemplate.ts 契约一致）`,
         'page-methods-vars',
       );
     }
     const wrongStateVars = new Set<string>();
     for (const match of def.value.matchAll(THIS_STATE_VAR_RE)) {
+      if (match[1] === '$message' || match[1] === '$confirm') continue;
       if (declaredVarNames.has(match[1])) {
         wrongStateVars.add(match[1]);
       }
     }
     if (wrongStateVars.size > 0) {
       pushIssue(
-        `方法 ${name} 通过 this.state 访问了页面变量（${[...wrongStateVars].join(', ')}）；this.state 指向全局非响应式对象，请改用 this.setVar/this.getVar 或 this.vars.xxx`,
+        `方法 ${name} 通过 this.state 访问了页面变量（${[...wrongStateVars].join(', ')}）；this.state 仅承载全局非响应式服务（如 this.state.$message、this.state.$confirm），页面变量请改用 this.setVar/this.getVar 或 this.vars.xxx`,
         'page-methods-vars',
       );
     }
@@ -296,6 +325,15 @@ export function verifyWorkspaceSchemaIssues(
     if (!node || !node.type) {
       pushIssue('存在缺少 type 的组件节点');
       return;
+    }
+    if (
+      normalizedUiLibrary === 'element-plus' &&
+      ANTD_ONLY_COMPONENT_TYPE_SET.has(node.type) &&
+      !getComponentConfig(node.type)
+    ) {
+      pushIssue(
+        `组件 ${node.type}#${node.id ?? '?'} 在当前 Element Plus 画布中未注册，请改用已注册的 Element Plus 组件或内置节点（如 table 内置分页、hr、a、flex-box/row/col、tree-table/cascader、text/card/statistic、tabs/collapse）`,
+      );
     }
     if (node.type === 'form-item' || node.type === 'formItem') {
       pushIssue(
@@ -1592,8 +1630,9 @@ ${getterCodeBlocks.join('\n')}`;
 export function verifyWorkspaceSchema(
   schema: PageSchema,
   getComponentConfig: (type: string) => ComponentConfigModel | undefined,
+  options?: VerifyWorkspaceOptions,
 ): string[] {
-  return verifyWorkspaceSchemaIssues(schema, getComponentConfig).map(
+  return verifyWorkspaceSchemaIssues(schema, getComponentConfig, options).map(
     formatVerificationIssue,
   );
 }
