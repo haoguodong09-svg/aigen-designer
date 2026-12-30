@@ -96,6 +96,10 @@ export default defineConfig(async (): Promise<UserConfig> => {
           __dirname,
           '../packages/ui/antd/src/index.ts',
         ),
+        '@aigen-designer/codegen': resolve(
+          __dirname,
+          '../packages/codegen/src/index.ts',
+        ),
         '@aigen-designer/element-plus': resolve(
           __dirname,
           '../packages/ui/elementPlus/src/index.ts',

@@ -1,6 +1,7 @@
 import { createApp } from 'vue';
 
 import { setupAiAssistant } from '@aigen-designer/ai';
+import { setupCodegen } from '@aigen-designer/codegen';
 import { pluginManager } from '@aigen-designer/manager';
 import dayjs from 'dayjs';
 
@@ -40,5 +41,6 @@ pluginManager.global.customUploadRequest = (options: {
 setupAiAssistant(pluginManager, {
   proxyUrl: '/api/ai/proxy',
 });
+setupCodegen(pluginManager);
 
 createApp(App).use(router).mount('#app');

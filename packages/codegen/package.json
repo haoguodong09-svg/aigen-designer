@@ -1,0 +1,30 @@
+{
+  "name": "@aigen-designer/codegen",
+  "version": "1.1.13",
+  "description": "aigen-designer 源码直出引擎（单页 Vue 3 SFC + 完整 Vite 工程导出、三阶段插件流水线、多 UI 组件库适配、本地写盘 & 轻量 ZIP 打包）",
+  "private": true,
+  "author": "hao-gd",
+  "type": "module",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "typings": "./src/index.ts",
+  "peerDependencies": {
+    "vue": "^3.5.13"
+  },
+  "dependencies": {
+    "@aigen-designer/hooks": "workspace:*",
+    "@aigen-designer/manager": "workspace:*",
+    "@aigen-designer/types": "workspace:*",
+    "@aigen-designer/utils": "workspace:*",
+    "jsep": "catalog:",
+    "prettier": "catalog:",
+    "shiki": "catalog:"
+  },
+  "devDependencies": {
+    "@vue/test-utils": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

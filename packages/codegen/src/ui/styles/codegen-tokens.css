@@ -1,0 +1,161 @@
+/* aigen-designer Codegen Workbench design tokens (aligned with core base.less oklch theme) */
+.aigen-cg-scope {
+  --cg-surface: var(--aigen-background, oklch(1 0 0));
+  --cg-surface-chrome: var(--aigen-sidebar, oklch(0.985 0.002 255));
+  --cg-surface-subtle: var(--aigen-muted, oklch(0.967 0.003 255));
+  --cg-surface-elevated: var(--aigen-background, oklch(1 0 0));
+  --cg-surface-hover: color-mix(
+    in oklch,
+    var(--aigen-foreground, oklch(0.141 0.008 255)) 4.5%,
+    transparent
+  );
+  --cg-surface-active: color-mix(
+    in oklch,
+    var(--aigen-primary, oklch(0.56 0.21 262)) 9%,
+    transparent
+  );
+
+  --cg-code-bg: oklch(0.994 0.001 255);
+  --cg-code-gutter-bg: var(--aigen-sidebar, oklch(0.985 0.002 255));
+  --cg-code-line-hover: color-mix(
+    in oklch,
+    var(--aigen-foreground, oklch(0.141 0.008 255)) 3.2%,
+    transparent
+  );
+  --cg-code-ln: color-mix(
+    in oklch,
+    var(--aigen-muted-foreground, oklch(0.552 0.016 255)) 72%,
+    transparent
+  );
+
+  --cg-border: var(--aigen-border, oklch(0.92 0.006 255));
+  --cg-border-subtle: color-mix(
+    in oklch,
+    var(--aigen-foreground, oklch(0.141 0.008 255)) 6.5%,
+    transparent
+  );
+  --cg-border-strong: color-mix(
+    in oklch,
+    var(--aigen-foreground, oklch(0.141 0.008 255)) 16%,
+    var(--cg-border)
+  );
+
+  --cg-text: var(--aigen-foreground, oklch(0.141 0.008 255));
+  --cg-text-secondary: var(--aigen-secondary-foreground, oklch(0.28 0.008 255));
+  --cg-text-muted: var(--aigen-muted-foreground, oklch(0.552 0.016 255));
+
+  --cg-primary: var(--aigen-primary, oklch(0.56 0.21 262));
+  --cg-primary-fg: var(--aigen-primary-foreground, oklch(0.97 0.014 254.604));
+  --cg-primary-soft: color-mix(in oklch, var(--cg-primary) 10%, transparent);
+  --cg-primary-border: color-mix(in oklch, var(--cg-primary) 26%, transparent);
+
+  --cg-success: oklch(0.55 0.16 152);
+  --cg-success-soft: color-mix(in oklch, var(--cg-success) 11%, transparent);
+  --cg-warning: var(--aigen-warning, oklch(0.58 0.15 62));
+  --cg-warning-soft: color-mix(in oklch, var(--cg-warning) 10%, transparent);
+  --cg-warning-border: color-mix(in oklch, var(--cg-warning) 28%, transparent);
+  --cg-danger: var(--aigen-destructive, oklch(0.577 0.245 27.325));
+  --cg-danger-soft: color-mix(in oklch, var(--cg-danger) 10%, transparent);
+  --cg-danger-border: color-mix(in oklch, var(--cg-danger) 28%, transparent);
+
+  --cg-backdrop: rgb(15 23 42 / 0.42);
+  --cg-shadow-modal:
+    0 24px 64px -12px rgb(15 23 42 / 0.2), 0 8px 20px -6px rgb(15 23 42 / 0.08),
+    0 0 0 1px var(--cg-border);
+  --cg-shadow-seg-thumb:
+    0 1px 2px rgb(15 23 42 / 0.08),
+    0 0 0 1px color-mix(in oklch, var(--cg-text) 6%, transparent);
+
+  --cg-scrollbar-thumb: color-mix(in oklch, var(--cg-text) 16%, transparent);
+  --cg-scrollbar-thumb-hover: color-mix(
+    in oklch,
+    var(--cg-text) 28%,
+    transparent
+  );
+
+  --cg-radius-xs: 4px;
+  --cg-radius-sm: 6px;
+  --cg-radius-md: 8px;
+  --cg-radius-lg: 12px;
+
+  --cg-font-sans:
+    'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --cg-font-mono:
+    'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+  --cg-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  color-scheme: light;
+  font-family: var(--cg-font-sans);
+  color: var(--cg-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.dark .aigen-cg-scope,
+.aigen-cg-scope.is-dark {
+  color-scheme: dark;
+  --cg-surface: var(--aigen-background, oklch(0.19 0 0));
+  --cg-surface-chrome: var(--aigen-sidebar, oklch(0.21 0.008 255));
+  --cg-surface-subtle: var(--aigen-muted, oklch(0.274 0.008 255));
+  --cg-surface-elevated: oklch(0.25 0.006 255);
+  --cg-surface-hover: color-mix(
+    in oklch,
+    var(--aigen-foreground, oklch(0.985 0.002 255)) 6%,
+    transparent
+  );
+  --cg-surface-active: color-mix(
+    in oklch,
+    var(--aigen-primary, oklch(0.64 0.22 262)) 16%,
+    transparent
+  );
+
+  --cg-code-bg: oklch(0.168 0.004 255);
+  --cg-code-gutter-bg: oklch(0.185 0.005 255);
+  --cg-code-line-hover: color-mix(
+    in oklch,
+    var(--aigen-foreground, oklch(0.985 0.002 255)) 4.5%,
+    transparent
+  );
+  --cg-code-ln: color-mix(
+    in oklch,
+    var(--aigen-muted-foreground, oklch(0.705 0.015 255)) 60%,
+    transparent
+  );
+
+  --cg-border: var(--aigen-border, oklch(1 0 0 / 12%));
+  --cg-border-subtle: oklch(1 0 0 / 7%);
+  --cg-border-strong: oklch(1 0 0 / 18%);
+
+  --cg-success: oklch(0.72 0.16 152);
+  --cg-backdrop: rgb(0 0 0 / 0.62);
+  --cg-shadow-modal:
+    0 28px 72px -12px rgb(0 0 0 / 0.64), 0 10px 24px -6px rgb(0 0 0 / 0.36),
+    0 0 0 1px var(--cg-border);
+  --cg-shadow-seg-thumb:
+    0 1px 3px rgb(0 0 0 / 0.36), 0 0 0 1px oklch(1 0 0 / 10%);
+
+  --cg-scrollbar-thumb: oklch(1 0 0 / 16%);
+  --cg-scrollbar-thumb-hover: oklch(1 0 0 / 28%);
+}
+
+.aigen-cg-scope button {
+  user-select: none;
+  font-family: inherit;
+}
+
+.aigen-cg-scope :is(button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in oklch, var(--cg-primary) 55%, transparent);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aigen-cg-scope,
+  .aigen-cg-scope *,
+  .aigen-cg-scope *::before,
+  .aigen-cg-scope *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
