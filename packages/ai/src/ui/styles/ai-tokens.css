@@ -77,11 +77,26 @@
   font-family: var(--ai-font-sans);
   color: var(--ai-text);
   user-select: text;
+  -webkit-user-select: text;
   -webkit-font-smoothing: antialiased;
+}
+
+/* 代码块与工具输出允许原生划选复制 */
+.aigen-ai-scope pre,
+.aigen-ai-scope code {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .aigen-ai-scope button {
   user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 按钮内部代码（如可折叠步骤行）保持不可选中，避免双击误选工具名 */
+.aigen-ai-scope button code {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .dark .aigen-ai-scope,

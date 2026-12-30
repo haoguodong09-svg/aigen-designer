@@ -44,26 +44,73 @@ export function useHotkeys(deps: DesignerHotkeysDeps) {
     },
   );
 
-  // 判断是否在可编辑元素中
-  const isInInput = () => {
-    const activeElement = document.activeElement;
-    // 检查标准输入元素
-    const isStandardInput =
-      activeElement instanceof HTMLInputElement ||
-      activeElement instanceof HTMLTextAreaElement ||
-      (activeElement instanceof HTMLElement && activeElement.isContentEditable);
-
-    if (isStandardInput) {
+  // 判断指定元素是否属于可编辑区域（输入框 / contentEditable / Monaco 编辑器）
+  const isEditableElement = (element: Element | null): boolean => {
+    if (!element) return false;
+    if (
+      element.tagName === 'INPUT' ||
+      element.tagName === 'TEXTAREA' ||
+      (element instanceof HTMLElement && element.isContentEditable)
+    ) {
       return true;
     }
+    return Boolean(element.closest('.monaco-editor'));
+  };
 
-    // 检查焦点是否在 Monaco 编辑器的容器内
-    const monacoElement = activeElement?.closest('.monaco-editor');
-    if (monacoElement) {
-      return true;
+  // 判断当前焦点/事件目标是否在可编辑元素中
+  const isInInput = (event?: KeyboardEvent) => {
+    const eventTarget = event?.target instanceof Element ? event.target : null;
+    return (
+      isEditableElement(document.activeElement) ||
+      isEditableElement(eventTarget)
+    );
+  };
+
+  // 获取当前有效文本选区所在的元素；没有文本选区时返回 null
+  const getTextSelectionElement = (): Element | null => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.getSelection !== 'function'
+    ) {
+      return null;
     }
+    const selection = window.getSelection();
+    if (
+      !selection ||
+      selection.isCollapsed === true ||
+      selection.rangeCount === 0
+    ) {
+      return null;
+    }
+    if (!selection.toString()) {
+      return null;
+    }
+    let node: Node | null = null;
+    if (
+      typeof selection.getRangeAt === 'function' &&
+      typeof selection.rangeCount === 'number' &&
+      selection.rangeCount > 0
+    ) {
+      node = selection.getRangeAt(0)?.commonAncestorContainer ?? null;
+    }
+    node ??= selection.anchorNode ?? selection.focusNode ?? null;
+    if (!node) {
+      return null;
+    }
+    return node.nodeType === 1 ? (node as Element) : node.parentElement;
+  };
 
-    return false;
+  // 判断焦点、事件目标或文本选区是否位于 AI 助手面板内（面板内保留原生文本操作）
+  const isInAiAssistant = (
+    event: KeyboardEvent,
+    selectionElement: Element | null,
+  ): boolean => {
+    const eventTarget = event.target instanceof Element ? event.target : null;
+    const activeElement =
+      typeof document === 'undefined' ? null : document.activeElement;
+    return [activeElement, eventTarget, selectionElement].some((element) =>
+      Boolean(element?.closest('.aigen-ai-scope')),
+    );
   };
 
   const handleKeydown = (e: KeyboardEvent) => {
@@ -73,7 +120,7 @@ export function useHotkeys(deps: DesignerHotkeysDeps) {
     }
 
     // 忽略输入框和可编辑元素
-    if (isInInput()) {
+    if (isInInput(e)) {
       return;
     }
 
@@ -88,6 +135,29 @@ export function useHotkeys(deps: DesignerHotkeysDeps) {
     }
 
     const key = e.key.toLowerCase();
+    const hasModifier = e.ctrlKey || e.metaKey;
+    const selectionElement = getTextSelectionElement();
+
+    // AI 助手面板内交互时，设计器画布快捷键应让位给面板内的原生文本操作
+    // （复制 / 剪切 / 粘贴 / 删除等），仅保留 Ctrl/Cmd+S 保存页面
+    if (isInAiAssistant(e, selectionElement)) {
+      if (hasModifier && key === 's') {
+        e.preventDefault();
+        emit('save', deepClone(pageSchema));
+      }
+      return;
+    }
+
+    // 任意可划选区域存在有效文本选区时，Ctrl/Cmd+C/X/V 与 Delete/Backspace
+    // 交由浏览器原生处理，避免拦截原生复制并误操作画布选中组件
+    if (selectionElement) {
+      const isNativeClipboardShortcut =
+        hasModifier && ['c', 'v', 'x'].includes(key);
+      const isNativeDeleteKey = key === 'delete' || key === 'backspace';
+      if (isNativeClipboardShortcut || isNativeDeleteKey) {
+        return;
+      }
+    }
 
     if ((key === 'delete' || key === 'backspace') && state.selectedNode) {
       e.preventDefault();
@@ -96,7 +166,7 @@ export function useHotkeys(deps: DesignerHotkeysDeps) {
     }
 
     // 阻止Ctrl+S的默认行为(保存)
-    if (!e.ctrlKey && !e.metaKey) {
+    if (!hasModifier) {
       return;
     }
 
