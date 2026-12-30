@@ -2,6 +2,7 @@
 import type { DesignerProps, PageSchema } from '@aigen-designer/types';
 
 import {
+  computed,
   nextTick,
   onUnmounted,
   provide,
@@ -96,6 +97,9 @@ const AigenPreview = loadAsyncComponent(
 const AigenBuilderSlot = pluginManager.component.get('aigenBuilderSlot');
 const AigenDesignerSlot = pluginManager.component.get('aigenDesignerSlot');
 const AigenAiDrawer = pluginManager.component.get('aigenAiDrawer');
+const designerOverlays = computed(
+  () => pluginManager.panel.overlays?.value ?? [],
+);
 
 const previewRef = ref<null | { handleOpen: () => void }>(null);
 const previewMounted = ref(false);
@@ -789,6 +793,11 @@ defineExpose({
           </div>
           <component v-if="AigenBuilderSlot" :is="AigenBuilderSlot" />
           <component v-if="AigenDesignerSlot" :is="AigenDesignerSlot" />
+          <component
+            v-for="overlay in designerOverlays"
+            :key="overlay.id"
+            :is="overlay.component"
+          />
         </div>
       </template>
       <template #fallback>

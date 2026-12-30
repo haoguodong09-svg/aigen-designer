@@ -1,8 +1,26 @@
 import type { AsyncComponentLoader, Component, ShallowRef } from 'vue';
 
 import type { ComponentSchema } from './aigen-designer';
+import type { ComponentCodegenAdapter } from './codegen';
 // 定义 ComponentType 类型
 export type ComponentType = AsyncComponentLoader | Component | string;
+
+export interface HeaderActionModel {
+  component: ComponentType;
+  id: string;
+  placement?: 'left' | 'right-action' | 'right-prefix' | 'right-suffix';
+  sort?: number;
+  title?: string;
+  visible?: boolean;
+}
+
+export interface DesignerOverlayModel {
+  component: ComponentType;
+  id: string;
+  sort?: number;
+  title?: string;
+  visible?: boolean;
+}
 
 export interface ActivitybarModel {
   component: ComponentType;
@@ -24,6 +42,8 @@ export interface RightSidebarModel {
 
 export interface ViewsContainersModel {
   activityBars: ShallowRef<ActivitybarModel[]>;
+  headerActions?: ShallowRef<HeaderActionModel[]>;
+  overlays?: ShallowRef<DesignerOverlayModel[]>;
   rightSidebars: ShallowRef<RightSidebarModel[]>;
 }
 
@@ -130,6 +150,8 @@ export interface ComponentConfigModel {
   ai?: ComponentAiMetadata;
   // 输入表单组件v-model绑定变量名称 默认 modelValue
   bindModel?: string;
+  // 可选自定义组件源码直出适配器（向后兼容，供业务/三方组件扩展出码能力）
+  codegen?: ComponentCodegenAdapter;
   // 组件
   component: ComponentType;
   // 配置

@@ -242,6 +242,9 @@ export function setupAntd(
     });
   };
 
+  // 记录当前画布使用的 UI 组件库标识（供出码等扩展能力自动识别）
+  pluginManager.global.uiLibrary = 'antd';
+
   // ui初始化完成。
   pluginManager.designer.setInitialized(true);
 }

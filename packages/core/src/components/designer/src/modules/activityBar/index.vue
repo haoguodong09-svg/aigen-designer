@@ -136,6 +136,8 @@ watch(
           <li
             class="aigen-action-item flex-center h-8 w-8 text-[16px]"
             :class="{ checked: activityBarCheckedIndex === index }"
+            :title="item.title"
+            :aria-label="item.title"
             @click="handleClick(item, index)"
           >
             <AigenIcon :name="item.icon" />

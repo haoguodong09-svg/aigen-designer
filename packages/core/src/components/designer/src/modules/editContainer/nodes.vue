@@ -315,7 +315,9 @@ function getSchemaByAigenId(aigenId: string) {
   }
   const scopedMap = pageManager.componentInstances?.value?.[aigenId];
   if (scopedMap) {
-    const scopedInstance = Object.values(scopedMap).find(Boolean);
+    const scopedInstance = Object.values(scopedMap).find(Boolean) as
+      | undefined
+      | { exposed?: { schema?: ComponentSchema } };
     if (scopedInstance?.exposed?.schema) {
       return scopedInstance.exposed.schema;
     }

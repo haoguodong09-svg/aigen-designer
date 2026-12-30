@@ -57,6 +57,17 @@ export function resolveCollapseEditItems(
  * 2. 设计态下选中折叠项或其内部子节点（如大纲树/面包屑点选）时自动展开对应面板；
  * 3. 提供 COLLAPSE_DESIGN_KEY，供子面板在拖拽悬停标题栏时自动展开。
  */
+function resolveCollapsePanelKey(item: ComponentSchema): string | undefined {
+  const p = item.props ?? {};
+  if (p.key !== undefined && p.key !== null && p.key !== '') {
+    return String(p.key);
+  }
+  if (p.name !== undefined && p.name !== null && p.name !== '') {
+    return String(p.name);
+  }
+  return item.id ? String(item.id) : undefined;
+}
+
 export function useCollapseDesign(
   getSchema: () => ComponentSchema | undefined,
 ): CollapseDesignContext {
@@ -66,11 +77,21 @@ export function useCollapseDesign(
     : null;
   const activeKeys = ref<string[]>([]);
 
+  function getPanelItems(): ComponentSchema[] {
+    return (getSchema()?.children ?? []).filter(
+      (item) =>
+        item?.type === 'collapse-item' &&
+        Boolean(resolveCollapsePanelKey(item)),
+    );
+  }
+
   function getPanelIds(): string[] {
-    const children = getSchema()?.children ?? [];
-    return children
-      .filter((item) => item?.type === 'collapse-item' && Boolean(item.id))
-      .map((item) => item.id as string);
+    const ids: string[] = [];
+    for (const item of getPanelItems()) {
+      const key = resolveCollapsePanelKey(item);
+      if (key) ids.push(key);
+    }
+    return ids;
   }
 
   function expandPanel(panelId: string) {
@@ -117,9 +138,21 @@ export function useCollapseDesign(
       () => designerContext.state.matched,
       (matched) => {
         if (!Array.isArray(matched) || matched.length === 0) return;
-        const panelIds = new Set(getPanelIds());
+        const panels = getPanelItems();
+        const keyById = new Map<string, string>();
+        const keySet = new Set<string>();
+        for (const panel of panels) {
+          const panelKey = resolveCollapsePanelKey(panel);
+          if (!panelKey) continue;
+          keySet.add(panelKey);
+          if (panel.id) keyById.set(panel.id, panelKey);
+        }
         for (const node of matched) {
-          if (node?.id && panelIds.has(node.id)) {
+          if (!node?.id) continue;
+          const mappedKey = keyById.get(node.id);
+          if (mappedKey) {
+            expandPanel(mappedKey);
+          } else if (keySet.has(node.id)) {
             expandPanel(node.id);
           }
         }

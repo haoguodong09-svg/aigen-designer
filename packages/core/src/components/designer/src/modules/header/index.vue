@@ -1,4 +1,6 @@
 <script lang="ts" setup>
+import { computed } from 'vue';
+
 import { AigenIcon } from '@aigen-designer/base-ui';
 import { useDesignerContext } from '@aigen-designer/hooks';
 import { pluginManager } from '@aigen-designer/manager';
@@ -7,6 +9,27 @@ const emits = defineEmits(['save', 'reset', 'preview']);
 const Button = pluginManager.component.get('button');
 const AigenAiHeaderAction = pluginManager.component.get('aigenAiHeaderAction');
 const designerProps = useDesignerContext().props;
+
+const leftActions = computed(() =>
+  (pluginManager.panel.headerActions?.value ?? []).filter(
+    (item) => item.placement === 'left',
+  ),
+);
+const rightPrefixActions = computed(() =>
+  (pluginManager.panel.headerActions?.value ?? []).filter(
+    (item) => (item.placement ?? 'right-prefix') === 'right-prefix',
+  ),
+);
+const rightActionItems = computed(() =>
+  (pluginManager.panel.headerActions?.value ?? []).filter(
+    (item) => item.placement === 'right-action',
+  ),
+);
+const rightSuffixActions = computed(() =>
+  (pluginManager.panel.headerActions?.value ?? []).filter(
+    (item) => item.placement === 'right-suffix',
+  ),
+);
 
 /**
  * 预览
@@ -39,6 +62,11 @@ function handleSave() {
           />
           <span class="ml-3">AigenDesigner</span>
         </a>
+        <component
+          v-for="action in leftActions"
+          :key="action.id"
+          :is="action.component"
+        />
       </slot>
     </div>
 
@@ -49,6 +77,11 @@ function handleSave() {
     </div>
     <div class="aigen-header-item flex flex-1 items-center justify-end">
       <slot name="right-prefix">
+        <component
+          v-for="action in rightPrefixActions"
+          :key="action.id"
+          :is="action.component"
+        />
         <component v-if="AigenAiHeaderAction" :is="AigenAiHeaderAction" />
       </slot>
       <slot name="right-action">
@@ -71,8 +104,19 @@ function handleSave() {
             </span>
           </Button>
         </div>
+        <component
+          v-for="action in rightActionItems"
+          :key="action.id"
+          :is="action.component"
+        />
       </slot>
-      <slot name="right-suffix"></slot>
+      <slot name="right-suffix">
+        <component
+          v-for="action in rightSuffixActions"
+          :key="action.id"
+          :is="action.component"
+        />
+      </slot>
     </div>
   </header>
 </template>
