@@ -40,6 +40,7 @@ import {
   compileBoundExpression,
   emitFormulaHelpers,
 } from './expressionCompiler';
+import { rewriteValidatorFunctionExpression } from './methodDesugarer';
 import { compileReactiveRules } from './reactiveRulesCompiler';
 import {
   compileClassAttr,
@@ -48,6 +49,7 @@ import {
 } from './styleCompiler';
 import {
   compileFormsVarsAndMethods,
+  emitContextDestructure,
   emitNodeFacadeRegistrations,
   normalizeValidatorFunction,
 } from './varsAndMethodsCompiler';
@@ -104,12 +106,14 @@ function compileStaticBooleanFallback(
   sfcCtx: SfcBuildContext,
   formDataVar: string,
   inTableCell: boolean,
+  inTemplate = true,
 ): string | undefined {
   if (rawVal === undefined) return undefined;
   if (isJSExpressionBinding(rawVal) || isFormulaExpressionModel(rawVal)) {
     const expr = compileBoundExpression(rawVal, sfcCtx, {
       formDataVar,
       inTableCell,
+      inTemplate,
     });
     return `Boolean(${expr})`;
   }
@@ -185,6 +189,7 @@ function compileInlineValidatorCode(
   normalizedFn: string,
   isTs: boolean,
   formDataVar: string,
+  sfcCtx: SfcBuildContext,
 ): string {
   const paramSig = `rule${isTs ? ': any' : ''}, value${isTs ? ': any' : ''}, callback${isTs ? ': any' : ''}`;
   const isNamedForm = formDataVar !== 'formData';
@@ -192,7 +197,19 @@ function compileInlineValidatorCode(
   const usesDollarForms = /\$forms\b/.test(normalizedFn);
   const usesDollarVars = /\$vars\b/.test(normalizedFn);
   const thisExpr = isNamedForm ? '{ ...ctx, formData }' : 'ctx';
-  const callExpr = `(${normalizedFn}).call(${thisExpr}, rule, value, callback)`;
+  const isTier1 = sfcCtx.deabstractionTier === 1;
+  let inlineFnExpr = normalizedFn;
+  if (isTier1) {
+    const rewritten = rewriteValidatorFunctionExpression(
+      normalizedFn,
+      sfcCtx,
+      formDataVar,
+    );
+    inlineFnExpr = rewritten.code;
+  }
+  const callExpr = isTier1
+    ? `(${inlineFnExpr})(rule, value, callback)`
+    : `(${normalizedFn}).call(${thisExpr}, rule, value, callback)`;
 
   if (
     !isNamedForm &&
@@ -224,12 +241,28 @@ function compileInlineValidatorCode(
   return `(${paramSig}) => ((${wrapperParams.join(', ')}) => ${callExpr})(${wrapperArgs.join(', ')})`;
 }
 
+interface FormRulesGroup {
+  entries: Array<{ itemsCode: string[]; key: string }>;
+  isComputed: boolean;
+  usedKeys: Set<string>;
+  varName: string;
+}
+
+function deriveFormRulesVarHint(scopeName: string): string {
+  if (!scopeName || scopeName === 'default') return 'formRules';
+  const camel = toCamelCase(scopeName, 'form');
+  const stripped = camel.replace(/form$/i, '');
+  return `${stripped || camel}FormRules`;
+}
+
 function compileRulesExpression(
   node: ComponentSchema,
   derived: NodeDerivedBindings,
   sfcCtx: SfcBuildContext,
   formDataVar: string,
   inTableCell: boolean,
+  formScope: string,
+  formRulesGroups: Map<string, FormRulesGroup>,
 ): null | string {
   const rawRules = node.rules;
   const hasRules = Array.isArray(rawRules) && rawRules.length > 0;
@@ -248,6 +281,7 @@ function compileRulesExpression(
           sfcCtx,
           formDataVar,
           inTableCell,
+          false,
         );
         const fallbackExpr =
           staticReqFallback === undefined ? toJsLiteral(v) : staticReqFallback;
@@ -278,8 +312,15 @@ function compileRulesExpression(
             return null;
           }
           // 严格对齐 async-validator 与 node.vue 运行态签名：(rule, value, callback)
+          let validatorCall = `funcs.${methodName}(rule, value, callback)`;
+          if (
+            sfcCtx.deabstractionTier === 1 &&
+            sfcCtx.topLevelMethodNames.has(methodName)
+          ) {
+            validatorCall = `${methodName}(rule, value, callback)`;
+          }
           parts.push(
-            `validator: (rule${isTs ? ': any' : ''}, value${isTs ? ': any' : ''}, callback${isTs ? ': any' : ''}) => funcs.${methodName}(rule, value, callback)`,
+            `validator: (rule${isTs ? ': any' : ''}, value${isTs ? ': any' : ''}, callback${isTs ? ': any' : ''}) => ${validatorCall}`,
           );
           continue;
         }
@@ -303,7 +344,7 @@ function compileRulesExpression(
             return null;
           }
           parts.push(
-            `validator: ${compileInlineValidatorCode(normalizedFn, isTs, formDataVar)}`,
+            `validator: ${compileInlineValidatorCode(normalizedFn, isTs, formDataVar, sfcCtx)}`,
           );
           continue;
         }
@@ -313,7 +354,7 @@ function compileRulesExpression(
             return null;
           }
           parts.push(
-            `validator: ${compileInlineValidatorCode(normalizedFn, isTs, formDataVar)}`,
+            `validator: ${compileInlineValidatorCode(normalizedFn, isTs, formDataVar, sfcCtx)}`,
           );
           continue;
         }
@@ -344,6 +385,7 @@ function compileRulesExpression(
       sfcCtx,
       formDataVar,
       inTableCell,
+      false,
     );
     const reqExpr =
       staticReqFallback === undefined
@@ -362,29 +404,71 @@ function compileRulesExpression(
 
   if (itemsCode.length === 0) return null;
 
-  if (derived.required) {
-    sfcCtx.addImport('vue', 'computed');
-    const ruleVar = sfcCtx.nameAllocator.allocate(
-      `${toCamelCase(node.field || node.id || 'field')}Rules`,
-      'fieldRules',
+  let group = formRulesGroups.get(formScope);
+  if (!group) {
+    const varName = sfcCtx.nameAllocator.allocate(
+      deriveFormRulesVarHint(formScope),
+      'formRules',
     );
-    sfcCtx.addStatement(
-      `rules:${ruleVar}`,
-      `const ${ruleVar} = computed${isTs ? '<any[]>' : ''}(() => [\n  ${itemsCode.join(',\n  ')},\n]);`,
-      'computed',
-    );
-    return ruleVar;
+    group = {
+      entries: [],
+      isComputed: false,
+      usedKeys: new Set(),
+      varName,
+    };
+    formRulesGroups.set(formScope, group);
   }
 
-  const ruleVar = sfcCtx.nameAllocator.allocate(
-    `${toCamelCase(node.field || node.id || 'field')}Rules`,
-    'fieldRules',
-  );
-  sfcCtx.addState(
-    `rules:${ruleVar}`,
-    `const ${ruleVar}${isTs ? ': any[]' : ''} = [\n  ${itemsCode.join(',\n  ')},\n];`,
-  );
-  return ruleVar;
+  if (derived.required) {
+    group.isComputed = true;
+    sfcCtx.addImport('vue', 'computed');
+  }
+
+  const rawKey =
+    (typeof node.field === 'string' && node.field.trim()) ||
+    toCamelCase(node.id || 'field', 'field');
+  let entryKey = rawKey;
+  let suffix = 2;
+  while (group.usedKeys.has(entryKey)) {
+    entryKey = `${rawKey}${suffix}`;
+    suffix += 1;
+  }
+  group.usedKeys.add(entryKey);
+  group.entries.push({ key: entryKey, itemsCode });
+
+  return isValidJsIdentifier(entryKey)
+    ? `${group.varName}.${entryKey}`
+    : `${group.varName}[${toSingleQuotedJsString(entryKey)}]`;
+}
+
+function emitGroupedFormRules(
+  formRulesGroups: Map<string, FormRulesGroup>,
+  sfcCtx: SfcBuildContext,
+): void {
+  const isTs = sfcCtx.lang === 'ts';
+  for (const group of formRulesGroups.values()) {
+    if (group.entries.length === 0) continue;
+    const propLines = group.entries.map(({ key, itemsCode }) => {
+      const propKey = isValidJsIdentifier(key)
+        ? key
+        : toSingleQuotedJsString(key);
+      return `  ${propKey}: [\n    ${itemsCode.join(',\n    ')},\n  ],`;
+    });
+    if (group.isComputed) {
+      sfcCtx.addImport('vue', 'computed');
+      sfcCtx.addStatement(
+        `rules:${group.varName}`,
+        `const ${group.varName} = computed${isTs ? '<Record<string, any[]>>' : ''}(() => ({\n${propLines.join('\n')}\n}));`,
+        'computed',
+      );
+    } else {
+      sfcCtx.addStatement(
+        `rules:${group.varName}`,
+        `const ${group.varName}${isTs ? ': Record<string, any[]>' : ''} = {\n${propLines.join('\n')}\n};`,
+        'constants',
+      );
+    }
+  }
 }
 
 function splitFormItemAndControlStyle(rawStyle: unknown): {
@@ -402,6 +486,11 @@ function splitFormItemAndControlStyle(rawStyle: unknown): {
     };
   }
   return { controlStyle: undefined, formItemStyle: rawStyle };
+}
+
+function extractClassNamesFromStyleAttr(styleAttr: string): string[] {
+  if (!styleAttr.startsWith('class="') || !styleAttr.endsWith('"')) return [];
+  return styleAttr.slice('class="'.length, -1).split(/\s+/).filter(Boolean);
 }
 
 /**
@@ -442,12 +531,17 @@ export function assemblePageSfc(
   };
 
   let registry: ReturnType<typeof createAdapterRegistry>;
+  const formRulesGroups = new Map<string, FormRulesGroup>();
 
   const renderNode = (
     node: ComponentSchema,
     scope: { formScope: string; inTableCell: boolean },
   ): string => {
     if (!node || typeof node !== 'object') return '';
+
+    sfcCtx.currentNodeHint = node.field || node.id || node.type;
+    sfcCtx.currentNodeId = node.id;
+    sfcCtx.currentNodeType = node.type;
 
     let currentFormScope = scope.formScope;
     if (node.type === 'form') {
@@ -589,29 +683,52 @@ export function assemblePageSfc(
       const split = splitFormItemAndControlStyle(rawStyle);
       const fiStyle = compileStyleAttr(split.formItemStyle, sfcCtx, {
         formDataVar,
+        hint: sfcCtx.currentNodeHint,
         inTableCell: scope.inTableCell,
       });
+      const fiExtractedClasses = extractClassNamesFromStyleAttr(fiStyle);
       const fiClass = compileClassAttr(rawClass, sfcCtx, {
+        extraClasses: fiExtractedClasses,
         formDataVar,
         inTableCell: scope.inTableCell,
       });
-      formItemStyleAttrs = [fiClass, fiStyle].filter(Boolean);
+      formItemStyleAttrs = [
+        fiClass,
+        fiExtractedClasses.length > 0 ? '' : fiStyle,
+      ].filter(Boolean);
 
       const ctrlStyle = compileStyleAttr(split.controlStyle, sfcCtx, {
         formDataVar,
+        hint: sfcCtx.currentNodeHint,
         inTableCell: scope.inTableCell,
       });
-      controlStyleAttrs = [ctrlStyle].filter(Boolean);
+      const ctrlExtractedClasses = extractClassNamesFromStyleAttr(ctrlStyle);
+      if (ctrlExtractedClasses.length > 0) {
+        const ctrlClass = compileClassAttr(undefined, sfcCtx, {
+          extraClasses: ctrlExtractedClasses,
+          formDataVar,
+          inTableCell: scope.inTableCell,
+        });
+        controlStyleAttrs = [ctrlClass].filter(Boolean);
+      } else {
+        controlStyleAttrs = [ctrlStyle].filter(Boolean);
+      }
     } else {
       const styleAttr = compileStyleAttr(rawStyle, sfcCtx, {
         formDataVar,
+        hint: sfcCtx.currentNodeHint,
         inTableCell: scope.inTableCell,
       });
+      const extractedClasses = extractClassNamesFromStyleAttr(styleAttr);
       const classAttr = compileClassAttr(rawClass, sfcCtx, {
+        extraClasses: extractedClasses,
         formDataVar,
         inTableCell: scope.inTableCell,
       });
-      controlStyleAttrs = [classAttr, styleAttr].filter(Boolean);
+      controlStyleAttrs = [
+        classAttr,
+        extractedClasses.length > 0 ? '' : styleAttr,
+      ].filter(Boolean);
     }
 
     const renderChildren = (
@@ -619,7 +736,10 @@ export function assemblePageSfc(
       childScope?: { inTableCell?: boolean },
     ): string => {
       if (!Array.isArray(children) || children.length === 0) return '';
-      return children
+      const savedHint = sfcCtx.currentNodeHint;
+      const savedId = sfcCtx.currentNodeId;
+      const savedType = sfcCtx.currentNodeType;
+      const rendered = children
         .map((child) =>
           renderNode(child, {
             formScope: currentFormScope,
@@ -628,16 +748,28 @@ export function assemblePageSfc(
         )
         .filter(Boolean)
         .join('\n');
+      sfcCtx.currentNodeHint = savedHint;
+      sfcCtx.currentNodeId = savedId;
+      sfcCtx.currentNodeType = savedType;
+      return rendered;
     };
 
     const renderSingleNodeInScope = (
       child: ComponentSchema,
       childScope?: { inTableCell?: boolean },
-    ): string =>
-      renderNode(child, {
+    ): string => {
+      const savedHint = sfcCtx.currentNodeHint;
+      const savedId = sfcCtx.currentNodeId;
+      const savedType = sfcCtx.currentNodeType;
+      const rendered = renderNode(child, {
         formScope: currentFormScope,
         inTableCell: childScope?.inTableCell ?? scope.inTableCell,
       });
+      sfcCtx.currentNodeHint = savedHint;
+      sfcCtx.currentNodeId = savedId;
+      sfcCtx.currentNodeType = savedType;
+      return rendered;
+    };
 
     // 当 reactiveRules 接管 disabled/readonly 时，从传给适配器的 node.props 中剔除对应键，避免生成重复属性
     let effectiveNode = node;
@@ -723,9 +855,11 @@ export function assemblePageSfc(
       sfcCtx,
       formDataVar,
       scope.inTableCell,
+      currentFormScope,
+      formRulesGroups,
     );
     if (rulesVar) {
-      fiAttrs.push(`:rules="${rulesVar}"`);
+      fiAttrs.push(`:rules="${escapeExprAttr(rulesVar)}"`);
     }
     fiAttrs.push(...formItemStyleAttrs);
 
@@ -752,27 +886,30 @@ export function assemblePageSfc(
     .filter(Boolean)
     .join('\n');
 
-  // 6. 模板编译结束后，输出所有已收集节点门面的 ctx.registerComponent(...)
+  // 6. 模板编译结束后，输出合并后的表单校验规则对象与节点门面注册
+  emitGroupedFormRules(formRulesGroups, sfcCtx);
   emitNodeFacadeRegistrations(sfcCtx);
+  emitContextDestructure(sfcCtx);
 
-  // 7. 组装 <script setup>（按导入 -> 辅助函数 -> 状态 -> 提升常量 -> 上下文 -> 派生计算 -> 监听 -> 方法 -> 事件处理 -> 生命周期有序排列）
+  // 7. 组装 <script setup>（7 段式：imports -> constants/hoisted -> states/refs -> computed -> helpers -> methods/handlers -> watchers/lifecycle）
   const formulaHelpers = emitFormulaHelpers(sfcCtx);
   const conditionHelpers = emitConditionHelpers(sfcCtx);
 
   const scriptParts = [
     sfcCtx.renderImports(),
-    sfcCtx.renderSection('helpers'),
-    formulaHelpers,
-    conditionHelpers,
-    sfcCtx.renderStates(),
     sfcCtx.renderHoisted(),
+    sfcCtx.renderSection('constants'),
+    sfcCtx.renderStates(),
     sfcCtx.renderSection('context'),
     sfcCtx.renderSection('contextInit'),
     sfcCtx.renderSection('facades'),
     sfcCtx.renderSection('computed'),
+    sfcCtx.renderSection('helpers'),
+    formulaHelpers,
+    conditionHelpers,
     sfcCtx.renderSection('methods'),
-    sfcCtx.renderSection('watchers'),
     sfcCtx.renderSection('handlers'),
+    sfcCtx.renderSection('watchers'),
     sfcCtx.renderSection('lifecycle'),
     sfcCtx.renderSection('main'),
   ].filter((part) => Boolean(part && part.trim()));

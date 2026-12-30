@@ -19,6 +19,7 @@ import {
   sanitizeIdentifier,
   toCamelCase,
   toJsLiteral,
+  toKebabCase,
   UniqueNameAllocator,
 } from './naming';
 
@@ -26,6 +27,38 @@ interface ImportEntry {
   defaultName?: string;
   named: Set<string>;
   typeOnlyNamed: Set<string>;
+}
+
+export interface ExtractedStyleEntry {
+  className: string;
+  declarations: string[];
+}
+
+function schemaUsesSelectedRows(ir: NormalizedPageIR): boolean {
+  const fragments: string[] = [];
+  const methods = ir.schema?.methods;
+  if (methods && typeof methods === 'object') {
+    for (const def of Object.values(methods)) {
+      if (def && typeof def === 'object') {
+        const rawValue = (def as { value?: unknown }).value;
+        if (typeof rawValue === 'string') fragments.push(rawValue);
+      }
+    }
+  }
+  if (ir.nodeById) {
+    for (const meta of ir.nodeById.values()) {
+      const nodeOn = meta.node?.on;
+      if (!nodeOn || typeof nodeOn !== 'object') continue;
+      for (const actions of Object.values(nodeOn)) {
+        if (Array.isArray(actions)) {
+          fragments.push(JSON.stringify(actions));
+        }
+      }
+    }
+  }
+  return fragments.some(
+    (code) => /\bgetSelectedRows\b/.test(code) || /\bSelectedRows\b/.test(code),
+  );
 }
 
 export interface TableSelectionMeta {
@@ -55,23 +88,39 @@ export interface NodeFacadeSpec {
  * 最后有序组装 <script setup>，天然杜绝未使用的 import 与冗余代码，且绝不显式导入 Vue 3.5 编译宏。
  */
 export class SfcBuildContext {
+  public readonly computedVarNames = new Set<string>();
+  public currentNodeHint?: string;
+  public currentNodeId?: string;
+  public currentNodeType?: string;
+  public deabstractionTier: 1 | 2 = 1;
   public readonly diagnostics: CodegenDiagnostic[] = [];
+  public readonly extractedStyles = new Map<string, ExtractedStyleEntry>();
+  public facadeNodeIds = new Set<string>();
   public readonly ir: NormalizedPageIR;
   public readonly lang: CodegenLang;
   public readonly localComponents = new Map<string, VirtualFile>();
   public readonly mode: CodegenMode;
   public readonly nameAllocator: UniqueNameAllocator;
+  public needsDefaultFormData = false;
+  public needsFormsMap = false;
+  public readonly needsSelectedRowsTracking: boolean;
   public readonly nodeFacades = new Map<string, NodeFacadeSpec>();
   public readonly packages = new Map<string, string>();
+  public requiredRefNodeIds = new Set<string>();
   public readonly scopedCss: boolean;
   public readonly targetUi: CodegenTargetUi;
   public readonly topLevelMethodNames = new Set<string>();
+  public usedContextBindings = new Set<string>();
+  public usedFormScopeNames = new Set<string>();
   public readonly usedIconNames = new Set<string>();
+  public usesAigenAlias = false;
   public readonly usesConditionHelpers = new Set<string>();
+  public usesDollarFormsAlias = false;
   public readonly usesFormulaHelpers = new Set<string>();
   public usesUploadHelpers = false;
 
   private readonly dynamicAttrVars = new Map<string, string>();
+  private readonly extractedStyleClassNames = new Set<string>();
   private readonly hoisted = new Map<string, string>();
   private readonly hoistedCache = new Map<string, string>();
   private readonly imports = new Map<string, ImportEntry>();
@@ -94,6 +143,7 @@ export class SfcBuildContext {
     this.ir = options.ir;
     this.lang = options.lang;
     this.mode = options.mode;
+    this.needsSelectedRowsTracking = schemaUsesSelectedRows(options.ir);
     this.scopedCss = options.scopedCss;
     this.targetUi = options.targetUi;
 
@@ -241,7 +291,7 @@ export class SfcBuildContext {
     const existing = this.modalOpenVars.get(id);
     if (existing) return existing;
     const varName = this.nameAllocator.allocate(
-      `${toCamelCase(node.field || id)}Open`,
+      `${toCamelCase(node.field || node.id || node.type || 'modal')}Open`,
       'modalOpen',
     );
     this.modalOpenVars.set(id, varName);
@@ -258,6 +308,7 @@ export class SfcBuildContext {
         this.ir.formScopes.get(scopeName)?.dataVarName ?? 'formData';
       const compiledExpr = compileBoundExpression(rawOpen, this, {
         formDataVar,
+        inTemplate: false,
       });
       this.addImport('vue', 'watch');
       this.addState(`modalOpen:${id}`, `const ${varName} = ref(false);`);
@@ -308,7 +359,7 @@ export class SfcBuildContext {
     }
 
     const refVar = this.nameAllocator.allocate(
-      `${toCamelCase(node.field || node.type || 'node')}Ref`,
+      `${toCamelCase(node.field || node.id || node.type || 'node')}Ref`,
       'nodeRef',
     );
     this.nodeRefVars.set(id, refVar);
@@ -394,6 +445,32 @@ export class SfcBuildContext {
     return varName;
   }
 
+  public extractStyleClass(
+    entries: Array<[string, unknown]>,
+    hint?: string,
+  ): string {
+    const normalizedEntries = entries.map(
+      ([key, value]) => [toKebabCase(key), String(value)] as const,
+    );
+    const declarations = normalizedEntries.map(
+      ([key, value]) => `${key}: ${value}`,
+    );
+    const cssKey = [...declarations].sort().join('; ');
+    const existing = this.extractedStyles.get(cssKey);
+    if (existing) return existing.className;
+    const propMap = new Map(normalizedEntries);
+    const baseClass = this.deriveStyleClassBase(propMap, hint);
+    let className = baseClass;
+    let idx = 2;
+    while (this.extractedStyleClassNames.has(className)) {
+      className = `${baseClass}-${idx}`;
+      idx += 1;
+    }
+    this.extractedStyleClassNames.add(className);
+    this.extractedStyles.set(cssKey, { className, declarations });
+    return className;
+  }
+
   public getDynamicAttrVar(nodeId: string): string | undefined {
     return this.dynamicAttrVars.get(nodeId);
   }
@@ -454,12 +531,33 @@ export class SfcBuildContext {
 
   public needsNodeRef(node: ComponentSchema): boolean {
     if (!node.id) return false;
-    if (node.type === 'form' || node.type === 'modal') return true;
-    return this.ir.referencedNodeIds.has(node.id);
+    if (this.deabstractionTier === 1) {
+      return this.requiredRefNodeIds.has(node.id);
+    }
+    if (this.facadeNodeIds.has(node.id)) return true;
+    if (node.type === 'form') {
+      const formName =
+        String(
+          node.props?.name ??
+            (node as Record<string, unknown>).name ??
+            'default',
+        ).trim() || 'default';
+      if (this.facadeNodeIds.has(formName)) return true;
+    }
+    return false;
   }
 
   public registerFacade(spec: NodeFacadeSpec): void {
     this.nodeFacades.set(spec.id, spec);
+  }
+
+  public renderExtractedCss(): string {
+    return [...this.extractedStyles.values()]
+      .map(
+        (entry) =>
+          `.${entry.className} {\n${entry.declarations.map((decl) => `  ${decl};`).join('\n')}\n}`,
+      )
+      .join('\n\n');
   }
 
   public renderHoisted(): string {
@@ -514,5 +612,53 @@ export class SfcBuildContext {
 
   public setTableSelectionMeta(nodeId: string, meta: TableSelectionMeta): void {
     this.tableSelectionMetas.set(nodeId, meta);
+  }
+
+  private deriveStyleClassBase(
+    props: Map<string, string>,
+    hint?: string,
+  ): string {
+    const hintLower = (hint ?? '').toLowerCase();
+    const display = props.get('display') ?? '';
+    const direction = props.get('flex-direction') ?? '';
+    const isFlex =
+      display.includes('flex') ||
+      props.has('flex-direction') ||
+      props.has('flex-wrap') ||
+      props.has('justify-content') ||
+      props.has('align-items');
+    if (isFlex) {
+      const justify = props.get('justify-content') ?? '';
+      if (hintLower.includes('toolbar') || justify === 'space-between') {
+        return 'aigen-toolbar-bar';
+      }
+      if (
+        (/actions?|buttons?|operate/.test(hintLower) || justify === 'center') &&
+        direction !== 'column'
+      ) {
+        return 'aigen-action-row';
+      }
+      if (direction === 'column') return 'aigen-flex-column';
+      return 'aigen-flex-row';
+    }
+    if (display.includes('grid')) return 'aigen-grid-layout';
+    if (hintLower.includes('toolbar')) return 'aigen-toolbar-bar';
+    if (/actions?|buttons?/.test(hintLower)) {
+      return 'aigen-action-row';
+    }
+    if (
+      (props.has('font-size') ||
+        props.has('font-weight') ||
+        props.has('color')) &&
+      !display &&
+      !props.has('padding') &&
+      !props.has('width')
+    ) {
+      return 'aigen-text-style';
+    }
+    if (/box|card|container|panel|section|wrapper/.test(hintLower)) {
+      return 'aigen-panel-box';
+    }
+    return 'aigen-style-box';
   }
 }

@@ -20,6 +20,11 @@ export {
   compileDeepValueToExpression,
   emitFormulaHelpers,
 } from './compilers/expressionCompiler';
+export {
+  analyzeDeabstraction,
+  type DeabstractionAnalysis,
+  desugarMethodToNative,
+} from './compilers/methodDesugarer';
 export { compileReactiveRules } from './compilers/reactiveRulesCompiler';
 export {
   assemblePageSfc,
@@ -31,6 +36,15 @@ export {
   compilePageStyleBlock,
   compileStyleAttr,
 } from './compilers/styleCompiler';
+export {
+  analyzeTemplateExpression,
+  collectRepeatedConditions,
+  extractTemplateTernaryCondition,
+  hoistDynamicObjectProp,
+  hoistTemplateExpression,
+  type HoistTemplateExpressionOptions,
+  type TemplateExpressionAnalysis,
+} from './compilers/templateExpressionHoister';
 export {
   buildInlineUsePageContext,
   buildUsePageContextModule,

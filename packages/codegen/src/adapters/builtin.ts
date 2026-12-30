@@ -231,7 +231,12 @@ export const BUILTIN_ADAPTERS: Record<string, InternalComponentAdapter> = {
     if (!props.href) extraAttrs.unshift('href="#"');
     if (props.target) extraAttrs.push('rel="noopener noreferrer"');
     const mergedStyleAttrs = props.underline
-      ? mergeInlineStyle(ctx.styleAttrs, 'text-decoration: underline')
+      ? mergeInlineStyle(
+          ctx.styleAttrs,
+          'text-decoration: underline',
+          ctx.sfcCtx,
+          node.id || 'link',
+        )
       : ctx.styleAttrs;
     return buildTag(
       'a',
@@ -274,7 +279,12 @@ export const BUILTIN_ADAPTERS: Record<string, InternalComponentAdapter> = {
     }
     let mergedStyleAttrs =
       staticCssParts.length > 0
-        ? mergeInlineStyle(ctx.styleAttrs, staticCssParts.join('; '))
+        ? mergeInlineStyle(
+            ctx.styleAttrs,
+            staticCssParts.join('; '),
+            ctx.sfcCtx,
+            node.id || 'box',
+          )
         : ctx.styleAttrs;
     mergedStyleAttrs = mergeDynamicStyleEntries(
       mergedStyleAttrs,
@@ -310,23 +320,38 @@ export const BUILTIN_ADAPTERS: Record<string, InternalComponentAdapter> = {
       isJSExpressionBinding(v) || isFormulaExpressionModel(v);
     const gapIsExpr = isExpr(p.gap);
     const paddingIsExpr = isExpr(p.padding);
-    const flexCssParts = [
-      'display: flex',
-      `flex-direction: ${p.flexDirection ?? 'row'}`,
-      `flex-wrap: ${p.flexWrap ?? 'nowrap'}`,
-      `justify-content: ${p.justifyContent ?? 'flex-start'}`,
-      `align-items: ${p.alignItems ?? 'stretch'}`,
-    ];
+    const flexCssParts = ['display: flex'];
+    if (p.flexDirection && p.flexDirection !== 'row') {
+      flexCssParts.push(`flex-direction: ${p.flexDirection}`);
+    }
+    if (p.flexWrap && p.flexWrap !== 'nowrap') {
+      flexCssParts.push(`flex-wrap: ${p.flexWrap}`);
+    }
+    if (p.justifyContent && p.justifyContent !== 'flex-start') {
+      flexCssParts.push(`justify-content: ${p.justifyContent}`);
+    }
+    if (p.alignItems && p.alignItems !== 'stretch') {
+      flexCssParts.push(`align-items: ${p.alignItems}`);
+    }
     if (!gapIsExpr) {
-      flexCssParts.push(`gap: ${normalizeCssLength(p.gap, '8px')}`);
+      const gapLen = normalizeCssLength(p.gap, '8px');
+      if (gapLen !== '0' && gapLen !== '0px') {
+        flexCssParts.push(`gap: ${gapLen}`);
+      }
     }
     if (!paddingIsExpr) {
-      flexCssParts.push(`padding: ${normalizeCssLength(p.padding, '8px')}`);
+      const padLen = normalizeCssLength(p.padding, '8px');
+      if (padLen !== '0' && padLen !== '0px') {
+        flexCssParts.push(`padding: ${padLen}`);
+      }
     }
 
     let mergedStyleAttrs = mergeInlineStyle(
       ctx.styleAttrs,
       flexCssParts.join('; '),
+      ctx.sfcCtx,
+      node.id || 'flex',
+      true,
     );
     if (gapIsExpr || paddingIsExpr) {
       const isTs = ctx.sfcCtx.lang === 'ts';
@@ -433,7 +458,12 @@ export const BUILTIN_ADAPTERS: Record<string, InternalComponentAdapter> = {
     const color = p.color ?? '#e2e8f0';
     const thickness = Number(p.thickness ?? 1) || 1;
     const hrCss = `border: none; border-top: ${thickness}px ${borderStyle} ${color}; margin: 8px 0; width: 100%`;
-    const mergedStyleAttrs = mergeInlineStyle(ctx.styleAttrs, hrCss);
+    const mergedStyleAttrs = mergeInlineStyle(
+      ctx.styleAttrs,
+      hrCss,
+      ctx.sfcCtx,
+      node.id || 'divider',
+    );
     return buildTag(
       'hr',
       [
@@ -462,7 +492,12 @@ export const BUILTIN_ADAPTERS: Record<string, InternalComponentAdapter> = {
     classes.push(iconName);
     ctx.sfcCtx.usedIconNames.add(iconName);
     const mergedStyleAttrs = mergeStaticClass(
-      mergeInlineStyle(ctx.styleAttrs, styleParts.join('; ')),
+      mergeInlineStyle(
+        ctx.styleAttrs,
+        styleParts.join('; '),
+        ctx.sfcCtx,
+        node.id || 'icon',
+      ),
       classes,
     );
     return buildTag(
@@ -488,7 +523,12 @@ export const BUILTIN_ADAPTERS: Record<string, InternalComponentAdapter> = {
       `object-fit: ${p.objectFit ?? 'cover'}`,
       'max-width: 100%',
     ].join('; ');
-    const mergedStyleAttrs = mergeInlineStyle(ctx.styleAttrs, imgCss);
+    const mergedStyleAttrs = mergeInlineStyle(
+      ctx.styleAttrs,
+      imgCss,
+      ctx.sfcCtx,
+      node.id || 'image',
+    );
     const extraAttrs = serializePropsObject(p, ctx.sfcCtx, {
       exclude: new Set(['height', 'objectFit', 'width']),
       formDataVar: ctx.formDataVar,
@@ -624,7 +664,12 @@ export const BUILTIN_ADAPTERS: Record<string, InternalComponentAdapter> = {
     }
     let mergedStyleAttrs =
       styleParts.length > 0
-        ? mergeInlineStyle(ctx.styleAttrs, styleParts.join('; '))
+        ? mergeInlineStyle(
+            ctx.styleAttrs,
+            styleParts.join('; '),
+            ctx.sfcCtx,
+            node.id || 'text',
+          )
         : ctx.styleAttrs;
     mergedStyleAttrs = mergeDynamicStyleEntries(
       mergedStyleAttrs,
@@ -656,7 +701,12 @@ export const BUILTIN_ADAPTERS: Record<string, InternalComponentAdapter> = {
   video: (node, ctx) => {
     const p = node.props ?? {};
     const videoCss = `width: ${p.width ?? '100%'}; height: ${p.height ?? '180px'}; object-fit: contain`;
-    const mergedStyleAttrs = mergeInlineStyle(ctx.styleAttrs, videoCss);
+    const mergedStyleAttrs = mergeInlineStyle(
+      ctx.styleAttrs,
+      videoCss,
+      ctx.sfcCtx,
+      node.id || 'video',
+    );
     const extraAttrs = serializePropsObject(p, ctx.sfcCtx, {
       exclude: new Set(['height', 'width']),
       formDataVar: ctx.formDataVar,
@@ -677,12 +727,109 @@ export const BUILTIN_ADAPTERS: Record<string, InternalComponentAdapter> = {
   },
 };
 
+function parseInlineStyleDeclarations(
+  cssText: string,
+): Array<[string, string]> {
+  const entries: Array<[string, string]> = [];
+  let current = '';
+  let quote: "'" | '"' | '' = '';
+  let parenDepth = 0;
+
+  const flush = () => {
+    const trimmed = current.trim();
+    current = '';
+    if (!trimmed) return;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0) return;
+    const prop = trimmed.slice(0, colonIdx).trim();
+    const val = trimmed.slice(colonIdx + 1).trim();
+    if (!prop || !val) return;
+    entries.push([prop, val]);
+  };
+
+  for (let i = 0; i < cssText.length; i += 1) {
+    const ch = cssText[i];
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && i + 1 < cssText.length) {
+        i += 1;
+        current += cssText[i];
+      } else if (ch === quote) {
+        quote = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ';' && parenDepth === 0) {
+      flush();
+      continue;
+    }
+    current += ch;
+  }
+  flush();
+  return entries;
+}
+
+function unescapeAttrEntities(value: string): string {
+  return value
+    .replaceAll('&quot;', '"')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&');
+}
+
 export function mergeInlineStyle(
   existingStyleAttrs: string[],
   baseCss: string,
+  sfcCtx?: SfcBuildContext,
+  hint?: string,
+  forceExtract = false,
 ): string[] {
   const result = [...existingStyleAttrs];
   const staticStyleIdx = result.findIndex((a) => a.startsWith('style="'));
+  const prevRaw =
+    staticStyleIdx === -1
+      ? ''
+      : unescapeAttrEntities(result[staticStyleIdx].slice(7, -1).trim());
+
+  const mergedMap = new Map<string, string>();
+  for (const [k, v] of parseInlineStyleDeclarations(baseCss)) {
+    mergedMap.set(k.toLowerCase(), v);
+  }
+  for (const [k, v] of parseInlineStyleDeclarations(prevRaw)) {
+    mergedMap.set(k.toLowerCase(), v);
+  }
+  const mergedEntries = [...mergedMap.entries()];
+
+  if (
+    sfcCtx &&
+    mergedEntries.length > 0 &&
+    (forceExtract || mergedEntries.length >= 2)
+  ) {
+    const className = sfcCtx.extractStyleClass(
+      mergedEntries,
+      hint ?? sfcCtx.currentNodeHint,
+    );
+    if (staticStyleIdx !== -1) {
+      result.splice(staticStyleIdx, 1);
+    }
+    return mergeStaticClass(result, [className]);
+  }
+
   if (staticStyleIdx !== -1) {
     // 已有 style="..." 内容已经过 escapeAttr 转义，仅对新增的 baseCss 做转义后再拼接，避免二次转义
     const prevEscaped = result[staticStyleIdx].slice(7, -1).trim();

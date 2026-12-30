@@ -104,7 +104,7 @@ describe('Edge cases, async action pipelines, multi-forms, accessors & diagnosti
       true,
     );
     expect(projRes.files.some((f) => f.fileName === 'usePageContext.js')).toBe(
-      true,
+      false,
     );
   });
 
@@ -524,18 +524,18 @@ describe('Edge cases, async action pipelines, multi-forms, accessors & diagnosti
       .length;
     expect(paginationCount).toBe(3);
     // Expression pageSize compiles cleanly to a reactive ref + immediate watch instead of :page-size="NaN"
-    expect(res.sfcContent).toContain('const tbl_pg_exprPageSize = ref(10);');
+    expect(res.sfcContent).toContain('const tblPgExprPageSize = ref(10);');
     expect(res.sfcContent).toContain('() => state.pageSize');
-    expect(res.sfcContent).toContain(':page-size="tbl_pg_exprPageSize"');
-    expect(res.sfcContent).toContain(':current-page="tbl_pg_exprCurrentPage"');
+    expect(res.sfcContent).toContain(':page-size="tblPgExprPageSize"');
+    expect(res.sfcContent).toContain(':current-page="tblPgExprCurrentPage"');
     expect(res.sfcContent).toContain(
-      '@current-change="onTbl_pg_exprCurrentChange"',
+      '@current-change="onTblPgExprCurrentChange"',
     );
-    expect(res.sfcContent).toContain('@size-change="onTbl_pg_exprSizeChange"');
+    expect(res.sfcContent).toContain('@size-change="onTblPgExprSizeChange"');
     expect(res.sfcContent).not.toContain(':page-size="NaN"');
     // Numeric string pageSize initializes the reactive ref to the numeric value
-    expect(res.sfcContent).toContain('const tbl_pg_str_numPageSize = ref(20);');
-    expect(res.sfcContent).toContain(':page-size="tbl_pg_str_numPageSize"');
+    expect(res.sfcContent).toContain('const tblPgStrNumPageSize = ref(20);');
+    expect(res.sfcContent).toContain(':page-size="tblPgStrNumPageSize"');
     expect(validateVueSfc(res.sfcContent).ok).toBe(true);
   });
 
@@ -598,7 +598,7 @@ describe('Edge cases, async action pipelines, multi-forms, accessors & diagnosti
     });
 
     expect(res.sfcContent).toContain('dataIndex: "name"');
-    expect(res.sfcContent).toContain('const antd_tbl_non_arrayColumns = [];');
+    expect(res.sfcContent).toContain('const antdTblNonArrayColumns = [];');
     expect(res.sfcContent).toContain("column.key === 'num_slot'");
     expect(res.sfcContent).toContain('数字');
     expect(res.sfcContent).toContain("column.key === 'col_3'");

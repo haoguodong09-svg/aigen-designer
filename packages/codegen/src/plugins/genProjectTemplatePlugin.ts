@@ -1,6 +1,7 @@
 import type { CodegenPlugin } from '@aigen-designer/types';
 
 import { buildAigenIconsCss } from '../adapters/components/aigenIconsCss';
+import { buildUsePageContextModule } from '../compilers/usePageContextTemplate';
 import { createVirtualFile } from '../core/virtualFs';
 
 /**
@@ -227,7 +228,26 @@ body,
         ),
       );
 
-      // 7. README.md
+      // 7. 仅当页面实际引用 usePageContext 时才生成对应 composable
+      const entryFilePath =
+        typeof ctx.shared.entryFile === 'string'
+          ? ctx.shared.entryFile
+          : `src/views/${pageName}.vue`;
+      const pageContent = ctx.getFile(entryFilePath)?.fileContent ?? '';
+      if (pageContent.includes('../composables/usePageContext')) {
+        ctx.addFile(
+          createVirtualFile(
+            `src/composables/usePageContext.${ext}`,
+            buildUsePageContextModule(targetUi, lang),
+            {
+              category: 'composable',
+              language: lang,
+            },
+          ),
+        );
+      }
+
+      // 8. README.md
       ctx.addFile(
         createVirtualFile(
           'README.md',

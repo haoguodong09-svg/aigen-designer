@@ -137,6 +137,8 @@ export interface PageContext {
   find: (id: string) => ComponentFacade | undefined;
   findInstance: (id: string) => any;
   findAll: (id: string) => ComponentFacade[];
+  findInstanceAll: (id: string) => any[];
+  getComponent: (id: string) => ComponentFacade | undefined;
   deepClone: <T>(value: T) => T;
   request: (
     url: string,
@@ -261,6 +263,16 @@ ${confirmImpl}
     return hit ? [hit] : [];
   }
 
+  function findInstanceAll(id${isTs ? ': string' : ''}) {
+    return findAll(id)
+      .map((facade) => facade.getRef?.())
+      .filter(Boolean);
+  }
+
+  function getComponent(id${isTs ? ': string' : ''}) {
+    return find(id);
+  }
+
   async function request(
     url${isTs ? ': string' : ''},
     opts${isTs ? ': { method?: string; body?: unknown; headers?: Record<string, string> } = {}' : ' = {}'},
@@ -325,6 +337,8 @@ ${confirmImpl}
     find,
     findInstance,
     findAll,
+    findInstanceAll,
+    getComponent,
     deepClone: _deepClone,
     request,
     bindMethods${isTs ? ': <T extends Record<string, (...args: any[]) => any>>(rawMethods: T & ThisType<PageContext & T>): T =>' : ': (rawMethods) =>'} {

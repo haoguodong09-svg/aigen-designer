@@ -1,5 +1,6 @@
 import type { PageMethods } from '@aigen-designer/types';
 
+import type { FormScopeIR } from '../core/irNormalizer';
 import type { SfcBuildContext } from '../core/sfcBuildContext';
 
 import { isJSExpressionBinding } from '@aigen-designer/utils';
@@ -10,6 +11,15 @@ import {
   toJsLiteral,
 } from '../core/naming';
 import { compileBoundExpression } from './expressionCompiler';
+import {
+  analyzeDeabstraction,
+  buildComputedVarCode,
+  collectComputedGetterDependencies,
+  desugarMethodToNative,
+  ensureReplaceFormDataHelper,
+  getContextDestructureCandidates,
+  rewriteFunctionExpressionToScript,
+} from './methodDesugarer';
 import { buildInlineUsePageContext } from './usePageContextTemplate';
 
 interface StateAccessorVarShape {
@@ -41,7 +51,7 @@ function extractVarExpressionDeps(
 ): string[] {
   const stripped = expr.replaceAll(/(['"`])(?:\\.|(?!\1)[^\\])*\1/g, '""');
   const deps = new Set<string>();
-  const re = /(?<![.\w$])vars\.([A-Za-z_$][\w$]*)\b/g;
+  const re = /(?<![.\w$])vars\.([a-z_$][\w$]*)\b/gi;
   for (const match of stripped.matchAll(re)) {
     const dep = match[1];
     if (dep && dep !== selfKey && allKeys.has(dep)) {
@@ -485,7 +495,7 @@ function tryNormalizeFunctionExpression(rawCode: string): null | string {
   }
   // 2. 单参数箭头函数: `x => ...` / `async x => ...` -> 转为标准 function 表达式以确保 .bind/.call 可绑定 this
   const singleParamArrow = trimmed.match(
-    /^(async\s+)?([A-Za-z_$][\w$]*)\s*=>([\s\S]*)$/,
+    /^(async\s+)?([a-z_$][\w$]*)\s*=>([\s\S]*)$/i,
   );
   if (singleParamArrow) {
     const asyncKw = singleParamArrow[1] ? 'async ' : '';
@@ -515,7 +525,7 @@ function tryNormalizeFunctionExpression(rawCode: string): null | string {
     }
   }
   // 4. ES6 方法简写（支持默认参数嵌套括号）: `foo(a = fn()) { ... }` / `async foo({ id }) { ... }`
-  const shorthandHead = trimmed.match(/^(async\s+)?([A-Za-z_$][\w$]*)\s*\(/);
+  const shorthandHead = trimmed.match(/^(async\s+)?([a-z_$][\w$]*)\s*\(/i);
   if (shorthandHead) {
     const openIdx = trimmed.indexOf('(');
     const closeIdx = findMatchingParen(trimmed, openIdx);
@@ -671,7 +681,7 @@ function findLexicalOrDelimiterError(code: string): null | string {
 
 function hasLikelyTsSyntax(candidate: string): boolean {
   const fnPrefix = candidate.match(
-    /^(?:async\s+)?function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?/,
+    /^(?:async\s+)?function(?:\s*\*)?(?:\s+[a-z_$][\w$]*)?/i,
   );
   if (fnPrefix) {
     const afterName = skipWsAndComments(candidate, fnPrefix[0].length);
@@ -695,7 +705,7 @@ function hasLikelyTsSyntax(candidate: string): boolean {
       }
     }
   }
-  return /\b(?:as|satisfies)\s+[A-Za-z_$({[]|\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*:\s*[A-Za-z_$({[]|\b(?:interface|type)\s+[A-Za-z_$][\w$]*\b/.test(
+  return /\b(?:as|satisfies)\s+[a-z_$({[]|\b(?:const|let|var)\s+[a-z_$][\w$]*\s*:\s*[a-z_$({[]|\b(?:interface|type)\s+[a-z_$][\w$]*\b/i.test(
     candidate,
   );
 }
@@ -1108,7 +1118,7 @@ function findFunctionBodyStartAfterReturnType(
 
 function hasTrailingTokensAfterFunctionBody(code: string): boolean {
   const head = code.match(
-    /^(?:async\s+)?function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*/,
+    /^(?:async\s+)?function(?:\s*\*)?(?:\s+[a-z_$][\w$]*)?\s*/i,
   );
   if (!head) return false;
   let cursor = skipWsAndComments(code, head[0].length);
@@ -1161,9 +1171,7 @@ function validateMethodExpression(
   // 若原始形态已是函数/箭头表达式，先拒绝顶层逗号复合表达式（如 `() => 1, bar` / `function() {}, bar`）
   // 以及函数体后的多余表达式尾缀（如 `function foo(x) {} + 1` / `function() {} + {}`），
   // 再在对象属性位校验原始表达式。
-  if (
-    /^(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/.test(cleanedRaw)
-  ) {
+  if (/^(?:async\s+)?(?:function\b|\(|[a-z_$][\w$]*\s*=>)/i.test(cleanedRaw)) {
     if (findTopLevelComma(cleanedRaw) !== -1) {
       return {
         code: null,
@@ -1189,7 +1197,7 @@ function validateMethodExpression(
       // 非对象属性位独立表达式（如 ES6 简写 `foo(x) { ... }` 或带 TS 类型签名）继续进入下方检查；
       // 显式排除 `function` / `async` 关键字，防止 `function foo(x) {} + 1` 绕过校验被包进外层函数体
       const shorthandMatch = cleanedRaw.match(
-        /^(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(/,
+        /^(?:async\s+)?([a-z_$][\w$]*)\s*\(/i,
       );
       const isShorthand = Boolean(
         shorthandMatch &&
@@ -1236,35 +1244,90 @@ function validateMethodExpression(
   }
 }
 
+function getFormScopeNameForNode(node: {
+  props?: Record<string, unknown>;
+}): string {
+  return (
+    String(
+      node.props?.name ?? (node as Record<string, unknown>).name ?? 'default',
+    ).trim() || 'default'
+  );
+}
+
+function buildContextDestructureStatement(sfcCtx: SfcBuildContext): string {
+  const names = getContextDestructureCandidates(sfcCtx.usedContextBindings);
+  const lines: string[] = [];
+  if (names.length > 0) {
+    lines.push(`const { ${names.join(', ')} } = ctx;`);
+  }
+  if (sfcCtx.usesDollarFormsAlias) {
+    lines.push('const $forms = forms;');
+  }
+  if (sfcCtx.usesAigenAlias) {
+    lines.push('const aigen = ctx;');
+  }
+  return lines.join('\n');
+}
+
+function buildRawVarsLiteral(
+  varEntries: Array<[string, unknown]>,
+  staticVarsInit: Record<string, unknown>,
+  computedKeys: Set<string>,
+): string {
+  const lines: string[] = [];
+  for (const [key] of varEntries) {
+    if (computedKeys.has(key)) continue;
+    const keyCode = isValidJsIdentifier(key) ? key : JSON.stringify(key);
+    const valueCode = toJsLiteral(staticVarsInit[key], 2);
+    lines.push(`  ${keyCode}: ${valueCode},`);
+  }
+  if (lines.length === 0) return '{}';
+  return `{\n${lines.join('\n')}\n}`;
+}
+
 /**
  * 编译表单状态、pageSchema.vars、统一 usePageContext() 与 pageSchema.methods
  */
 export function compileFormsVarsAndMethods(sfcCtx: SfcBuildContext): void {
   const isTs = sfcCtx.lang === 'ts';
-  sfcCtx.addImport('vue', 'reactive');
+  const methods: PageMethods = sfcCtx.ir.schema.methods ?? {};
 
-  // 1. 生成每个表单作用域的 reactive 数据对象
-  const scopeEntries = [...sfcCtx.ir.formScopes.values()];
-  const formMapEntries: string[] = [];
-
-  for (const scope of scopeEntries) {
-    const initLiteral = toJsLiteral(scope.initialData, 0);
-    const typeAnn = isTs ? '<Record<string, any>>' : '';
-    sfcCtx.addState(
-      `formData:${scope.scopeName}`,
-      `const ${scope.dataVarName} = reactive${typeAnn}(${initLiteral});`,
-    );
-    const keyCode = isValidJsIdentifier(scope.scopeName)
-      ? scope.scopeName
-      : JSON.stringify(scope.scopeName);
-    formMapEntries.push(`  ${keyCode}: ${scope.dataVarName},`);
+  // 1. 先完成页面方法语法校验，再执行 Tier 1/Tier 2 静态可降级分析
+  const validMethods: Array<{ expr: string; name: string }> = [];
+  for (const [name, def] of Object.entries(methods)) {
+    if (!isValidJsIdentifier(name)) {
+      sfcCtx.addDiagnostic({
+        code: 'INVALID_METHOD_NAME',
+        level: 'warning',
+        message: `页面方法名 "${name}" 不是合法的 JS 标识符，已跳过编译`,
+      });
+      continue;
+    }
+    if (!def || def.type !== 'JSFunction' || typeof def.value !== 'string') {
+      continue;
+    }
+    const checked = validateMethodExpression(name, def.value, sfcCtx.lang);
+    if (checked.code === null) {
+      sfcCtx.addDiagnostic({
+        code: 'INVALID_METHOD_SYNTAX',
+        level: 'warning',
+        message: `页面方法 "${name}" 语法校验失败，已跳过编译：${checked.error}`,
+      });
+      continue;
+    }
+    validMethods.push({ expr: checked.code, name });
   }
 
-  const formsTypeAnn = isTs ? ': Record<string, Record<string, any>>' : '';
-  sfcCtx.addState(
-    'forms:map',
-    `const forms${formsTypeAnn} = {\n${formMapEntries.join('\n')}\n};`,
-  );
+  const validMethodNames = new Set(validMethods.map((method) => method.name));
+  const analysis = analyzeDeabstraction(sfcCtx, {
+    methodNames: validMethodNames,
+  });
+  const isTier1 = analysis.tier === 1;
+  if (isTier1) {
+    for (const method of validMethods) {
+      sfcCtx.nameAllocator.reserve(method.name);
+    }
+  }
 
   // 2. Kahn 拓扑排序编译 pageSchema.vars
   const rawVars = sfcCtx.ir.schema.vars ?? {};
@@ -1280,7 +1343,7 @@ export function compileFormsVarsAndMethods(sfcCtx: SfcBuildContext): void {
   );
 
   const staticVarsInit: Record<string, unknown> = {};
-  const exprVarAssignments: Array<{ expr: string; key: string }> = [];
+  const exprVarSources: Array<{ binding: unknown; key: string }> = [];
   const getterAccessors: Array<{ code: string; key: string }> = [];
   const setterAccessors: Array<{ code: string; key: string }> = [];
 
@@ -1288,16 +1351,10 @@ export function compileFormsVarsAndMethods(sfcCtx: SfcBuildContext): void {
     const rawDefault = unwrapVarDefault(rawDef);
     if (isJSExpressionBinding(rawDefault)) {
       staticVarsInit[key] = undefined;
-      exprVarAssignments.push({
-        expr: compileBoundExpression(rawDefault, sfcCtx, {
-          formDataVar: 'formData',
-        }),
-        key,
-      });
+      exprVarSources.push({ binding: rawDefault, key });
     } else {
       staticVarsInit[key] = rawDefault;
     }
-
     if (isStateAccessorVar(rawDef)) {
       if (rawDef.accessor.getter?.value) {
         getterAccessors.push({ code: rawDef.accessor.getter.value, key });
@@ -1308,24 +1365,26 @@ export function compileFormsVarsAndMethods(sfcCtx: SfcBuildContext): void {
     }
   }
 
-  const varsTypeAnn = isTs ? '<Record<string, any>>' : '';
-  sfcCtx.addState(
-    'vars:raw',
-    `const rawVars = reactive${varsTypeAnn}(${toJsLiteral(staticVarsInit, 0)});`,
-  );
-
-  // 3. 引入或内联统一工程化模板 usePageContext()
-  if (sfcCtx.mode === 'project') {
-    sfcCtx.addImport('../composables/usePageContext', 'usePageContext');
-  } else {
-    const inlineCtx = buildInlineUsePageContext(sfcCtx.targetUi, sfcCtx.lang);
-    for (const imp of inlineCtx.imports) {
-      sfcCtx.addImport(imp.source, { named: imp.named });
+  // 3. 校验 getter/setter，并最终确定只读纯 computed 变量集合
+  const candidateComputed = new Set(sfcCtx.computedVarNames);
+  const validGetters: Array<{ fnExpr: string; key: string }> = [];
+  sfcCtx.computedVarNames.clear();
+  for (const { code, key } of getterAccessors) {
+    const checked = validateMethodExpression(`get_${key}`, code, sfcCtx.lang);
+    if (checked.code === null) {
+      sfcCtx.addDiagnostic({
+        code: 'INVALID_METHOD_SYNTAX',
+        level: 'warning',
+        message: `变量 "${key}" 的 accessor.getter 语法校验失败，已跳过编译：${checked.error}`,
+      });
+      continue;
     }
-    sfcCtx.addStatement('inline:usePageContext', inlineCtx.code, 'helpers');
+    validGetters.push({ fnExpr: checked.code, key });
+    if (candidateComputed.has(key)) {
+      sfcCtx.computedVarNames.add(key);
+    }
   }
 
-  // setter 拦截器表
   let varSettersOption = '';
   if (setterAccessors.length > 0) {
     const setterLines: string[] = [];
@@ -1349,103 +1408,218 @@ export function compileFormsVarsAndMethods(sfcCtx: SfcBuildContext): void {
     }
   }
 
-  sfcCtx.addStatement(
-    'pageContext:init',
-    `const ctx = usePageContext({\n  formData,\n  forms,\n  vars: rawVars${varSettersOption},\n});\nconst { vars, state, find, findInstance, $confirm, emitEvent, onEvent, getVar, setVar, deepClone } = ctx;\nconst $forms = forms;\nconst aigen = ctx;`,
-    'context',
-  );
-
-  // 4. 表达式初值按拓扑顺序求值（放在 ctx/vars 初始化之后，确保依赖链路依次就绪）
-  if (exprVarAssignments.length > 0) {
-    const assignLines = exprVarAssignments.map(
-      ({ expr, key }) => `${buildMemberAccess('rawVars', key)} = ${expr};`,
+  // 4. 生成表单作用域 data 与 forms 映射
+  sfcCtx.addImport('vue', 'reactive');
+  const scopeEntries = [...sfcCtx.ir.formScopes.values()];
+  const generatedScopes: FormScopeIR[] = [];
+  if (isTier1) {
+    const defaultScope = sfcCtx.ir.formScopes.get('default');
+    const hasDefaultFormNode = [...sfcCtx.ir.nodeById.values()].some(
+      (meta) =>
+        meta.node.type === 'form' &&
+        getFormScopeNameForNode(meta.node) === 'default',
     );
+    const defaultNeeded =
+      Boolean(defaultScope) &&
+      (Object.keys(defaultScope?.initialData ?? {}).length > 0 ||
+        hasDefaultFormNode ||
+        sfcCtx.needsDefaultFormData ||
+        sfcCtx.usedFormScopeNames.has('default'));
+    if (defaultScope && defaultNeeded) generatedScopes.push(defaultScope);
+    for (const scope of scopeEntries) {
+      if (scope.scopeName !== 'default') generatedScopes.push(scope);
+    }
+  }
+  if (!isTier1) generatedScopes.push(...scopeEntries);
+
+  const formMapEntries: string[] = [];
+  for (const scope of generatedScopes) {
+    const initLiteral = toJsLiteral(scope.initialData, 0);
+    const typeAnn = isTs ? '<Record<string, any>>' : '';
+    sfcCtx.addState(
+      `formData:${scope.scopeName}`,
+      `const ${scope.dataVarName} = reactive${typeAnn}(${initLiteral});`,
+    );
+    const keyCode = isValidJsIdentifier(scope.scopeName)
+      ? scope.scopeName
+      : JSON.stringify(scope.scopeName);
+    formMapEntries.push(`  ${keyCode}: ${scope.dataVarName},`);
+  }
+
+  const shouldEmitFormsMap = isTier1 ? sfcCtx.needsFormsMap : true;
+  if (shouldEmitFormsMap) {
+    const formsTypeAnn = isTs ? ': Record<string, Record<string, any>>' : '';
+    const formsBody =
+      formMapEntries.length > 0 ? `{\n${formMapEntries.join('\n')}\n}` : '{}';
+    sfcCtx.addState('forms:map', `const forms${formsTypeAnn} = ${formsBody};`);
+  }
+
+  // 5. 生成 vars（Tier 1 直接 reactive，Tier 2 保留 rawVars + Proxy）
+  const varsTypeAnn = isTs ? '<Record<string, any>>' : '';
+  if (isTier1) {
+    const initEntries: Record<string, unknown> = {};
+    for (const [key] of varEntries) {
+      if (sfcCtx.computedVarNames.has(key)) continue;
+      initEntries[key] = staticVarsInit[key];
+    }
+    sfcCtx.addState(
+      'vars:reactive',
+      `const vars = reactive${varsTypeAnn}(${toJsLiteral(initEntries, 0)});`,
+    );
+  }
+  if (!isTier1) {
+    const rawVarsLiteral = buildRawVarsLiteral(
+      varEntries,
+      staticVarsInit,
+      sfcCtx.computedVarNames,
+    );
+    sfcCtx.addState(
+      'vars:raw',
+      `const rawVars = reactive${varsTypeAnn}(${rawVarsLiteral});`,
+    );
+  }
+
+  // 6. Tier 2 引入或内联 usePageContext()；Tier 1 彻底跳过
+  if (!isTier1) {
+    if (sfcCtx.mode === 'project') {
+      sfcCtx.addImport('../composables/usePageContext', 'usePageContext');
+    } else {
+      const inlineCtx = buildInlineUsePageContext(sfcCtx.targetUi, sfcCtx.lang);
+      for (const imp of inlineCtx.imports) {
+        sfcCtx.addImport(imp.source, { named: imp.named });
+      }
+      sfcCtx.addStatement('inline:usePageContext', inlineCtx.code, 'helpers');
+    }
+    sfcCtx.addStatement(
+      'pageContext:create',
+      `const ctx = usePageContext({\n  formData,\n  forms,\n  vars: rawVars${varSettersOption},\n});`,
+      'context',
+    );
+  }
+
+  // 7. vars JSExpression 初值按拓扑顺序求值
+  if (exprVarSources.length > 0) {
+    const targetRoot = isTier1 ? 'vars' : 'rawVars';
+    const assignLines = exprVarSources.map(({ binding, key }) => {
+      const expr = compileBoundExpression(binding, sfcCtx, {
+        formDataVar: 'formData',
+        inTemplate: false,
+      });
+      return `${buildMemberAccess(targetRoot, key)} = ${expr};`;
+    });
     sfcCtx.addStatement('vars:exprInit', assignLines.join('\n'), 'contextInit');
   }
 
-  // 5. 编译 accessor.getter -> sync watchEffect（防自重入）
-  if (getterAccessors.length > 0) {
-    const validGetters: Array<{ fnExpr: string; key: string }> = [];
-    for (const { code, key } of getterAccessors) {
-      const checked = validateMethodExpression(`get_${key}`, code, sfcCtx.lang);
-      if (checked.code === null) {
-        sfcCtx.addDiagnostic({
-          code: 'INVALID_METHOD_SYNTAX',
-          level: 'warning',
-          message: `变量 "${key}" 的 accessor.getter 语法校验失败，已跳过编译：${checked.error}`,
-        });
-        continue;
-      }
-      validGetters.push({ fnExpr: checked.code, key });
+  // 8. accessor.getter：纯只读变量直出 computed()，其余沿用 sync watchEffect
+  for (const key of sfcCtx.computedVarNames) {
+    sfcCtx.nameAllocator.reserve(key);
+  }
+  const nonPureGetters: Array<{ fnExpr: string; key: string }> = [];
+  const pureGetters: Array<{ fnExpr: string; key: string }> = [];
+  for (const getter of validGetters) {
+    const isPure = sfcCtx.computedVarNames.has(getter.key);
+    const bucket = isPure ? pureGetters : nonPureGetters;
+    bucket.push(getter);
+  }
+  const pureByKey = new Map<string, { fnExpr: string; key: string }>();
+  for (const getter of pureGetters) {
+    pureByKey.set(getter.key, getter);
+  }
+  const orderedPure: Array<{ fnExpr: string; key: string }> = [];
+  const visited = new Set<string>();
+  const visitPure = (key: string): void => {
+    if (visited.has(key)) return;
+    visited.add(key);
+    const getter = pureByKey.get(key);
+    if (!getter) return;
+    const deps = collectComputedGetterDependencies(getter.fnExpr);
+    for (const dep of deps) {
+      if (pureByKey.has(dep)) visitPure(dep);
     }
-    if (validGetters.length > 0) {
-      sfcCtx.addImport('vue', 'watchEffect');
-      for (const { fnExpr, key } of validGetters) {
-        const guardVar = sfcCtx.nameAllocator.allocate(
-          `_computing_${key}`,
-          '_computingVar',
-        );
-        const targetExpr = buildMemberAccess('rawVars', key);
-        sfcCtx.addStatement(
-          `vars:getter:${key}`,
-          `let ${guardVar} = false;\nwatchEffect(\n  () => {\n    if (${guardVar}) return;\n    ${guardVar} = true;\n    try {\n      const nextVal = (${fnExpr}).call(ctx);\n      if (!Object.is(${targetExpr}, nextVal)) {\n        ${targetExpr} = nextVal;\n      }\n    } finally {\n      ${guardVar} = false;\n    }\n  },\n  { flush: 'sync' },\n);`,
-          'watchers',
-        );
-      }
+    orderedPure.push(getter);
+  };
+  for (const getter of pureGetters) visitPure(getter.key);
+
+  for (const getter of orderedPure) {
+    const built = buildComputedVarCode(getter.key, getter.fnExpr, sfcCtx);
+    if (!built) {
+      sfcCtx.computedVarNames.delete(getter.key);
+      nonPureGetters.push(getter);
+      continue;
+    }
+    sfcCtx.addStatement(`vars:computed:${getter.key}`, built.code, 'computed');
+    if (!isTier1) {
+      sfcCtx.addStatement(
+        `vars:computedBridge:${getter.key}`,
+        `Object.defineProperty(rawVars, ${JSON.stringify(getter.key)}, {\n  enumerable: true,\n  get: () => ${getter.key}.value,\n});`,
+        'computed',
+      );
     }
   }
-
-  // 6. 编译 pageSchema.methods -> 统一通过 ctx.bindMethods(...) 绑定
-  const methods: PageMethods = sfcCtx.ir.schema.methods ?? {};
-  const validMethods: Array<{ expr: string; name: string }> = [];
-
-  for (const [name, def] of Object.entries(methods)) {
-    if (!isValidJsIdentifier(name)) {
-      sfcCtx.addDiagnostic({
-        code: 'INVALID_METHOD_NAME',
-        level: 'warning',
-        message: `页面方法名 "${name}" 不是合法的 JS 标识符，已跳过编译`,
-      });
-      continue;
+  if (nonPureGetters.length > 0) {
+    sfcCtx.addImport('vue', 'watchEffect');
+    for (const { fnExpr, key } of nonPureGetters) {
+      const guardVar = sfcCtx.nameAllocator.allocate(
+        `_computing_${key}`,
+        '_computingVar',
+      );
+      const targetExpr = buildMemberAccess(isTier1 ? 'vars' : 'rawVars', key);
+      let getterCall = `(${fnExpr}).call(ctx)`;
+      if (isTier1) {
+        const rewritten = rewriteFunctionExpressionToScript(fnExpr, sfcCtx);
+        getterCall = `(${rewritten.code})()`;
+      }
+      sfcCtx.addStatement(
+        `vars:getter:${key}`,
+        `let ${guardVar} = false;\nwatchEffect(\n  () => {\n    if (${guardVar}) return;\n    ${guardVar} = true;\n    try {\n      const nextVal = ${getterCall};\n      if (!Object.is(${targetExpr}, nextVal)) {\n        ${targetExpr} = nextVal;\n      }\n    } finally {\n      ${guardVar} = false;\n    }\n  },\n  { flush: 'sync' },\n);`,
+        'watchers',
+      );
     }
-    if (!def || def.type !== 'JSFunction' || typeof def.value !== 'string') {
-      continue;
-    }
-    const checked = validateMethodExpression(name, def.value, sfcCtx.lang);
-    if (checked.code === null) {
-      sfcCtx.addDiagnostic({
-        code: 'INVALID_METHOD_SYNTAX',
-        level: 'warning',
-        message: `页面方法 "${name}" 语法校验失败，已跳过编译：${checked.error}`,
-      });
-      continue;
-    }
-    validMethods.push({
-      expr: checked.code,
-      name,
-    });
   }
-
-  if (validMethods.length > 0) {
+  // 9. pageSchema.methods：Tier 1 顶层具名函数，Tier 2 沿用 ctx.bindMethods
+  if (isTier1) {
+    for (const { expr, name } of validMethods) {
+      const desugared = desugarMethodToNative(name, expr, sfcCtx);
+      sfcCtx.topLevelMethodNames.add(name);
+      sfcCtx.addStatement(`method:${name}`, desugared.code, 'methods');
+    }
+  } else if (validMethods.length > 0) {
     const reservedTopLevel = new Set([
       '$confirm',
       '$forms',
       'aigen',
+      'computed',
+      'confirmAction',
       'ctx',
       'deepClone',
+      'ElMessage',
+      'ElMessageBox',
       'emitEvent',
       'find',
+      'findAll',
       'findInstance',
+      'findInstanceAll',
       'formData',
       'forms',
       'funcs',
+      'getComponent',
       'getVar',
+      'message',
+      'Modal',
+      'nextTick',
       'onEvent',
+      'onMounted',
       'rawVars',
+      'reactive',
+      'ref',
+      'replaceFormData',
+      'request',
       'setVar',
       'state',
       'usePageContext',
       'vars',
+      'watch',
+      'watchEffect',
     ]);
     for (const scope of sfcCtx.ir.formScopes.values()) {
       reservedTopLevel.add(scope.dataVarName);
@@ -1485,12 +1659,24 @@ export function compileFormsVarsAndMethods(sfcCtx: SfcBuildContext): void {
  * 将已收集的组件 ref / 表单 / 弹窗门面注册进 `ctx.registerComponent(...)`
  * 保证 `this.find(id).validate()/resetData()/open()/close()/setAttr()/getValue()` 等方法 100% 可用
  */
+export function emitContextDestructure(sfcCtx: SfcBuildContext): void {
+  if (sfcCtx.deabstractionTier === 1) return;
+  const statement = buildContextDestructureStatement(sfcCtx);
+  if (!statement) return;
+  sfcCtx.addStatement('pageContext:destructure', statement, 'context');
+}
+
 export function emitNodeFacadeRegistrations(sfcCtx: SfcBuildContext): void {
+  if (sfcCtx.deabstractionTier === 1) return;
   if (sfcCtx.nodeFacades.size === 0) return;
   const isTs = sfcCtx.lang === 'ts';
 
   const lines: string[] = [];
   for (const spec of sfcCtx.nodeFacades.values()) {
+    const needed =
+      sfcCtx.facadeNodeIds.has(spec.id) ||
+      (spec.alias !== undefined && sfcCtx.facadeNodeIds.has(spec.alias));
+    if (!needed) continue;
     const attrVar = sfcCtx.getDynamicAttrVar(spec.id);
     const fieldAccess =
       spec.field && spec.formDataVar
@@ -1515,6 +1701,7 @@ export function emitNodeFacadeRegistrations(sfcCtx: SfcBuildContext): void {
         sfcCtx.targetUi === 'antd'
           ? `async () => (${spec.refVar}.value?.validateFields ? await ${spec.refVar}.value.validateFields() : ${spec.formDataVar})`
           : `async () => { await ${spec.refVar}.value?.validate?.(); return ${spec.formDataVar}; }`;
+      const replaceHelper = ensureReplaceFormDataHelper(sfcCtx);
 
       facadeProps.push(
         `  validate: ${validateCall},`,
@@ -1522,8 +1709,8 @@ export function emitNodeFacadeRegistrations(sfcCtx: SfcBuildContext): void {
         `  resetFields: () => ${spec.refVar}.value?.resetFields?.(),`,
         `  resetData: () => { ${spec.refVar}.value?.resetFields?.(); },`,
         `  getData: () => ${spec.formDataVar},`,
-        `  setData: (data${isTs ? ': Record<string, unknown>' : ''}, opts${isTs ? '?: { replace?: boolean }' : ''}) => { if (opts?.replace) { Object.keys(${spec.formDataVar}).forEach((k) => { if (!(k in data)) delete ${spec.formDataVar}[k]; }); } Object.assign(${spec.formDataVar}, data); },`,
-        `  replaceData: (data${isTs ? ': Record<string, unknown>' : ''}) => { Object.keys(${spec.formDataVar}).forEach((k) => { if (!(k in data)) delete ${spec.formDataVar}[k]; }); Object.assign(${spec.formDataVar}, data); },`,
+        `  setData: (data${isTs ? ': Record<string, unknown>' : ''}, opts${isTs ? '?: { replace?: boolean }' : ''}) => { if (opts?.replace) { ${replaceHelper}(${spec.formDataVar}, data); return; } Object.assign(${spec.formDataVar}, data); },`,
+        `  replaceData: (data${isTs ? ': Record<string, unknown>' : ''}) => { ${replaceHelper}(${spec.formDataVar}, data); },`,
       );
     }
 
@@ -1610,5 +1797,6 @@ export function emitNodeFacadeRegistrations(sfcCtx: SfcBuildContext): void {
     );
   }
 
+  if (lines.length === 0) return;
   sfcCtx.addStatement('facades:register', lines.join('\n'), 'facades');
 }

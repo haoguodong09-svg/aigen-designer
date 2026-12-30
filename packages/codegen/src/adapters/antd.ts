@@ -594,7 +594,9 @@ function renderAntdTable(
       node,
       initialKeys,
     );
-    const selectedRowsVar = ctx.sfcCtx.ensureTableSelectedRowsVar(node);
+    const selectedRowsVar = ctx.sfcCtx.needsSelectedRowsTracking
+      ? ctx.sfcCtx.ensureTableSelectedRowsVar(node)
+      : undefined;
     if (
       isJSExpressionBinding(rawSelectedKeys) ||
       isFormulaExpressionModel(rawSelectedKeys)
@@ -606,15 +608,19 @@ function renderAntdTable(
         {
           formDataVar: ctx.formDataVar,
           inTableCell: ctx.inTableCell,
+          inTemplate: false,
         },
       );
-      let syncRowsLine = `\n      ${selectedRowsVar}.value = [];`;
-      if (dataExpr) {
-        const helperName = ctx.sfcCtx.ensureCollectRowsByKeysHelper();
-        const childrenArg = childrenKey
-          ? `, ${JSON.stringify(childrenKey)}`
-          : '';
-        syncRowsLine = `\n      ${selectedRowsVar}.value = ${helperName}(${dataExpr}, ${selectedKeysVar}.value, ${JSON.stringify(String(rowKey))}${childrenArg});`;
+      let syncRowsLine = '';
+      if (selectedRowsVar) {
+        syncRowsLine = `\n      ${selectedRowsVar}.value = [];`;
+        if (dataExpr) {
+          const helperName = ctx.sfcCtx.ensureCollectRowsByKeysHelper();
+          const childrenArg = childrenKey
+            ? `, ${JSON.stringify(childrenKey)}`
+            : '';
+          syncRowsLine = `\n      ${selectedRowsVar}.value = ${helperName}(${dataExpr}, ${selectedKeysVar}.value, ${JSON.stringify(String(rowKey))}${childrenArg});`;
+        }
       }
       ctx.sfcCtx.addStatement(
         `tableSelectedKeysWatch:${selectedKeysVar}`,
@@ -636,6 +642,7 @@ function renderAntdTable(
         const valCode = compileDeepValueToExpression(v, ctx.sfcCtx, {
           formDataVar: ctx.formDataVar,
           inTableCell: ctx.inTableCell,
+          inTemplate: false,
         });
         return `  ${keyCode}: ${valCode},`;
       })
@@ -673,7 +680,7 @@ function renderAntdTable(
 
     ctx.sfcCtx.addStatement(
       `tableRowSelection:${rowSelVar}`,
-      `const ${rowSelVar} = computed${isTs ? '<any>' : ''}(() => ({\n${restEntriesCode ? `${restEntriesCode}\n` : ''}  selectedRowKeys: ${selectedKeysVar}.value,\n  onChange: (keys${isTs ? ': Array<string | number>' : ''}, rows${isTs ? ': any[]' : ''}) => {\n    ${selectedKeysVar}.value = keys;\n    ${selectedRowsVar}.value = rows;${forwardCall}\n  },\n}));`,
+      `const ${rowSelVar} = computed${isTs ? '<any>' : ''}(() => ({\n${restEntriesCode ? `${restEntriesCode}\n` : ''}  selectedRowKeys: ${selectedKeysVar}.value,\n  onChange: (keys${isTs ? ': Array<string | number>' : ''}, rows${isTs ? ': any[]' : ''}) => {\n    ${selectedKeysVar}.value = keys;${selectedRowsVar ? `\n    ${selectedRowsVar}.value = rows;` : ''}${forwardCall}\n  },\n}));`,
       'computed',
     );
     attrs.push(`:row-selection="${rowSelVar}"`);
@@ -945,8 +952,10 @@ export function createAntdAdapters(
         formDataVar: ctx.formDataVar,
         inTableCell: ctx.inTableCell,
       });
+      const exclude = new Set(['text']);
+      if (p.type === 'default') exclude.add('type');
       const extraAttrs = serializePropsObject(p, ctx.sfcCtx, {
-        exclude: new Set(['text']),
+        exclude,
         formDataVar: ctx.formDataVar,
         inTableCell: ctx.inTableCell,
       });

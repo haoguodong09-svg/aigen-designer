@@ -1,7 +1,6 @@
 import type { CodegenPlugin } from '@aigen-designer/types';
 
 import { assemblePageSfc } from '../compilers/sfcAssembler';
-import { buildUsePageContextModule } from '../compilers/usePageContextTemplate';
 import { createVirtualFile } from '../core/virtualFs';
 
 /**
@@ -43,18 +42,6 @@ export function createGenPagePlugin(): CodegenPlugin {
       );
 
       if (mode === 'project') {
-        const ext = lang === 'ts' ? 'ts' : 'js';
-        ctx.addFile(
-          createVirtualFile(
-            `src/composables/usePageContext.${ext}`,
-            buildUsePageContextModule(targetUi, lang),
-            {
-              category: 'composable',
-              language: lang,
-            },
-          ),
-        );
-
         for (const compFile of assembled.localComponents) {
           ctx.addFile(compFile);
         }

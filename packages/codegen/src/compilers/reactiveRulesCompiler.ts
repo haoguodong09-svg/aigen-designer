@@ -215,12 +215,14 @@ export function compileReactiveRules(sfcCtx: SfcBuildContext): {
             ? 'undefined'
             : compileBoundExpression(rule.effects[effectKey], sfcCtx, {
                 formDataVar,
+                inTemplate: false,
               });
         const elseExpr =
           fallback?.[effectKey] === undefined
             ? 'undefined'
             : compileBoundExpression(fallback[effectKey], sfcCtx, {
                 formDataVar,
+                inTemplate: false,
               });
 
         if (rule.condition) {
@@ -258,6 +260,7 @@ export function compileReactiveRules(sfcCtx: SfcBuildContext): {
           );
           const elseExpr = compileBoundExpression(fallback[effectKey], sfcCtx, {
             formDataVar,
+            inTemplate: false,
           });
           lines.push(`if (!(${condExpr})) {\n  result = ${elseExpr};\n}`);
         }
@@ -268,7 +271,7 @@ export function compileReactiveRules(sfcCtx: SfcBuildContext): {
           const thenExpr = compileBoundExpression(
             rule.effects[effectKey],
             sfcCtx,
-            { formDataVar },
+            { formDataVar, inTemplate: false },
           );
           if (rule.condition) {
             const condExpr = compileConditionGroup(
@@ -308,6 +311,7 @@ export function compileReactiveRules(sfcCtx: SfcBuildContext): {
     const targetAccess = buildMemberAccess(formDataVar, targetFieldPath);
     const valExpr = compileBoundExpression(rule.effects.computedValue, sfcCtx, {
       formDataVar,
+      inTemplate: false,
     });
     const isExpr =
       isJSExpressionBinding(rule.effects.computedValue) ||

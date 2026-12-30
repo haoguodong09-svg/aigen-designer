@@ -56,6 +56,26 @@ function compileRootLookup(
  * 3. 若 <formName>.<subPath> 命中已声明的具名表单 -> forms.<formName>.<subPath>
  * 4. 无前缀 -> 优先读取 formDataVar，仅当 !== undefined 时遮蔽 vars
  */
+function buildVarsLookup(sfcCtx: SfcBuildContext, subPath: string): string {
+  const trimmed = subPath.trim();
+  if (trimmed) {
+    const headMatch = /^[a-z_$][\w$]*/i.exec(trimmed);
+    if (headMatch && sfcCtx.computedVarNames.has(headMatch[0])) {
+      const head = headMatch[0];
+      const rest = trimmed.slice(head.length);
+      if (!rest) return `${head}.value`;
+      if (rest.startsWith('.')) {
+        return buildOptionalMemberAccess(`${head}.value`, rest.slice(1));
+      }
+      if (rest.startsWith('[')) {
+        return buildOptionalMemberAccess(`${head}.value`, rest);
+      }
+    }
+  }
+  sfcCtx.usedContextBindings.add('vars');
+  return buildOptionalMemberAccess('vars', trimmed);
+}
+
 function compileFieldLookup(
   field: string,
   sfcCtx: SfcBuildContext,
@@ -76,11 +96,14 @@ function compileFieldLookup(
     if (matched !== null) return matched;
   }
 
+  if (clean === '$vars' || clean === 'vars') {
+    return buildVarsLookup(sfcCtx, '');
+  }
   if (clean.startsWith('$vars.')) {
-    return buildOptionalMemberAccess('vars', clean.slice(6));
+    return buildVarsLookup(sfcCtx, clean.slice(6));
   }
   if (clean.startsWith('vars.')) {
-    return buildOptionalMemberAccess('vars', clean.slice(5));
+    return buildVarsLookup(sfcCtx, clean.slice(5));
   }
   if (clean.startsWith('$formData.')) {
     return buildOptionalMemberAccess(formDataVar, clean.slice(10));
@@ -112,7 +135,7 @@ function compileFieldLookup(
   }
 
   const formAccess = buildOptionalMemberAccess(formDataVar, clean);
-  const varAccess = buildOptionalMemberAccess('vars', clean);
+  const varAccess = buildVarsLookup(sfcCtx, clean);
   return `(${formAccess} !== undefined ? ${formAccess} : ${varAccess})`;
 }
 

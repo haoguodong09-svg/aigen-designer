@@ -207,6 +207,7 @@ export function buildSystemPrompt(input: BuildPromptInput): string {
     '- 根节点为 `{ id: "root", type: "page", label: "页面", children: [] }`，禁止删除 `root`。',
     '- **事件绑定须用顶层 `node.on`（严禁 `node.events`）**，值为动作数组 `ActionsModel[]`；调 `methods` 须写 `{ "type": "custom", "methodName": "方法名" }`，合法 `type` 仅限 `"component" | "custom" | "public" | "api" | "event" | "navigate"`。',
     '- **严禁 Vue `{{ }}` 模板语法**；动态属性须用 `{ "type": "JSExpression", "value": "vars.xxx" }`。',
+    '- 现代代码底线：`methods` 用 `const/let` + `async/await`（禁 `var self = this`）；`JSExpression` 禁嵌套三元；`vars` 空串用 `""`（禁 `\'""\'`）。',
     '- `schema-patch` 模式下优先向 `/schemas/0/children/-` 插入完整容器节点；遵守组件 `parents`/`children` 白名单与 `slots` 约束。',
   ].join('\n');
 

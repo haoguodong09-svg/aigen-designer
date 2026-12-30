@@ -142,9 +142,9 @@ describe('Header extension points & Codegen UI modal integration', () => {
     expect(modalWrapper.find('.aigen-cg-config').exists()).toBe(true);
     expect(modalWrapper.find('.aigen-cg-explorer').exists()).toBe(true);
     expect(modalWrapper.find('.aigen-cg-viewer').exists()).toBe(true);
-    // 自动识别 Ant Design Vue 且工程模式抽离 ColorPicker.vue
+    // 自动识别 Ant Design Vue 且工程模式抽离 ColorPicker.vue（Tier 1 纯净页不生成 usePageContext.ts）
     expect(modalWrapper.text()).toContain('ColorPicker.vue');
-    expect(modalWrapper.text()).toContain('usePageContext.ts');
+    expect(modalWrapper.text()).not.toContain('usePageContext.ts');
 
     // 文件树搜索过滤
     const searchInput = modalWrapper.find('.aigen-cg-explorer__search-input');

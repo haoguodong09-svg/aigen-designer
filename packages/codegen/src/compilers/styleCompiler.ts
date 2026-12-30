@@ -33,7 +33,11 @@ function hasNestedExpression(val: unknown): boolean {
 export function compileStyleAttr(
   rawStyle: unknown,
   sfcCtx: SfcBuildContext,
-  options: { formDataVar?: string; inTableCell?: boolean } = {},
+  options: {
+    formDataVar?: string;
+    hint?: string;
+    inTableCell?: boolean;
+  } = {},
 ): string {
   if (!rawStyle) return '';
   if (isJSExpressionBinding(rawStyle) || isFormulaExpressionModel(rawStyle)) {
@@ -52,6 +56,13 @@ export function compileStyleAttr(
     if (hasNestedExpression(rawStyle)) {
       const expr = compileDeepValueToExpression(rawStyle, sfcCtx, options);
       return `:style="${escapeExprAttr(expr)}"`;
+    }
+    if (entries.length >= 2) {
+      const className = sfcCtx.extractStyleClass(
+        entries,
+        options.hint ?? sfcCtx.currentNodeHint,
+      );
+      return `class="${escapeAttr(className)}"`;
     }
     const cssText = entries
       .map(([k, v]) => `${toKebabCase(k)}: ${String(v)}`)
@@ -101,10 +112,12 @@ export function compilePageStyleBlock(
   cssText: string | undefined,
   sfcCtx: SfcBuildContext,
 ): string {
-  const trimmed = (cssText ?? '').trim();
-  if (!trimmed) return '';
+  const pageCss = (cssText ?? '').trim();
+  const extractedCss = sfcCtx.renderExtractedCss().trim();
+  const combined = [pageCss, extractedCss].filter(Boolean).join('\n\n');
+  if (!combined) return '';
   // 转义 </style 防止恶意 CSS 提前闭合 SFC 的 <style> 标签
-  const safeCss = trimmed.replaceAll(
+  const safeCss = combined.replaceAll(
     /<\/(style)(?=[\s/>]|$)/gi,
     String.raw`<\/$1`,
   );

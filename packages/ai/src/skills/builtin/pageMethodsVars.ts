@@ -17,6 +17,7 @@ export const PAGE_METHODS_VARS_SKILL: SkillDefinition = {
     '  }',
     '  ```',
     '- `upsert_var` 初值请传真实 JSON 类型（`0`、`null`、`false`），不要传 `"0"` / `"null"` 字符串。',
+    '- **空字符串初值请直接写 `""`，严禁双重引号 `\'""\'` 或 `"\'\'"`**（否则会得到包含引号的脏字符串，绑定回显异常）。',
     '',
     '#### 二、页面方法 `methods` 运行时 `this` 上下文',
     '- **可用 API**：',
@@ -28,6 +29,7 @@ export const PAGE_METHODS_VARS_SKILL: SkillDefinition = {
     '  - `this.pluginManager`、`this.publicMethods`',
     '  - `this.state`（跨页面全局非响应式服务对象 `pluginManager.global`，仅承载全局服务而不存放页面变量；**全局轻提示请统一使用 `this.state.$message?.success/info/warning/error("...")`**，与出码模板 `usePageContextTemplate.ts` 一致）',
     '  - `await this.$confirm({ title, content, danger: true })`（亦等价于 `this.state.$confirm(...)`；**统一 Promise 确认弹窗**：返回 `Promise<boolean>`，所有行删除/批量删除操作须先 `const ok = await this.$confirm({ title: "确认删除", content: "...", danger: true }); if (!ok) return;`）',
+    '- **现代 ES2020+ 工程风格约束**：统一使用 `const / let`、`async / await + try / catch`、对象展开 `{ ...a, ...b }`、`Array.includes()`；**严禁**使用过时 ES5 写法（`var`、`var self = this`、`Promise.resolve().then(...)`、`Object.assign({}, ...)`、`indexOf(...) === -1`）。',
     '',
     '#### 三、高频禁止项',
     '- **严禁**在 `this.findInstance(...)` 上调用 `.getData() / .validate() / .resetData() / .setData()`（`findInstance` 返回原始 Vue 实例而非 `exposed` 代理，请一律用 `this.find(id)`）。',
@@ -43,6 +45,9 @@ export const PAGE_METHODS_VARS_SKILL: SkillDefinition = {
     '  3. 金额/税额计算统一使用 `Math.round(val * 100) / 100` 消除浮点尾差。',
     '  4. 动作 `args` 中支持 `{ "type": "JSExpression", "value": "$event" }` 透传当前事件首个载荷，静态字符串参数请直接写 `"qty"`（严禁双重转义为 `"\\"qty\\""`）；若接收来自 `input` 的 `change` 事件，方法内须用 `val && typeof val === "object" && "target" in val ? val.target?.value : val` 统一提取值。',
     '  5. **含税/未税口径全页强一致（严禁重复加税）**：① 若输入金额为**含税价**并通过 `amount / (1 + taxRate / 100)` 拆分税额（`taxAmount = Math.round((amount - amount / (1 + taxRate / 100)) * 100) / 100`），则 `amount` 本身已含税，**价税合计 `grandTotal` 必须等于 `totalAmount`，严禁再写成 `totalAmount + totalTax`**；② 若输入金额为**未税价**，则统一用 `taxAmount = Math.round(amount * (taxRate / 100) * 100) / 100` 且 `grandTotal = Math.round((totalAmount + totalTax) * 100) / 100`；③ 初始 mock 数据（`vars.detailRows` 等）中的 `taxAmount` 必须与重算公式口径完全一致，或在 `initPage` 中统一归一化。',
+    '',
+    '#### 五、模板表达式契约',
+    '- 组件属性 `JSExpression` **严禁书写嵌套三元（`depth >= 2`）**；多状态颜色/文案映射优先使用常量映射表（如 `STATUS_COLOR_MAP` 常量 + 取值函数）或单层简单条件表达式，避免嵌套三元导致可读性与可维护性下降。',
   ].join('\n'),
   id: 'page-methods-vars',
   keywords: [
@@ -73,5 +78,5 @@ export const PAGE_METHODS_VARS_SKILL: SkillDefinition = {
   },
   source: 'builtin',
   summary:
-    '- `vars` 禁 `spell`；`JSExpression` 仅初始化求值且须加 `vars.` 前缀，持续派生用 `accessor.getter`\n- 用 `this.find(id)` 调表单代理（禁 `findInstance().getData()`）；页面变量用 `this.vars` 或 `getVar/setVar`\n- `this.state` 仅放全局服务：轻提示用 `this.state.$message?.success(...)`，确认框用 `this.$confirm(...)` / `this.state.$confirm(...)`；禁臆造 `this.$form`/`this.$message`/`this.$notification`/`this.$refs`',
+    '- `vars` 禁 `spell`；`JSExpression` 仅初始化求值且须加 `vars.` 前缀，持续派生用 `accessor.getter`；空串初值写 `""` 禁 `\'""\'`\n- 用 `this.find(id)` 调表单代理（禁 `findInstance().getData()`）；页面变量用 `this.vars` 或 `getVar/setVar`\n- `this.state` 仅放全局服务：轻提示用 `this.state.$message?.success(...)`，确认框用 `this.$confirm(...)` / `this.state.$confirm(...)`；禁臆造 `this.$form`/`this.$message`/`this.$notification`/`this.$refs`\n- 现代 ES2020+ 风格：`const/let` + `async/await` + 展开/`includes()`，禁 `var self = this`/`Object.assign({}, ...)`/`indexOf(...) === -1`；模板 `JSExpression` 禁嵌套三元',
 };

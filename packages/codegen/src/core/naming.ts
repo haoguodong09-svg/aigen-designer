@@ -46,7 +46,7 @@ const RESERVED_JS_WORDS = new Set([
 
 export function toCamelCase(input: string, fallback = 'item'): string {
   const cleaned = String(input || '')
-    .replaceAll(/[^\w$]+/g, ' ')
+    .replaceAll(/[^a-z0-9$]+/gi, ' ')
     .trim();
   if (!cleaned) return fallback;
   const parts = cleaned.split(/\s+/).filter(Boolean);
@@ -635,6 +635,25 @@ export class UniqueNameAllocator {
     const next = `${base}${idx}`;
     this.used.add(next);
     return next;
+  }
+
+  public allocateExact(name: string, fallback = 'item'): string {
+    const base = sanitizeIdentifier(name, fallback);
+    if (!this.used.has(base)) {
+      this.used.add(base);
+      return base;
+    }
+    let idx = 2;
+    while (this.used.has(`${base}${idx}`)) {
+      idx += 1;
+    }
+    const next = `${base}${idx}`;
+    this.used.add(next);
+    return next;
+  }
+
+  public has(name: string): boolean {
+    return this.used.has(name);
   }
 
   public reserve(name: string): void {

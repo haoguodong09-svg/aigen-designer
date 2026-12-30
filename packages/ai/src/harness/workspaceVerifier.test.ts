@@ -1986,4 +1986,204 @@ describe('verifyWorkspaceSchema', () => {
       hiddenIssues.some((i) => i.message.includes('okText 与 cancelText 均为')),
     ).toBe(false);
   });
+
+  it('检测 pageSchema.vars 中双重引号空串脏值并给出修复建议', () => {
+    const schema = {
+      methods: {},
+      reactiveRules: [],
+      schemas: [{ id: 'root', type: 'page', children: [] }],
+      vars: {
+        emptyOk: '',
+        keyword: '""',
+        remark: { defaultValue: "''" },
+      },
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    const keywordIssue = issues.find(
+      (issue) =>
+        issue.message.includes('vars.keyword') &&
+        issue.message.includes('双重引号'),
+    );
+    expect(keywordIssue).toBeTruthy();
+    expect(keywordIssue?.message).toContain('""');
+    expect(keywordIssue?.recommendedSkill).toBe('page-methods-vars');
+
+    const remarkIssue = issues.find(
+      (issue) =>
+        issue.message.includes('vars.remark') &&
+        issue.message.includes('双重引号'),
+    );
+    expect(remarkIssue).toBeTruthy();
+
+    expect(issues.some((issue) => issue.message.includes('vars.emptyOk'))).toBe(
+      false,
+    );
+  });
+
+  it('检测组件 props 中 JSExpression 嵌套三元且不误报 URL/正则/可选链', () => {
+    const schema = {
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'status_tag',
+              label: '状态',
+              props: {
+                color: {
+                  type: 'JSExpression',
+                  value:
+                    "row.status === '已通过' ? 'success' : row.status === '已驳回' ? 'error' : 'processing'",
+                },
+              },
+              type: 'tag',
+            },
+            {
+              id: 'url_link',
+              label: '跳转',
+              props: {
+                href: {
+                  type: 'JSExpression',
+                  value: "'https://example.com?a=1&b=2'",
+                },
+              },
+              type: 'link',
+            },
+            {
+              id: 'opt_text',
+              label: '用户',
+              props: {
+                text: {
+                  type: 'JSExpression',
+                  value: "vars.user?.name ?? 'guest'",
+                },
+              },
+              type: 'text',
+            },
+            {
+              id: 'regex_text',
+              label: '编码',
+              props: {
+                text: {
+                  type: 'JSExpression',
+                  value: "/a?b/.test(vars.code) ? 'yes' : 'no'",
+                },
+              },
+              type: 'text',
+            },
+          ],
+        },
+      ],
+      vars: { code: 'ab', user: { name: '张三' } },
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    expect(
+      issues.some(
+        (issue) =>
+          issue.message.includes('status_tag') &&
+          issue.message.includes('嵌套三元') &&
+          issue.message.includes('映射表'),
+      ),
+    ).toBe(true);
+    expect(
+      issues.some(
+        (issue) =>
+          (issue.message.includes('url_link') ||
+            issue.message.includes('opt_text') ||
+            issue.message.includes('regex_text')) &&
+          issue.message.includes('嵌套三元'),
+      ),
+    ).toBe(false);
+  });
+
+  it('对象/数组字面量内多个单层三元不误报嵌套三元', () => {
+    const schema = {
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'object_ternary',
+              props: {
+                color: {
+                  type: 'JSExpression',
+                  value: "{ color: ok ? 'green' : 'red', size: big ? 16 : 12 }",
+                },
+              },
+              type: 'tag',
+            },
+            {
+              id: 'array_ternary',
+              props: {
+                options: {
+                  type: 'JSExpression',
+                  value: "[x ? 'a' : 'b', y ? 'c' : 'd']",
+                },
+              },
+              type: 'select',
+            },
+          ],
+        },
+      ],
+      vars: { big: false, ok: true, x: 1, y: 2 },
+    } as unknown as PageSchema;
+
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    expect(
+      issues.some(
+        (issue) =>
+          issue.message.includes('嵌套三元') &&
+          (issue.message.includes('object_ternary') ||
+            issue.message.includes('array_ternary')),
+      ),
+    ).toBe(false);
+  });
+
+  it('深度嵌套括号表达式毫秒级安全完成且不抛错', () => {
+    const deepParens = `${'('.repeat(1000)}x${')'.repeat(1000)}`;
+    const deepTernary = `${'('.repeat(600)}x ? 'a' : 'b'${')'.repeat(600)}`;
+    const schema = {
+      methods: {},
+      reactiveRules: [],
+      schemas: [
+        {
+          id: 'root',
+          type: 'page',
+          children: [
+            {
+              id: 'deep_parens',
+              props: {
+                text: { type: 'JSExpression', value: deepParens },
+              },
+              type: 'text',
+            },
+            {
+              id: 'deep_ternary',
+              props: {
+                text: { type: 'JSExpression', value: deepTernary },
+              },
+              type: 'text',
+            },
+          ],
+        },
+      ],
+      vars: { x: 1 },
+    } as unknown as PageSchema;
+
+    const startedAt = Date.now();
+    const issues = verifyWorkspaceSchemaIssues(schema, noopConfig);
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeLessThan(1000);
+    expect(issues.some((issue) => issue.message.includes('嵌套三元'))).toBe(
+      false,
+    );
+  });
 });

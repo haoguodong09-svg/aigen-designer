@@ -7,6 +7,7 @@ import {
 import jsep from 'jsep';
 
 import { toJsLiteral, toSingleQuotedJsString } from '../core/naming';
+import { appendValueToComputedVars } from './methodDesugarer';
 
 const KNOWN_FORMULA_ROOTS = new Set([
   '$event',
@@ -15,6 +16,7 @@ const KNOWN_FORMULA_ROOTS = new Set([
   '$prev',
   '$steps',
   '$vars',
+  'vars',
 ]);
 
 const SAFE_ARRAY_METHODS = new Set([
@@ -63,6 +65,8 @@ export interface ExpressionCompileOptions {
   formDataVar?: string;
   /** 是否处于表格单元格插槽上下文中 */
   inTableCell?: boolean;
+  /** 是否编译为 Vue 模板上下文表达式（默认 true；脚本上下文需显式传 false） */
+  inTemplate?: boolean;
 }
 
 function isIdentStart(ch: string): boolean {
@@ -157,10 +161,17 @@ function findTemplateInterpolationEnd(src: string, startIdx: number): number {
   return -1;
 }
 
+interface RewriteIdentifierOptions {
+  computedVarNames: Set<string>;
+  inTemplate: boolean;
+  onVars: () => void;
+}
+
 function rewriteTemplateLiteralAt(
   src: string,
   startIdx: number,
   formDataVar: string,
+  options: RewriteIdentifierOptions,
 ): { endIdx: number; text: string } {
   let out = '`';
   let i = startIdx + 1;
@@ -182,7 +193,11 @@ function rewriteTemplateLiteralAt(
         return { endIdx: src.length, text: out };
       }
       const inner = src.slice(i + 2, closeBrace);
-      out += `\${${rewriteJsExpressionIdentifiers(inner, formDataVar)}}`;
+      out += `\${${rewriteJsExpressionIdentifiers(
+        inner,
+        formDataVar,
+        options,
+      )}}`;
       i = closeBrace + 1;
       continue;
     }
@@ -192,16 +207,42 @@ function rewriteTemplateLiteralAt(
   return { endIdx: src.length, text: out };
 }
 
+function readComputedMemberAfter(
+  expr: string,
+  startIdx: number,
+  computedVarNames: Set<string>,
+): null | { endIdx: number; member: string } {
+  let k = startIdx;
+  while (k < expr.length && /\s/.test(expr[k])) k += 1;
+  let isMember = false;
+  if (expr[k] === '.') {
+    isMember = true;
+    k += 1;
+  } else if (expr[k] === '?' && expr[k + 1] === '.') {
+    isMember = true;
+    k += 2;
+  }
+  if (!isMember) return null;
+  while (k < expr.length && /\s/.test(expr[k])) k += 1;
+  if (k >= expr.length || !isIdentStart(expr[k])) return null;
+  let end = k + 1;
+  while (end < expr.length && isIdentPart(expr[end])) end += 1;
+  const member = expr.slice(k, end);
+  if (!computedVarNames.has(member)) return null;
+  return { endIdx: end, member };
+}
+
 /**
  * 词法级别重写 JSExpression 中的前缀别名（跳过字符串字面量、注释与属性访问 `.xxx`，支持嵌套模板插值）：
  * - `$formData` -> `formDataVar`
  * - `formData` -> `formDataVar`（仅当 formDataVar !== 'formData'）
- * - `$vars` -> `vars`
+ * - `$vars` -> `vars`（纯 computed 变量在模板中自动解包，在脚本中追加 `.value`）
  * - `$forms` -> `forms`
  */
 function rewriteJsExpressionIdentifiers(
   expr: string,
   formDataVar: string,
+  options: RewriteIdentifierOptions,
 ): string {
   let out = '';
   let i = 0;
@@ -214,7 +255,12 @@ function rewriteJsExpressionIdentifiers(
       continue;
     }
     if (ch === '`') {
-      const { endIdx, text } = rewriteTemplateLiteralAt(expr, i, formDataVar);
+      const { endIdx, text } = rewriteTemplateLiteralAt(
+        expr,
+        i,
+        formDataVar,
+        options,
+      );
       out += text;
       i = endIdx;
       continue;
@@ -264,6 +310,21 @@ function rewriteJsExpressionIdentifiers(
       const ident = expr.slice(i, j);
       if (prev && isIdentPart(prev)) {
         out += ident;
+      } else if (ident === '$vars' || ident === 'vars') {
+        const computedMember = readComputedMemberAfter(
+          expr,
+          j,
+          options.computedVarNames,
+        );
+        if (computedMember) {
+          out += options.inTemplate
+            ? computedMember.member
+            : `${computedMember.member}.value`;
+          i = computedMember.endIdx;
+          continue;
+        }
+        out += 'vars';
+        options.onVars();
       } else {
         switch (ident) {
           case '$formData': {
@@ -272,10 +333,6 @@ function rewriteJsExpressionIdentifiers(
           }
           case '$forms': {
             out += 'forms';
-            break;
-          }
-          case '$vars': {
-            out += 'vars';
             break;
           }
           case 'formData': {
@@ -297,13 +354,17 @@ function rewriteJsExpressionIdentifiers(
   return out;
 }
 
+type RequiredCompileOptions = Required<ExpressionCompileOptions> & {
+  computedVarNames: Set<string>;
+};
+
 /**
  * 编译 FormulaEngine (jsep) AST 为行为等价的纯 JS 表达式
  */
 function compileJsepNode(
   node: jsep.Expression,
   sfcCtx: SfcBuildContext,
-  opts: Required<ExpressionCompileOptions>,
+  opts: RequiredCompileOptions,
 ): string {
   switch (node.type) {
     case 'Identifier': {
@@ -324,7 +385,9 @@ function compileJsepNode(
         case '$steps': {
           return '$steps';
         }
-        case '$vars': {
+        case '$vars':
+        case 'vars': {
+          sfcCtx.usedContextBindings.add('vars');
           return 'vars';
         }
         default: {
@@ -340,6 +403,21 @@ function compileJsepNode(
         !KNOWN_FORMULA_ROOTS.has((member.object as jsep.Identifier).name)
       ) {
         return 'undefined';
+      }
+      if (member.object.type === 'Identifier') {
+        const rootName = (member.object as jsep.Identifier).name;
+        if (rootName === '$vars' || rootName === 'vars') {
+          let computedKey: null | string = null;
+          if (!member.computed) {
+            computedKey = (member.property as jsep.Identifier).name;
+          } else if (member.property.type === 'Literal') {
+            const literalValue = (member.property as jsep.Literal).value;
+            if (typeof literalValue === 'string') computedKey = literalValue;
+          }
+          if (computedKey && opts.computedVarNames.has(computedKey)) {
+            return opts.inTemplate ? computedKey : `${computedKey}.value`;
+          }
+        }
       }
       const rawObjExpr = compileJsepNode(member.object, sfcCtx, opts);
       if (rawObjExpr === 'undefined') return 'undefined';
@@ -528,16 +606,24 @@ export function compileBoundExpression(
   sfcCtx: SfcBuildContext,
   options: ExpressionCompileOptions = {},
 ): string {
-  const opts: Required<ExpressionCompileOptions> = {
+  const opts: RequiredCompileOptions = {
+    computedVarNames: sfcCtx.computedVarNames,
     eventVar: options.eventVar ?? '$event',
     formDataVar: options.formDataVar ?? 'formData',
     inTableCell: options.inTableCell ?? false,
+    inTemplate: options.inTemplate ?? true,
   };
 
   if (isJSExpressionBinding(value)) {
     const trimmed = value.value.trim();
     if (!trimmed) return 'undefined';
-    return rewriteJsExpressionIdentifiers(trimmed, opts.formDataVar);
+    return rewriteJsExpressionIdentifiers(trimmed, opts.formDataVar, {
+      computedVarNames: opts.computedVarNames,
+      inTemplate: opts.inTemplate,
+      onVars: () => {
+        sfcCtx.usedContextBindings.add('vars');
+      },
+    });
   }
 
   if (isFormulaExpressionModel(value)) {
@@ -561,6 +647,17 @@ export function compileBoundExpression(
 }
 
 /**
+ * 将模板上下文编译结果中的裸纯 computed 标识符补齐 `.value`，
+ * 用于提升为 `<script setup>` 内 computed / 纯函数后的脚本上下文。
+ */
+export function appendComputedValueAccess(
+  code: string,
+  computedVarNames: Set<string>,
+): string {
+  return appendValueToComputedVars(code, computedVarNames);
+}
+
+/**
  * 递归序列化嵌套含表达式的对象/数组为 JS 表达式源码（如 descriptions.items / steps.items）
  */
 export function compileDeepValueToExpression(
@@ -568,6 +665,7 @@ export function compileDeepValueToExpression(
   sfcCtx: SfcBuildContext,
   options: ExpressionCompileOptions = {},
 ): string {
+  // Preserve caller's inTemplate flag while recursively compiling children.
   if (isJSExpressionBinding(value) || isFormulaExpressionModel(value)) {
     return compileBoundExpression(value, sfcCtx, options);
   }

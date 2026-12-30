@@ -410,7 +410,9 @@ function renderElTable(
     const isTs = ctx.sfcCtx.lang === 'ts';
     const baseName = toCamelCase(node.field || node.id || 'table');
     const pascalBase = baseName.charAt(0).toUpperCase() + baseName.slice(1);
-    const selectedRowsVar = ctx.sfcCtx.ensureTableSelectedRowsVar(node);
+    const selectedRowsVar = ctx.sfcCtx.needsSelectedRowsTracking
+      ? ctx.sfcCtx.ensureTableSelectedRowsVar(node)
+      : undefined;
     selectedKeysVar = ctx.sfcCtx.ensureTableSelectedKeysVar(
       node,
       initialSelectedKeys,
@@ -439,7 +441,9 @@ function renderElTable(
     }
     const rowKeyLiteral = JSON.stringify(String(rowKey));
     const hasCheckboxSync =
-      hasControlledSelection && selectionType === 'checkbox';
+      hasControlledSelection &&
+      selectionType === 'checkbox' &&
+      Boolean(selectedRowsVar);
     const syncGuardVar = hasCheckboxSync
       ? ctx.sfcCtx.nameAllocator.allocate(`syncing${pascalBase}Selection`)
       : undefined;
@@ -447,7 +451,7 @@ function renderElTable(
       ? ctx.sfcCtx.nameAllocator.allocate(`sync${pascalBase}Selection`)
       : undefined;
 
-    if (hasCheckboxSync && syncGuardVar && syncFnName) {
+    if (hasCheckboxSync && syncGuardVar && syncFnName && selectedRowsVar) {
       ctx.sfcCtx.addImport('vue', 'nextTick');
       ctx.sfcCtx.addImport('vue', 'watch');
       const tableRefVar = ctx.sfcCtx.ensureNodeRef(node);
@@ -471,6 +475,7 @@ function renderElTable(
           {
             formDataVar: ctx.formDataVar,
             inTableCell: ctx.inTableCell,
+            inTemplate: false,
           },
         );
         ctx.sfcCtx.addStatement(
@@ -493,19 +498,43 @@ function renderElTable(
         {
           formDataVar: ctx.formDataVar,
           inTableCell: ctx.inTableCell,
+          inTemplate: false,
         },
       );
-      let syncRowsLine = `\n      ${selectedRowsVar}.value = [];`;
-      if (dataExpr) {
-        const helperName = ctx.sfcCtx.ensureCollectRowsByKeysHelper();
-        const childrenArg = childrenKey
-          ? `, ${JSON.stringify(childrenKey)}`
-          : '';
-        syncRowsLine = `\n      ${selectedRowsVar}.value = ${helperName}(${dataExpr}, ${selectedKeysVar}.value, ${rowKeyLiteral}${childrenArg});`;
+      let syncRowsLine = '';
+      if (selectedRowsVar) {
+        syncRowsLine = `\n      ${selectedRowsVar}.value = [];`;
+        if (dataExpr) {
+          const helperName = ctx.sfcCtx.ensureCollectRowsByKeysHelper();
+          const childrenArg = childrenKey
+            ? `, ${JSON.stringify(childrenKey)}`
+            : '';
+          syncRowsLine = `\n      ${selectedRowsVar}.value = ${helperName}(${dataExpr}, ${selectedKeysVar}.value, ${rowKeyLiteral}${childrenArg});`;
+        }
       }
       ctx.sfcCtx.addStatement(
         `tableSelectedKeysWatch:${selectedKeysVar}`,
         `watch(\n  () => ${boundKeysExpr},\n  (next) => {\n    if (Array.isArray(next)) {\n      ${selectedKeysVar}.value = [...next];${syncRowsLine}\n    }\n  },\n  { immediate: true },\n);`,
+        'watchers',
+      );
+    } else if (
+      hasControlledSelection &&
+      selectionType === 'checkbox' &&
+      isDynamicSelectedKeys
+    ) {
+      ctx.sfcCtx.addImport('vue', 'watch');
+      const boundKeysExpr = compileBoundExpression(
+        rawSelectedKeys,
+        ctx.sfcCtx,
+        {
+          formDataVar: ctx.formDataVar,
+          inTableCell: ctx.inTableCell,
+          inTemplate: false,
+        },
+      );
+      ctx.sfcCtx.addStatement(
+        `tableSelectedKeysWatch:${selectedKeysVar}`,
+        `watch(\n  () => ${boundKeysExpr},\n  (next) => {\n    if (Array.isArray(next)) {\n      ${selectedKeysVar}.value = [...next];\n    }\n  },\n  { immediate: true },\n);`,
         'watchers',
       );
     }
@@ -517,7 +546,7 @@ function renderElTable(
       );
       ctx.sfcCtx.addStatement(
         `tableRadioSelection:${radioHandlerName}`,
-        `function ${radioHandlerName}(row${isTs ? ': any' : ''}) {\n  const key = row?.[${rowKeyLiteral}];\n  const rows = row ? [row] : [];\n  ${selectedKeysVar}.value = key !== undefined && key !== null ? [key] : [];\n  ${selectedRowsVar}.value = rows;${forwardCall}\n}`,
+        `function ${radioHandlerName}(row${isTs ? ': any' : ''}) {\n  const key = row?.[${rowKeyLiteral}];\n  const rows = row ? [row] : [];\n  ${selectedKeysVar}.value = key !== undefined && key !== null ? [key] : [];${selectedRowsVar ? `\n  ${selectedRowsVar}.value = rows;` : ''}${forwardCall}\n}`,
         'handlers',
       );
       const radioColAttrs: string[] = ['align="center"'];
@@ -547,7 +576,7 @@ function renderElTable(
       const guardLine = syncGuardVar ? `\n  if (${syncGuardVar}) return;` : '';
       ctx.sfcCtx.addStatement(
         `tableSelection:${handlerName}`,
-        `function ${handlerName}(rows${isTs ? ': any[]' : ''}) {${guardLine}\n  const list = Array.isArray(rows) ? rows : [];\n  ${selectedRowsVar}.value = list;\n  ${selectedKeysVar}.value = list.map((r${isTs ? ': any' : ''}) => r?.[${rowKeyLiteral}]).filter((k${isTs ? ': any): k is string | number' : ')'} => k !== undefined && k !== null);${forwardCall}\n}`,
+        `function ${handlerName}(rows${isTs ? ': any[]' : ''}) {${guardLine}\n  const list = Array.isArray(rows) ? rows : [];${selectedRowsVar ? `\n  ${selectedRowsVar}.value = list;` : ''}\n  ${selectedKeysVar}.value = list.map((r${isTs ? ': any' : ''}) => r?.[${rowKeyLiteral}]).filter((k${isTs ? ': any): k is string | number' : ')'} => k !== undefined && k !== null);${forwardCall}\n}`,
         'handlers',
       );
       tableAttrs.push(`@selection-change="${handlerName}"`, ...filteredEvents);
@@ -760,6 +789,7 @@ function renderElTable(
       ctx.sfcCtx.addImport('vue', 'watch');
       const expr = compileBoundExpression(pg.current, ctx.sfcCtx, {
         formDataVar: ctx.formDataVar,
+        inTemplate: false,
       });
       ctx.sfcCtx.addStatement(
         `tablePageWatch:${pgCurrentVar}`,
@@ -786,6 +816,7 @@ function renderElTable(
       ctx.sfcCtx.addImport('vue', 'watch');
       const expr = compileBoundExpression(pg.pageSize, ctx.sfcCtx, {
         formDataVar: ctx.formDataVar,
+        inTemplate: false,
       });
       ctx.sfcCtx.addStatement(
         `tablePageSizeWatch:${pgSizeVar}`,
@@ -822,6 +853,7 @@ function renderElTable(
               isFormulaExpressionModel(pg.total)
             ? compileBoundExpression(pg.total, ctx.sfcCtx, {
                 formDataVar: ctx.formDataVar,
+                inTemplate: false,
               })
             : String(Number.isFinite(Number(pg.total)) ? Number(pg.total) : 0);
       const callArgs = `{ current: ${pgCurrentVar}.value, pageSize: ${pgSizeVar}.value, total: ${totalPayload} }, undefined, undefined, { action: 'paginate' }`;
@@ -1055,8 +1087,10 @@ export function createElementPlusAdapters(
         formDataVar: ctx.formDataVar,
         inTableCell: ctx.inTableCell,
       });
+      const exclude = new Set(['text']);
+      if (p.type === 'default') exclude.add('type');
       const extraAttrs = serializePropsObject(p, ctx.sfcCtx, {
-        exclude: new Set(['text']),
+        exclude,
         formDataVar: ctx.formDataVar,
         inTableCell: ctx.inTableCell,
       });

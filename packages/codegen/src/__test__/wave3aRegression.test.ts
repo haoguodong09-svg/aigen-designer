@@ -307,7 +307,9 @@ describe('Wave 3A regression suite (P2-01~P2-09, P3 clearSort, EP modal parity)'
       targetUi: 'element-plus',
     });
 
-    expect(res.sfcContent).toContain('gap: 16px; padding: 10px');
+    expect(res.sfcContent).toContain('class="aigen-flex-row"');
+    expect(res.sfcContent).toContain('gap: 16px;');
+    expect(res.sfcContent).toContain('padding: 10px;');
     expect(res.sfcContent).toContain('aria-label="布局区"');
     expect(res.sfcContent).toContain('data-testid="my-flex"');
     expect(res.sfcContent).not.toContain('justify="space-between"');
@@ -371,12 +373,12 @@ describe('Wave 3A regression suite (P2-01~P2-09, P3 clearSort, EP modal parity)'
     });
 
     expect(res.sfcContent).toContain(
-      '<template #prefix>{{ summaryFormFormData.currency }}</template>',
+      '<template #prefix>{{ summaryFormData.currency }}</template>',
     );
     expect(res.sfcContent).toContain(
-      '<template #suffix>{{ summaryFormFormData.unit }}</template>',
+      '<template #suffix>{{ summaryFormData.unit }}</template>',
     );
-    expect(res.sfcContent).toContain('{{ summaryFormFormData.section }}');
+    expect(res.sfcContent).toContain('{{ summaryFormData.section }}');
     expect(res.sfcContent).not.toContain('{{ formData.currency }}');
     expect(res.sfcContent).not.toContain('{{ formData.unit }}');
     assertValidSfc(res.sfcContent);
@@ -980,7 +982,7 @@ describe('Wave 3A regression suite (P2-01~P2-09, P3 clearSort, EP modal parity)'
       { format: false, lang: 'ts', targetUi: 'antd' },
     );
     expect(antdTabsRes.sfcContent).toContain(
-      '<a-tabs v-model:active-key="tabs_dupActive">',
+      '<a-tabs v-model:active-key="tabsDupActive">',
     );
     expect(antdTabsRes.sfcContent).not.toMatch(/<a-tabs[^>]*\sactive-key=/);
 
@@ -1104,14 +1106,14 @@ describe('Wave 3A regression suite (P2-01~P2-09, P3 clearSort, EP modal parity)'
       },
       { format: false, lang: 'ts', targetUi: 'element-plus' },
     );
-    expect(pubEdgeRes.sfcContent).toContain(
-      '$confirm: (opts?: string | ConfirmOptions) => Promise<boolean>;',
-    );
+    expect(pubEdgeRes.sfcContent).toContain('function confirmAction(');
+    expect(pubEdgeRes.sfcContent).toContain('ElMessageBox.confirm(');
+    expect(pubEdgeRes.sfcContent).toContain("ElMessage.info('')");
+    expect(pubEdgeRes.sfcContent).not.toContain('usePageContext');
     expect(pubEdgeRes.sfcContent).not.toMatch(/await \$confirm\(\);/);
     expect(pubEdgeRes.sfcContent).not.toMatch(
       /await \$confirm\("标题", "内容"\);/,
     );
-    expect(pubEdgeRes.sfcContent).toContain("ctx.state.$message.info('')");
     assertValidSfc(pubEdgeRes.sfcContent);
 
     // 7. P3: Antd sortable table tracks sortOrder in sortState and resets it in clearSort()
@@ -1167,16 +1169,16 @@ describe('Wave 3A regression suite (P2-01~P2-09, P3 clearSort, EP modal parity)'
       { format: false, lang: 'ts', targetUi: 'antd' },
     );
     expect(antdSortRes.sfcContent).toContain(
-      "const tbl_sortableSortState = ref<Record<string, 'ascend' | 'descend' | null>>({});",
+      "const tblSortableSortState = ref<Record<string, 'ascend' | 'descend' | null>>({});",
     );
     expect(antdSortRes.sfcContent).toContain(
-      'sortOrder: tbl_sortableSortState.value[',
+      'sortOrder: tblSortableSortState.value[',
     );
     expect(antdSortRes.sfcContent).toContain("if (extra?.action === 'sort')");
     expect(antdSortRes.sfcContent).toContain(
-      'tbl_sortableSortState.value = {};',
+      'tblSortableSortState.value = {};',
     );
-    expect(antdSortRes.sfcContent).toContain('@change="onTbl_sortableChange"');
+    expect(antdSortRes.sfcContent).toContain('@change="onTblSortableChange"');
     expect(antdSortRes.sfcContent).toContain(
       'onUserChange(pagination, filters, sorter, extra)',
     );

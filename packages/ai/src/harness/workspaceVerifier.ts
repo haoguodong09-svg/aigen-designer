@@ -62,6 +62,397 @@ const COMMON_QUERY_FIELD_NAMES = new Set([
   'status',
   'type',
 ]);
+const DOUBLE_QUOTED_EMPTY_STRING_VALUES = new Set(['""', "''"]);
+const SCAN_REGEX_PRECEDING_KEYWORDS = new Set([
+  'await',
+  'case',
+  'delete',
+  'in',
+  'instanceof',
+  'new',
+  'of',
+  'return',
+  'throw',
+  'typeof',
+  'void',
+  'yield',
+]);
+
+function canStartRegexLiteralForScan(code: string, slashIdx: number): boolean {
+  let i = slashIdx - 1;
+  while (i >= 0 && /\s/.test(code[i])) {
+    i -= 1;
+  }
+  if (i < 0) return true;
+  const prev = code[i];
+  if ('([,{;:=!&|?+-*%^~<>'.includes(prev)) return true;
+  if (/[\w$]/.test(prev)) {
+    let start = i;
+    while (start > 0 && /[\w$]/.test(code[start - 1])) {
+      start -= 1;
+    }
+    return SCAN_REGEX_PRECEDING_KEYWORDS.has(code.slice(start, i + 1));
+  }
+  return false;
+}
+
+function skipRegexLiteralForScan(code: string, slashIdx: number): number {
+  let inCharClass = false;
+  for (let i = slashIdx + 1; i < code.length; i += 1) {
+    const ch = code[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') {
+      return -1;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '/') {
+      let end = i;
+      while (end + 1 < code.length && /[dgimsuvy]/.test(code[end + 1])) {
+        end += 1;
+      }
+      return end;
+    }
+  }
+  return -1;
+}
+
+function skipQuotedLiteralForScan(code: string, startIdx: number): number {
+  const quote = code[startIdx];
+  let i = startIdx + 1;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === quote) return i + 1;
+    if (ch === '\n' || ch === '\r') return i;
+    i += 1;
+  }
+  return code.length;
+}
+
+function findMatchingBraceForScan(code: string, startIdx: number): number {
+  let depth = 1;
+  let i = startIdx;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === "'" || ch === '"') {
+      i = skipQuotedLiteralForScan(code, i);
+      continue;
+    }
+    if (ch === '`') {
+      i = skipTemplateLiteralForScan(code, i);
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      i = nl === -1 ? code.length : nl + 1;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      i = end === -1 ? code.length : end + 2;
+      continue;
+    }
+    if (ch === '/' && canStartRegexLiteralForScan(code, i)) {
+      const end = skipRegexLiteralForScan(code, i);
+      if (end !== -1) {
+        i = end + 1;
+        continue;
+      }
+    }
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function skipTemplateLiteralForScan(code: string, startIdx: number): number {
+  let i = startIdx + 1;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '`') return i + 1;
+    if (ch === '$' && code[i + 1] === '{') {
+      const close = findMatchingBraceForScan(code, i + 2);
+      if (close === -1) return code.length;
+      i = close + 1;
+      continue;
+    }
+    i += 1;
+  }
+  return code.length;
+}
+
+function maskJsLiteralsAndComments(source: string): string {
+  const out: string[] = [];
+  let i = 0;
+  const pushBlank = (start: number, end: number) => {
+    for (let k = start; k < end; k += 1) {
+      const ch = source[k];
+      out.push(ch === '\n' || ch === '\r' ? ch : ' ');
+    }
+  };
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === '/' && next === '/') {
+      const nl = source.indexOf('\n', i + 2);
+      const end = nl === -1 ? source.length : nl;
+      pushBlank(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const close = source.indexOf('*/', i + 2);
+      const end = close === -1 ? source.length : close + 2;
+      pushBlank(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const end = skipQuotedLiteralForScan(source, i);
+      pushBlank(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '`') {
+      const end = skipTemplateLiteralForScan(source, i);
+      pushBlank(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '/' && canStartRegexLiteralForScan(source, i)) {
+      const end = skipRegexLiteralForScan(source, i);
+      if (end !== -1) {
+        pushBlank(i, end + 1);
+        i = end + 1;
+        continue;
+      }
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join('');
+}
+
+const MAX_TERNARY_SCAN_LENGTH = 2000;
+const MAX_TERNARY_SCAN_DEPTH = 32;
+
+function trimScanRange(
+  text: string,
+  start: number,
+  end: number,
+): [number, number] {
+  let nextStart = start;
+  let nextEnd = end;
+  while (nextStart < nextEnd && /\s/.test(text[nextStart])) nextStart += 1;
+  while (nextEnd > nextStart && /\s/.test(text[nextEnd - 1])) nextEnd -= 1;
+  return [nextStart, nextEnd];
+}
+
+function findMatchingBracketInRange(
+  masked: string,
+  openIdx: number,
+  end: number,
+): number {
+  const open = masked[openIdx];
+  const close = open === '(' ? ')' : open === '[' ? ']' : '}';
+  let depth = 0;
+  for (let i = openIdx; i < end; i += 1) {
+    if (masked[i] === open) {
+      depth += 1;
+    } else if (masked[i] === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function findTopLevelTernaryQuestionInRange(
+  masked: string,
+  start: number,
+  end: number,
+): number {
+  let bracketDepth = 0;
+  for (let i = start; i < end; i += 1) {
+    const ch = masked[i];
+    if (ch === '(' || ch === '[' || ch === '{') {
+      bracketDepth += 1;
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      if (bracketDepth > 0) bracketDepth -= 1;
+    } else if (ch === '?' && bracketDepth === 0) {
+      const next = i + 1 < end ? masked[i + 1] : '';
+      if (next === '?' || next === '.') {
+        i += 1;
+        continue;
+      }
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findTopLevelColonInRange(
+  masked: string,
+  start: number,
+  end: number,
+): number {
+  let bracketDepth = 0;
+  let ternaryDepth = 0;
+  for (let i = start; i < end; i += 1) {
+    const ch = masked[i];
+    if (ch === '(' || ch === '[' || ch === '{') {
+      bracketDepth += 1;
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      if (bracketDepth > 0) bracketDepth -= 1;
+    } else if (bracketDepth === 0) {
+      if (ch === '?') {
+        const next = i + 1 < end ? masked[i + 1] : '';
+        if (next === '?' || next === '.') {
+          i += 1;
+          continue;
+        }
+        ternaryDepth += 1;
+      } else if (ch === ':') {
+        if (ternaryDepth === 0) return i;
+        ternaryDepth -= 1;
+      }
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelCommaRanges(
+  masked: string,
+  start: number,
+  end: number,
+): Array<[number, number]> {
+  const segments: Array<[number, number]> = [];
+  let bracketDepth = 0;
+  let segmentStart = start;
+  for (let i = start; i < end; i += 1) {
+    const ch = masked[i];
+    if (ch === '(' || ch === '[' || ch === '{') {
+      bracketDepth += 1;
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      if (bracketDepth > 0) bracketDepth -= 1;
+    } else if (ch === ',' && bracketDepth === 0) {
+      segments.push([segmentStart, i]);
+      segmentStart = i + 1;
+    }
+  }
+  segments.push([segmentStart, end]);
+  return segments;
+}
+
+function computeJsTernaryDepthInRange(
+  text: string,
+  masked: string,
+  rawStart: number,
+  rawEnd: number,
+  recursionDepth: number,
+): number {
+  if (recursionDepth > MAX_TERNARY_SCAN_DEPTH) return 0;
+  let [start, end] = trimScanRange(text, rawStart, rawEnd);
+  if (start >= end) return 0;
+  while (text[start] === '(' && text[end - 1] === ')') {
+    if (findMatchingBracketInRange(masked, start, end) !== end - 1) break;
+    start += 1;
+    end -= 1;
+    [start, end] = trimScanRange(text, start, end);
+    if (start >= end) return 0;
+  }
+  const questionIdx = findTopLevelTernaryQuestionInRange(masked, start, end);
+  if (questionIdx !== -1) {
+    const colonIdx = findTopLevelColonInRange(masked, questionIdx + 1, end);
+    if (colonIdx !== -1) {
+      const nextDepth = recursionDepth + 1;
+      return (
+        1 +
+        Math.max(
+          computeJsTernaryDepthInRange(
+            text,
+            masked,
+            start,
+            questionIdx,
+            nextDepth,
+          ),
+          computeJsTernaryDepthInRange(
+            text,
+            masked,
+            questionIdx + 1,
+            colonIdx,
+            nextDepth,
+          ),
+          computeJsTernaryDepthInRange(
+            text,
+            masked,
+            colonIdx + 1,
+            end,
+            nextDepth,
+          ),
+        )
+      );
+    }
+  }
+  let maxDepth = 0;
+  for (let i = start; i < end; i += 1) {
+    const ch = masked[i];
+    if (ch === '(' || ch === '[' || ch === '{') {
+      const close = findMatchingBracketInRange(masked, i, end);
+      if (close !== -1) {
+        const segments = splitTopLevelCommaRanges(masked, i + 1, close);
+        for (const [segStart, segEnd] of segments) {
+          let entryStart = segStart;
+          if (ch === '{') {
+            const colon = findTopLevelColonInRange(masked, segStart, segEnd);
+            if (colon !== -1) entryStart = colon + 1;
+          }
+          const innerDepth = computeJsTernaryDepthInRange(
+            text,
+            masked,
+            entryStart,
+            segEnd,
+            recursionDepth + 1,
+          );
+          if (innerDepth > maxDepth) maxDepth = innerDepth;
+        }
+        i = close;
+      }
+    }
+  }
+  return maxDepth;
+}
+
+/**
+ * 轻量扫描 JSExpression 的嵌套三元深度（跳过字符串/注释/模板/正则，且忽略 `?.`/`??`）
+ */
+function computeJsTernaryDepth(expr: string): number {
+  if (expr.length > MAX_TERNARY_SCAN_LENGTH) return 0;
+  const masked = maskJsLiteralsAndComments(expr);
+  return computeJsTernaryDepthInRange(expr, masked, 0, expr.length, 0);
+}
 
 function isJSExpressionObj(
   val: unknown,
@@ -143,6 +534,25 @@ export function verifyWorkspaceSchemaIssues(
   const methodsMap = schema.methods ?? {};
   const methodNames = new Set(Object.keys(methodsMap));
   const declaredVarNames = new Set(Object.keys(schema.vars ?? {}));
+
+  for (const [varName, rawDef] of Object.entries(
+    (schema.vars ?? {}) as Record<string, unknown>,
+  )) {
+    let staticValue: unknown = rawDef;
+    if (rawDef && typeof rawDef === 'object' && !Array.isArray(rawDef)) {
+      const rec = rawDef as Record<string, unknown>;
+      if ('defaultValue' in rec) staticValue = rec.defaultValue;
+    }
+    if (
+      typeof staticValue === 'string' &&
+      DOUBLE_QUOTED_EMPTY_STRING_VALUES.has(staticValue)
+    ) {
+      pushIssue(
+        `变量 vars.${varName} 的静态字符串初值为双重引号脏值 ${JSON.stringify(staticValue)}（会被当作包含引号的普通字符串），空字符串初值请直接写 ""，严禁写成双重引号包裹形式`,
+        'page-methods-vars',
+      );
+    }
+  }
 
   for (const [name, def] of Object.entries(methodsMap)) {
     if (!def || def.type !== 'JSFunction' || typeof def.value !== 'string') {
@@ -392,6 +802,19 @@ export function verifyWorkspaceSchemaIssues(
                 'reactive-linkage',
               );
             }
+          }
+        }
+        if (fieldPath.startsWith('props.')) {
+          try {
+            const ternaryDepth = computeJsTernaryDepth(value.value);
+            if (ternaryDepth >= 2) {
+              pushIssue(
+                `节点 ${node.type}#${node.id ?? '?'} 的 ${fieldPath} 的 JSExpression 使用了嵌套三元（depth=${ternaryDepth}：${value.value.slice(0, 80)}），请改用常量映射表或纯函数推导`,
+                'page-methods-vars',
+              );
+            }
+          } catch {
+            // 扫描器异常时静默跳过该软校验，避免中断整轮 agentHarness
           }
         }
         return;

@@ -385,7 +385,7 @@ describe('Full component coverage (Builtin 13 + EP 28 + Antd 43) & @vue/compiler
     );
     expect(filePaths).toContain('src/components/ColorPicker.vue');
     expect(filePaths).toContain('src/components/UploadField.vue');
-    expect(filePaths).toContain('src/composables/usePageContext.ts');
+    expect(filePaths).not.toContain('src/composables/usePageContext.ts');
 
     // 单页 SFC 模式：ColorPicker 降级 <input type="color">，Upload 内联 fileList，且均输出明确诊断 warning
     const sfcRes = await generatePageSfc(heavySchema, {
@@ -778,43 +778,70 @@ describe('Full component coverage (Builtin 13 + EP 28 + Antd 43) & @vue/compiler
       ).toEqual([]);
       expect(res.sfcContent).not.toContain('[object Object]');
       expect(res.sfcContent).not.toContain('{"type":"JSExpression"');
+      expect(res.sfcContent).toContain(':title="orderModalTitle"');
       expect(res.sfcContent).toContain(
-        ":title=\"vars.formMode === 'edit' ? '编辑工单' : '新增工单'\"",
+        'const orderModalTitle = computed(() => {',
       );
+      expect(res.sfcContent).toContain("return '编辑工单';");
+      expect(res.sfcContent).toContain("return '新增工单';");
       expect(res.sfcContent).toContain(
         ":label=\"vars.formMode === 'edit' ? '原单号' : '新单号'\"",
       );
       expect(res.sfcContent).toContain('ref("tp_expr")');
       expect(res.sfcContent).toContain('ref("tp_empty")');
       expect(res.sfcContent).toContain("ref('k_' + vars.count)");
+      const varsBindingIndex = res.sfcContent.indexOf('vars } = ctx');
+      expect(varsBindingIndex).toBeGreaterThan(-1);
       expect(res.sfcContent.indexOf("ref('k_' + vars.count)")).toBeGreaterThan(
-        res.sfcContent.indexOf('const { vars'),
+        varsBindingIndex,
       );
       expect(res.sfcContent).toContain('请输入exprInput');
       expect(res.sfcContent).toContain('请输入badObjInput');
       expect(res.sfcContent).not.toContain('label="" :label=');
       if (targetUi === 'antd') {
         expect(res.sfcContent).toContain(':title="\'卡片:\' + vars.formMode"');
-        expect(res.sfcContent).toContain(":tab=\"'订单(' + vars.count + ')'\"");
+        expect(res.sfcContent).toContain(':tab="tpExprTab"');
+        expect(res.sfcContent).toContain(':tab="tpPropTabTab"');
+        expect(res.sfcContent).toContain(
+          "const tpExprTab = computed(() => ('订单(' + vars.count + ')'));",
+        );
+        expect(res.sfcContent).toContain(
+          "const tpPropTabTab = computed(() => ('明细(' + vars.count + ')'));",
+        );
         expect(res.sfcContent).toContain('key="tp_expr"');
         expect(res.sfcContent).toContain('key="tp_formula"');
         expect(res.sfcContent).toContain(':key="\'panel_\' + vars.count"');
         expect(res.sfcContent).not.toContain(":name=\"'panel_'");
-        expect(res.sfcContent).toMatch(/:tab="[^"]*有数据[^"]*"/);
+        expect(res.sfcContent).toContain(':tab="tpFormulaTab"');
+        expect(res.sfcContent).toContain(
+          'const tpFormulaTab = computed(() => {',
+        );
+        expect(res.sfcContent).toContain('有数据');
         const propTabMatches = res.sfcContent.match(/:?tab="[^"]*"/g) ?? [];
-        const detailTabs = propTabMatches.filter((m) => m.includes('明细'));
+        const detailTabs = propTabMatches.filter(
+          (m) => m.includes('明细') || m.includes('tpPropTabTab'),
+        );
         expect(detailTabs).toHaveLength(1);
       } else {
         expect(res.sfcContent).toContain(':header="\'卡片:\' + vars.formMode"');
+        expect(res.sfcContent).toContain(':label="tpExprLabel"');
+        expect(res.sfcContent).toContain(':label="tpPropTabLabel"');
         expect(res.sfcContent).toContain(
-          ":label=\"'订单(' + vars.count + ')'\"",
+          "const tpExprLabel = computed(() => ('订单(' + vars.count + ')'));",
+        );
+        expect(res.sfcContent).toContain(
+          "const tpPropTabLabel = computed(() => ('明细(' + vars.count + ')'));",
         );
         expect(res.sfcContent).toContain('name="tp_expr"');
         expect(res.sfcContent).toContain('name="tp_formula"');
         expect(res.sfcContent).toContain(':name="\'panel_\' + vars.count"');
         expect(res.sfcContent).toContain('name="tp_empty"');
         expect(res.sfcContent).toContain('label="有标题" name="有标题"');
-        expect(res.sfcContent).toMatch(/:label="[^"]*有数据[^"]*"/);
+        expect(res.sfcContent).toContain(':label="tpFormulaLabel"');
+        expect(res.sfcContent).toContain(
+          'const tpFormulaLabel = computed(() => {',
+        );
+        expect(res.sfcContent).toContain('有数据');
       }
       expect(validateVueSfc(res.sfcContent).errors).toEqual([]);
     }

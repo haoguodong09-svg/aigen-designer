@@ -1278,7 +1278,7 @@ describe('Codegen regression fixes & real exported project build gate', () => {
       targetUi: 'element-plus',
     });
     expect(customRes.sfcContent).toContain(
-      'v-model:checked="subFormFormData.enabled"',
+      'v-model:checked="subFormData.enabled"',
     );
     expect(validateVueSfc(customRes.sfcContent).errors).toEqual([]);
   });
@@ -3294,10 +3294,13 @@ describe('Codegen regression fixes & real exported project build gate', () => {
       lang: 'js',
       targetUi: 'element-plus',
     });
-    expect(res.sfcContent.indexOf('const funcs =')).toBeLessThan(
-      res.sfcContent.indexOf('watchEffect('),
+    expect(res.sfcContent).toContain(
+      'const doubled = computed(() => double(forms.orderForm?.total));',
     );
-    expect(res.sfcContent).toContain('const $forms = forms;');
+
+    expect(res.sfcContent).not.toContain('watchEffect(');
+    expect(res.sfcContent).not.toContain('const funcs =');
+    expect(res.sfcContent).not.toContain('usePageContext');
 
     const { wrapper } = mountJsSfc(res.sfcContent, {
       ElForm: { template: '<form><slot /></form>' },
@@ -4085,7 +4088,7 @@ describe('Codegen regression fixes & real exported project build gate', () => {
     // 单步条件仅比较字面量 'steps' 时不得误声明 $prev / $steps
     const literalHandlerBlock =
       res.sfcContent.match(
-        /async function onBtn_literal_stepsClick[\s\S]*?\n\}/,
+        /async function onBtnLiteralStepsClick[\s\S]*?\n\}/,
       )?.[0] ?? '';
     expect(literalHandlerBlock).not.toContain('let $prev');
     expect(literalHandlerBlock).not.toContain('const $steps');
@@ -4093,7 +4096,7 @@ describe('Codegen regression fixes & real exported project build gate', () => {
     // 单步条件引用 $prev 也必须声明 $prev
     const singleHandlerBlock =
       res.sfcContent.match(
-        /async function onBtn_single_prevClick[\s\S]*?\n\}/,
+        /async function onBtnSinglePrevClick[\s\S]*?\n\}/,
       )?.[0] ?? '';
     expect(singleHandlerBlock).toMatch(
       /let \$prev(?::\s*unknown)? = undefined;/,
@@ -4265,11 +4268,11 @@ describe('Codegen regression fixes & real exported project build gate', () => {
         lang: 'ts',
         targetUi,
       });
-      expect(res.sfcContent).toContain('const m_exprOpen = ref(false);');
+      expect(res.sfcContent).toContain('const mExprOpen = ref(false);');
       expect(res.sfcContent).toContain('() => Boolean(vars.modalFlag)');
-      expect(res.sfcContent).toContain('m_exprOpen.value = next;');
+      expect(res.sfcContent).toContain('mExprOpen.value = next;');
       expect(res.sfcContent).toContain('{ immediate: true }');
-      expect(res.sfcContent).toContain('const m_staticOpen = ref(true);');
+      expect(res.sfcContent).toContain('const mStaticOpen = ref(true);');
       expect(
         validateVueSfc(res.sfcContent, `ModalExpr_${targetUi}.vue`).errors,
       ).toEqual([]);
@@ -4359,7 +4362,7 @@ describe('Codegen regression fixes & real exported project build gate', () => {
     });
     const readonlyBlock =
       res.sfcContent.match(
-        /<a-modal[^>]*m_readonlyOpen[\s\S]*?<\/a-modal>/,
+        /<a-modal[^>]*mReadonlyOpen[\s\S]*?<\/a-modal>/,
       )?.[0] ?? '';
     expect(readonlyBlock).toContain('<template #footer>');
     expect(readonlyBlock.match(/>关闭<\/a-button>/g)).toHaveLength(1);
@@ -4367,7 +4370,7 @@ describe('Codegen regression fixes & real exported project build gate', () => {
 
     const okOnlyBlock =
       res.sfcContent.match(
-        /<a-modal[^>]*m_ok_onlyOpen[\s\S]*?<\/a-modal>/,
+        /<a-modal[^>]*mOkOnlyOpen[\s\S]*?<\/a-modal>/,
       )?.[0] ?? '';
     expect(okOnlyBlock).toContain('<template #footer>');
     expect(okOnlyBlock).toContain('>知道了</a-button>');
@@ -4375,32 +4378,32 @@ describe('Codegen regression fixes & real exported project build gate', () => {
 
     const noBtnBlock =
       res.sfcContent.match(
-        /<a-modal[^>]*m_no_btnsOpen[\s\S]*?<\/a-modal>/,
+        /<a-modal[^>]*mNoBtnsOpen[\s\S]*?<\/a-modal>/,
       )?.[0] ?? '';
     expect(noBtnBlock).toContain(':footer="null"');
 
     const dedupeBlock =
       res.sfcContent.match(
-        /<a-modal[^>]*m_dedupeOpen[\s\S]*?<\/a-modal>/,
+        /<a-modal[^>]*mDedupeOpen[\s\S]*?<\/a-modal>/,
       )?.[0] ?? '';
     expect(dedupeBlock.match(/>关闭<\/a-button>/g)).toHaveLength(1);
 
     const dynamicBlock =
       res.sfcContent.match(
-        /<a-modal[^>]*m_dynamicOpen[\s\S]*?<\/a-modal>/,
+        /<a-modal[^>]*mDynamicOpen[\s\S]*?<\/a-modal>/,
       )?.[0] ?? '';
     expect(dynamicBlock).toContain('v-if="!(vars.readOnly)"');
 
     const exprTextBlock =
       res.sfcContent.match(
-        /<a-modal[^>]*m_expr_textOpen[\s\S]*?<\/a-modal>/,
+        /<a-modal[^>]*mExprTextOpen[\s\S]*?<\/a-modal>/,
       )?.[0] ?? '';
     expect(exprTextBlock).toContain('{{ vars.closeText }}');
-    expect(exprTextBlock).toContain('onM_expr_textCancel($event)');
+    expect(exprTextBlock).toContain('onMExprTextCancel($event)');
 
     const kebabTextBlock =
       res.sfcContent.match(
-        /<a-modal[^>]*m_kebab_textOpen[\s\S]*?<\/a-modal>/,
+        /<a-modal[^>]*mKebabTextOpen[\s\S]*?<\/a-modal>/,
       )?.[0] ?? '';
     expect(kebabTextBlock).toContain('>收起</a-button>');
 
@@ -4409,7 +4412,7 @@ describe('Codegen regression fixes & real exported project build gate', () => {
     ).toEqual([]);
   });
 
-  it('P1-13: Antd/EP card 与 modal 保留显式空字符串 title/header 且不输出重复属性', async () => {
+  it('P1-13: Antd/EP card 与 modal 省略无意义空字符串 title/header 且保留 null 回退', async () => {
     const antdSchema: PageSchema = {
       schemas: [
         {
@@ -4445,16 +4448,16 @@ describe('Codegen regression fixes & real exported project build gate', () => {
       targetUi: 'antd',
     });
     const cEmpty = antdRes.sfcContent.match(/<a-card[^>]*>/)?.[0] ?? '';
-    expect(cEmpty).toBe('<a-card title="">');
-    expect(cEmpty.match(/\btitle=/g)).toHaveLength(1);
+    expect(cEmpty).toBe('<a-card>');
+    expect(cEmpty).not.toContain('title=');
     expect(antdRes.sfcContent).not.toContain('内部布局容器');
     const cNull =
       antdRes.sfcContent.match(/<a-card[^>]*空值回退标题[^>]*>/)?.[0] ?? '';
+    expect(cNull).toContain('title="空值回退标题"');
     expect(cNull.match(/\btitle=/g)).toHaveLength(1);
     expect(cNull).not.toContain(':title="null"');
     const mEmpty = antdRes.sfcContent.match(/<a-modal[^>]*>/)?.[0] ?? '';
-    expect(mEmpty).toContain('title=""');
-    expect(mEmpty.match(/\btitle=/g)).toHaveLength(1);
+    expect(mEmpty).not.toContain('title=');
     expect(mEmpty).not.toContain('弹窗默认标题');
 
     const epSchema: PageSchema = {
@@ -4485,12 +4488,11 @@ describe('Codegen regression fixes & real exported project build gate', () => {
       targetUi: 'element-plus',
     });
     const epCard = epRes.sfcContent.match(/<el-card[^>]*>/)?.[0] ?? '';
-    expect(epCard).toContain('header=""');
-    expect(epCard.match(/\bheader=/g)).toHaveLength(1);
+    expect(epCard).toBe('<el-card>');
+    expect(epCard).not.toContain('header=');
     expect(epCard).not.toContain('EP内部容器');
     const epModal = epRes.sfcContent.match(/<el-dialog[^>]*>/)?.[0] ?? '';
-    expect(epModal).toContain('title=""');
-    expect(epModal.match(/\btitle=/g)).toHaveLength(1);
+    expect(epModal).not.toContain('title=');
     expect(epModal).not.toContain('EP默认弹窗');
   });
 
@@ -4572,14 +4574,14 @@ describe('Codegen regression fixes & real exported project build gate', () => {
     expect(epRes.sfcContent).toContain('<template #empty>');
     expect(epRes.sfcContent).toContain('type="expand"');
     expect(epRes.sfcContent).toContain('empty-text="自定义空文案"');
-    expect(epRes.sfcContent).toContain(':current-page="tbl_advCurrentPage"');
-    expect(epRes.sfcContent).toContain(':page-size="tbl_advPageSize"');
+    expect(epRes.sfcContent).toContain(':current-page="tblAdvCurrentPage"');
+    expect(epRes.sfcContent).toContain(':page-size="tblAdvPageSize"');
     expect(epRes.sfcContent).toContain(
-      '@current-change="onTbl_advCurrentChange"',
+      '@current-change="onTblAdvCurrentChange"',
     );
-    expect(epRes.sfcContent).toContain('@size-change="onTbl_advSizeChange"');
-    expect(epRes.sfcContent).toContain('const tbl_advCurrentPage = ref(2);');
-    expect(epRes.sfcContent).toContain('const tbl_advPageSize = ref(20);');
+    expect(epRes.sfcContent).toContain('@size-change="onTblAdvSizeChange"');
+    expect(epRes.sfcContent).toContain('const tblAdvCurrentPage = ref(2);');
+    expect(epRes.sfcContent).toContain('const tblAdvPageSize = ref(20);');
     expect(validateVueSfc(epRes.sfcContent, 'EpTableAdv.vue').errors).toEqual(
       [],
     );

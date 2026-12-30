@@ -12,6 +12,11 @@ import {
   compileDeepValueToExpression,
 } from '../compilers/expressionCompiler';
 import {
+  collectRepeatedConditions,
+  hoistDynamicObjectProp,
+  hoistTemplateExpression,
+} from '../compilers/templateExpressionHoister';
+import {
   escapeAttr,
   escapeExprAttr,
   escapeTemplateText,
@@ -215,21 +220,41 @@ export function serializeTemplateProp(
   propValue: unknown,
   sfcCtx: SfcBuildContext,
   options: {
+    exprHint?: string;
     formDataVar?: string;
     hoistHint?: string;
     hoistThreshold?: number;
     inTableCell?: boolean;
+    repeatedConditionMap?: Map<string, string>;
   } = {},
 ): string {
   if (propValue === undefined) return '';
   const attrName = toKebabCase(propName);
+  const lowerAttr = attrName.toLowerCase();
+
+  if (
+    typeof propValue === 'string' &&
+    propValue === '' &&
+    (lowerAttr === 'title' ||
+      lowerAttr === 'prefix' ||
+      lowerAttr === 'suffix' ||
+      lowerAttr === 'header')
+  ) {
+    return '';
+  }
+  if (
+    propName === 'type' &&
+    propValue === 'default' &&
+    sfcCtx.currentNodeType === 'button'
+  ) {
+    return '';
+  }
 
   if (isJSExpressionBinding(propValue) || isFormulaExpressionModel(propValue)) {
     const expr = compileBoundExpression(propValue, sfcCtx, {
       formDataVar: options.formDataVar,
       inTableCell: options.inTableCell,
     });
-    const lowerAttr = attrName.toLowerCase();
     if (URL_ATTR_NAMES.has(lowerAttr)) {
       const literalUrl = extractSimpleQuotedLiteral(expr);
       if (literalUrl !== null && isUnsafeUrl(literalUrl, lowerAttr)) {
@@ -241,7 +266,25 @@ export function serializeTemplateProp(
         return `:${attrName}="'${getSafeUrlFallback(lowerAttr)}'"`;
       }
     }
-    return `:${attrName}="${escapeExprAttr(expr)}"`;
+    const fallbackHint = sfcCtx.currentNodeHint
+      ? `${sfcCtx.currentNodeHint}_${propName}`
+      : propName;
+    const hint = options.exprHint ?? options.hoistHint ?? fallbackHint;
+    const hoistedObjectExpr = hoistDynamicObjectProp(
+      expr,
+      sfcCtx,
+      hint,
+      Boolean(options.inTableCell),
+    );
+    const hoistedExpr = hoistTemplateExpression(hoistedObjectExpr, sfcCtx, {
+      attrName,
+      formDataVar: options.formDataVar,
+      hint,
+      inTableCell: options.inTableCell,
+      nodeId: sfcCtx.currentNodeId,
+      repeatedConditionMap: options.repeatedConditionMap,
+    });
+    return `:${attrName}="${escapeExprAttr(hoistedExpr)}"`;
   }
 
   if (typeof propValue === 'boolean') {
@@ -253,7 +296,6 @@ export function serializeTemplateProp(
   }
 
   if (typeof propValue === 'string') {
-    const lowerAttr = attrName.toLowerCase();
     if (URL_ATTR_NAMES.has(lowerAttr) && isUnsafeUrl(propValue, lowerAttr)) {
       sfcCtx.addDiagnostic({
         code: 'UNSAFE_URL_BLOCKED',
@@ -275,6 +317,20 @@ export function serializeTemplateProp(
       formDataVar: options.formDataVar,
       inTableCell: options.inTableCell,
     });
+    if (
+      propValue &&
+      typeof propValue === 'object' &&
+      !Array.isArray(propValue) &&
+      Object.keys(propValue as Record<string, unknown>).length > 2
+    ) {
+      const hoistedObject = hoistDynamicObjectProp(
+        expr,
+        sfcCtx,
+        options.exprHint ?? options.hoistHint ?? propName,
+        Boolean(options.inTableCell),
+      );
+      return `:${attrName}="${escapeExprAttr(hoistedObject)}"`;
+    }
     return `:${attrName}="${escapeExprAttr(expr)}"`;
   }
 
@@ -320,18 +376,37 @@ export function serializePropsObject(
     'style',
     'value',
   ]);
+  const repeatedConditionMap = collectRepeatedConditions(
+    Object.values(propsObj)
+      .filter(
+        (val) => isJSExpressionBinding(val) || isFormulaExpressionModel(val),
+      )
+      .map((val) =>
+        compileBoundExpression(val, sfcCtx, {
+          formDataVar: options.formDataVar,
+          inTableCell: options.inTableCell,
+        }),
+      ),
+  );
   const attrs: string[] = [];
 
   for (const [rawKey, val] of Object.entries(propsObj)) {
     if (val === undefined) continue;
     if (defaultExclude.has(rawKey) || options.exclude?.has(rawKey)) continue;
     const mappedKey = options.propMap?.[rawKey] ?? rawKey;
+    const exprHint = options.hoistPrefix
+      ? `${options.hoistPrefix}_${mappedKey}`
+      : sfcCtx.currentNodeHint
+        ? `${sfcCtx.currentNodeHint}_${mappedKey}`
+        : mappedKey;
     const serialized = serializeTemplateProp(mappedKey, val, sfcCtx, {
+      exprHint,
       formDataVar: options.formDataVar,
       hoistHint: options.hoistPrefix
         ? `${options.hoistPrefix}_${mappedKey}`
         : mappedKey,
       inTableCell: options.inTableCell,
+      repeatedConditionMap,
     });
     if (serialized) attrs.push(serialized);
   }
@@ -463,7 +538,17 @@ export function renderTextContent(
   }
   if (isJSExpressionBinding(val) || isFormulaExpressionModel(val)) {
     const expr = compileBoundExpression(val, sfcCtx, options);
-    return `{{ ${expr} }}`;
+    const hint = sfcCtx.currentNodeHint
+      ? `${sfcCtx.currentNodeHint}_text`
+      : undefined;
+    const hoistedExpr = hoistTemplateExpression(expr, sfcCtx, {
+      attrName: 'text',
+      formDataVar: options.formDataVar,
+      hint,
+      inTableCell: options.inTableCell,
+      nodeId: sfcCtx.currentNodeId,
+    });
+    return `{{ ${hoistedExpr} }}`;
   }
   if (
     typeof val === 'object' ||

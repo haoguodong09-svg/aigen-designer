@@ -10,6 +10,11 @@ import {
 import { isValidJsIdentifier, toCamelCase, toJsLiteral } from '../core/naming';
 import { compileConditionGroup } from './conditionCompiler';
 import { compileDeepValueToExpression } from './expressionCompiler';
+import {
+  desugarComponentAction,
+  ensureConfirmActionHelper,
+  ensureNativeMessageAccess,
+} from './methodDesugarer';
 
 export interface ActionCompileContext {
   eventName: string;
@@ -58,7 +63,7 @@ function compileArgExpr(
   // 兼容表格插槽内裸字符串行变量引用（与 actionExecutionEngine.ts 保持一致）
   if (actCtx.inTableCell && typeof arg === 'string') {
     const trimmed = arg.trim();
-    if (/^(?:row|record|rowIndex|text)(?:\.[A-Za-z_$][\w$]*)*$/.test(trimmed)) {
+    if (/^(?:row|record|rowIndex|text)(?:\.[a-z_$][\w$]*)*$/i.test(trimmed)) {
       return trimmed;
     }
   }
@@ -66,6 +71,7 @@ function compileArgExpr(
     eventVar: '$event',
     formDataVar: actCtx.formDataVar,
     inTableCell: actCtx.inTableCell,
+    inTemplate: false,
   });
 }
 
@@ -84,6 +90,7 @@ function compileSingleActionCall(
       : ['...eventArgs'];
 
   const isTs = sfcCtx.lang === 'ts';
+  const isTier1 = sfcCtx.deabstractionTier === 1;
 
   switch (action.type) {
     case 'api': {
@@ -163,6 +170,19 @@ function compileSingleActionCall(
         sfcCtx.ensureDynamicAttrVar(targetId);
       }
 
+      if (isTier1) {
+        const nativeCall = desugarComponentAction(
+          sfcCtx,
+          targetId,
+          methodName,
+          argExprs,
+        );
+        if (nativeCall === null) return 'undefined';
+        if (methodName === 'validate') return `await ${nativeCall}`;
+        return nativeCall;
+      }
+
+      sfcCtx.usedContextBindings.add('find');
       const methodAccess = isValidJsIdentifier(methodName)
         ? `.${methodName}`
         : `[${JSON.stringify(methodName)}]`;
@@ -175,6 +195,23 @@ function compileSingleActionCall(
     case 'custom': {
       const name = action.methodName;
       if (!name) return null;
+      if (isTier1) {
+        if (
+          !isValidJsIdentifier(name) ||
+          !sfcCtx.topLevelMethodNames.has(name)
+        ) {
+          return 'undefined';
+        }
+        let callArgs = argExprs.join(', ');
+        if (isTs) {
+          callArgs = argExprs
+            .map((expr) =>
+              expr.startsWith('...') ? `...(${expr.slice(3)} as any)` : expr,
+            )
+            .join(', ');
+        }
+        return `await ${name}(${callArgs})`;
+      }
       const callee = isValidJsIdentifier(name)
         ? `funcs.${name}`
         : `funcs[${JSON.stringify(name)}]`;
@@ -187,13 +224,14 @@ function compileSingleActionCall(
     case 'event': {
       const eventName = action.target || action.methodName || action.id || '';
       if (!eventName) return null;
+      sfcCtx.usedContextBindings.add('emitEvent');
       let payloadExpr: string;
       if (parsed.hasExplicitArgs) {
         if (parsed.args.length > 1) {
           const isTableCellBareVar =
             actCtx.inTableCell &&
             typeof parsed.args[0] === 'string' &&
-            /^(?:row|record|rowIndex|text)(?:\.[A-Za-z_$][\w$]*)*$/.test(
+            /^(?:row|record|rowIndex|text)(?:\.[a-z_$][\w$]*)*$/i.test(
               parsed.args[0].trim(),
             );
           if (!isTableCellBareVar && parsed.args[0] === eventName) {
@@ -237,20 +275,29 @@ function compileSingleActionCall(
         name === 'emitEvent' ||
         name === 'onEvent'
       ) {
+        sfcCtx.usedContextBindings.add(name);
         if (isTs && !parsed.hasExplicitArgs) {
           return `(${name} as (...args: any[]) => any)(${argExprs.join(', ')})`;
         }
         return `${name}(${argExprs.join(', ')})`;
       }
       if (name === '$confirm') {
+        if (isTier1) {
+          const helper = ensureConfirmActionHelper(sfcCtx);
+          return `await ${helper}(${argExprs.join(', ')})`;
+        }
+        sfcCtx.usedContextBindings.add('$confirm');
         if (isTs && (!parsed.hasExplicitArgs || parsed.args.length !== 1)) {
           return `await ($confirm as (...args: any[]) => any)(${argExprs.join(', ')})`;
         }
         return `await $confirm(${argExprs.join(', ')})`;
       }
       if (name === 'message' || name === '$message') {
+        const messageRef = isTier1
+          ? ensureNativeMessageAccess(sfcCtx)
+          : 'ctx.state.$message';
         if (parsed.hasExplicitArgs && parsed.args.length === 0) {
-          return `ctx.state.$message.info('')`;
+          return `${messageRef}.info('')`;
         }
         if (
           parsed.hasExplicitArgs &&
@@ -258,7 +305,7 @@ function compileSingleActionCall(
           typeof parsed.args[0] === 'string' &&
           ['error', 'info', 'success', 'warning'].includes(parsed.args[0])
         ) {
-          return `ctx.state.$message.${parsed.args[0]}(String(${argExprs[1]} ?? ''))`;
+          return `${messageRef}.${parsed.args[0]}(String(${argExprs[1]} ?? ''))`;
         }
         if (
           parsed.hasExplicitArgs &&
@@ -279,23 +326,24 @@ function compileSingleActionCall(
             sfcCtx,
             actCtx,
           );
-          return `ctx.state.$message.${lvl}(String(${contentExpr} ?? ''))`;
+          return `${messageRef}.${lvl}(String(${contentExpr} ?? ''))`;
         }
         if (
           parsed.hasExplicitArgs &&
           parsed.args.length === 1 &&
           typeof parsed.args[0] === 'string'
         ) {
-          return `ctx.state.$message.info(String(${argExprs[0]} ?? ''))`;
+          return `${messageRef}.info(String(${argExprs[0]} ?? ''))`;
         }
         if (parsed.hasExplicitArgs && parsed.args.length === 1) {
-          return `((_m${isTs ? ': any' : ''}) => (_m && typeof _m === 'object' ? ctx.state.$message[_m.type === 'success' || _m.type === 'warning' || _m.type === 'error' ? _m.type : 'info'](String(_m.content ?? _m.message ?? _m.text ?? '')) : ctx.state.$message.info(String(_m ?? ''))))(${argExprs[0]})`;
+          return `((_m${isTs ? ': any' : ''}) => (_m && typeof _m === 'object' ? ${messageRef}[_m.type === 'success' || _m.type === 'warning' || _m.type === 'error' ? _m.type : 'info'](String(_m.content ?? _m.message ?? _m.text ?? '')) : ${messageRef}.info(String(_m ?? ''))))(${argExprs[0]})`;
         }
         if (parsed.hasExplicitArgs && parsed.args.length >= 2) {
-          return `((_a0${isTs ? ': any' : ''}, _a1${isTs ? ': any' : ''}) => (_a0 === 'success' || _a0 === 'warning' || _a0 === 'info' || _a0 === 'error' ? ctx.state.$message[_a0](String(_a1 ?? '')) : ctx.state.$message.info(String(_a0 ?? ''))))(${argExprs[0]}, ${argExprs[1]})`;
+          return `((_a0${isTs ? ': any' : ''}, _a1${isTs ? ': any' : ''}) => (_a0 === 'success' || _a0 === 'warning' || _a0 === 'info' || _a0 === 'error' ? ${messageRef}[_a0](String(_a1 ?? '')) : ${messageRef}.info(String(_a0 ?? ''))))(${argExprs[0]}, ${argExprs[1]})`;
         }
-        return `ctx.state.$message.info(String(eventArgs[0] ?? ''))`;
+        return `${messageRef}.info(String(eventArgs[0] ?? ''))`;
       }
+      if (isTier1) return 'undefined';
       sfcCtx.addDiagnostic({
         code: 'PUBLIC_METHOD_STUB',
         level: 'warning',
@@ -316,7 +364,7 @@ function isSimpleFastPath(
   actCtx: ActionCompileContext,
   sfcCtx: SfcBuildContext,
 ): boolean {
-  if (actions.length !== 1 || actCtx.inTableCell) return false;
+  if (actions.length !== 1) return false;
   const act = actions[0];
   if (
     act.condition ||
@@ -325,6 +373,21 @@ function isSimpleFastPath(
   ) {
     return false;
   }
+  if (actCtx.inTableCell) {
+    if (
+      act.type !== 'custom' ||
+      !act.methodName ||
+      !isValidJsIdentifier(act.methodName) ||
+      !sfcCtx.topLevelMethodNames.has(act.methodName)
+    ) {
+      return false;
+    }
+    const parsed = parseActionArgs(act, sfcCtx);
+    if (!parsed.valid || !parsed.hasExplicitArgs || parsed.args.length === 0) {
+      return false;
+    }
+    return parsed.args.every((arg) => isSimpleRowArgOrLiteral(arg, actCtx));
+  }
   return (
     act.type === 'custom' &&
     Boolean(act.methodName) &&
@@ -332,6 +395,126 @@ function isSimpleFastPath(
     sfcCtx.topLevelMethodNames.has(act.methodName) &&
     (act.args === undefined || act.args === null || act.args === '')
   );
+}
+
+function isSimpleRowArgOrLiteral(
+  arg: unknown,
+  actCtx: ActionCompileContext,
+): boolean {
+  if (
+    arg === null ||
+    arg === undefined ||
+    typeof arg === 'boolean' ||
+    typeof arg === 'number'
+  ) {
+    return true;
+  }
+  if (isJSExpressionBinding(arg)) {
+    if (!actCtx.inTableCell) return false;
+    return /^(?:row|record|rowIndex|text)(?:\.[a-z_$][\w$]*)*$/i.test(
+      arg.value.trim(),
+    );
+  }
+  if (typeof arg !== 'string') return false;
+  if (!actCtx.inTableCell) return true;
+  // 任意字符串参数在 compileArgExpr 中要么是行变量路径，要么按字面量输出
+  return true;
+}
+
+function buildTableCellFastPathCall(
+  action: ActionsModel,
+  sfcCtx: SfcBuildContext,
+  actCtx: ActionCompileContext,
+): null | string {
+  const parsed = parseActionArgs(action, sfcCtx);
+  if (!parsed.valid || !parsed.hasExplicitArgs) return null;
+  const methodName = action.methodName;
+  if (!methodName) return null;
+  const argExprs = parsed.args.map((arg) =>
+    compileArgExpr(arg, sfcCtx, actCtx),
+  );
+  return `${methodName}(${argExprs.join(', ')})`;
+}
+
+function codeUsesIdentifier(code: string, name: string): boolean {
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i += 1;
+      while (i < code.length) {
+        if (code[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (code[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      i += 1;
+      while (i < code.length) {
+        if (code[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (code[i] === '`') {
+          i += 1;
+          break;
+        }
+        if (code[i] === '$' && code[i + 1] === '{') {
+          const innerStart = i + 2;
+          let depth = 1;
+          let j = innerStart;
+          while (j < code.length) {
+            if (code[j] === '{') depth += 1;
+            else if (code[j] === '}') {
+              depth -= 1;
+              if (depth === 0) break;
+            }
+            j += 1;
+          }
+          if (codeUsesIdentifier(code.slice(innerStart, j), name)) {
+            return true;
+          }
+          i = j + 1;
+          continue;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      i = nl === -1 ? code.length : nl + 1;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      i = end === -1 ? code.length : end + 2;
+      continue;
+    }
+    if (/[a-z_$]/i.test(ch)) {
+      let j = i + 1;
+      while (j < code.length && /[\w$]/.test(code[j])) j += 1;
+      const word = code.slice(i, j);
+      if (word === name) {
+        let prev = i - 1;
+        while (prev >= 0 && /\s/.test(code[prev])) prev -= 1;
+        const prevCh = prev >= 0 ? code[prev] : '';
+        if (prevCh !== '.') return true;
+      }
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
 }
 
 /**
@@ -356,9 +539,14 @@ export function compileEventActions(
     }
   }
 
-  // 极简快路径：单步无参自定义方法且已解构为顶层变量时直接引用方法名（保留名走 TS 安全异步 handler 防止 (...args) 触发 TS2556）
+  // 极简快路径：单步方法已解构为顶层变量时直接引用方法名；表格单元格支持单步行参数直连
   if (isSimpleFastPath(enabled, actCtx, sfcCtx)) {
-    return enabled[0].methodName;
+    if (actCtx.inTableCell) {
+      const directCall = buildTableCellFastPathCall(enabled[0], sfcCtx, actCtx);
+      if (directCall) return directCall;
+    } else {
+      return enabled[0].methodName;
+    }
   }
 
   const isTs = sfcCtx.lang === 'ts';
@@ -369,7 +557,7 @@ export function compileEventActions(
     'handleEvent',
   );
 
-  const bodyLines: string[] = [];
+  const actionBodyLines: string[] = [];
   const usesPipelineVars =
     enabled.length > 1 ||
     enabled.some((a) => {
@@ -380,16 +568,6 @@ export function compileEventActions(
         conditionReferencesPipelineVars(a.condition)
       );
     });
-
-  if (usesPipelineVars) {
-    bodyLines.push(
-      `  let $prev${isTs ? ': unknown' : ''} = undefined;`,
-      `  const $steps${isTs ? ': Record<string, unknown>' : ''} = {};`,
-    );
-  }
-
-  const eventSetup = `  const $event = eventArgs[0];`;
-  bodyLines.push(eventSetup);
 
   for (const act of enabled) {
     const callExpr = compileSingleActionCall(act, sfcCtx, actCtx);
@@ -419,25 +597,58 @@ export function compileEventActions(
       wrapped = `if (${condExpr}) {\n${indentLines(wrapped, 2)}\n}`;
     }
 
-    bodyLines.push(indentLines(wrapped, 2));
+    actionBodyLines.push(indentLines(wrapped, 2));
   }
+
+  const actionBodyText = actionBodyLines.join('\n');
+  const usesEventVar = codeUsesIdentifier(actionBodyText, '$event');
+  const usesEventArgs = codeUsesIdentifier(actionBodyText, 'eventArgs');
+  const bodyLines: string[] = [];
+  if (usesPipelineVars) {
+    bodyLines.push(
+      `  let $prev${isTs ? ': unknown' : ''} = undefined;`,
+      `  const $steps${isTs ? ': Record<string, unknown>' : ''} = {};`,
+    );
+  }
+  if (usesEventVar) {
+    bodyLines.push('  const $event = eventArgs[0];');
+  }
+  bodyLines.push(...actionBodyLines);
 
   // 修复 public method 在 JS 模式下去掉 `as any`
   const sanitizedBody = isTs
     ? bodyLines.join('\n')
     : bodyLines.join('\n').replaceAll('(ctx as any)', 'ctx');
 
+  const usedRowVars = actCtx.inTableCell
+    ? ['row', 'record', 'rowIndex', 'text'].filter((name) =>
+        codeUsesIdentifier(actionBodyText, name),
+      )
+    : [];
+  const canDirectTableCellCall =
+    actCtx.inTableCell && !usesEventVar && !usesEventArgs;
+  const rowCtxFieldList = usedRowVars
+    .map((name) => (name === 'rowIndex' ? 'rowIndex: number' : `${name}: any`))
+    .join('; ');
+  const directRowCtxType =
+    rowCtxFieldList.length > 0
+      ? `{ ${rowCtxFieldList}; [key: string]: any }`
+      : '{ [key: string]: any }';
+
   const paramsSig = actCtx.inTableCell
     ? isTs
-      ? 'rowCtx: { row: any; record: any; rowIndex: number; text: unknown }, ...eventArgs: unknown[]'
+      ? canDirectTableCellCall
+        ? `rowCtx: ${directRowCtxType}, ...eventArgs: unknown[]`
+        : 'rowCtx: { row: any; record: any; rowIndex: number; text: unknown }, ...eventArgs: unknown[]'
       : 'rowCtx, ...eventArgs'
     : isTs
       ? '...eventArgs: unknown[]'
       : '...eventArgs';
 
-  const rowDestructure = actCtx.inTableCell
-    ? '  const { row, record, rowIndex, text } = rowCtx;\n'
-    : '';
+  const rowDestructure =
+    usedRowVars.length > 0
+      ? `  const { ${usedRowVars.join(', ')} } = rowCtx;\n`
+      : '';
 
   sfcCtx.addStatement(
     `handler:${handlerName}`,
@@ -446,6 +657,11 @@ export function compileEventActions(
   );
 
   if (actCtx.inTableCell) {
+    if (canDirectTableCellCall) {
+      const rowCtxLiteral =
+        usedRowVars.length > 0 ? `{ ${usedRowVars.join(', ')} }` : '{}';
+      return `${handlerName}(${rowCtxLiteral})`;
+    }
     return `(...args) => ${handlerName}({ row, record, rowIndex, text }, ...args)`;
   }
   return handlerName;

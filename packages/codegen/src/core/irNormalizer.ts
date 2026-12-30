@@ -174,6 +174,12 @@ function isModalLikeType(type: string): boolean {
   return type === 'modal';
 }
 
+function stripFormSuffix(scopeName: string): string {
+  const camel = toCamelCase(scopeName, 'named');
+  const stripped = camel.replace(/form$/i, '');
+  return stripped || camel || 'named';
+}
+
 function extractPluginMetadata(pluginManager: unknown): {
   adapters: Record<string, ComponentCodegenAdapter>;
   bindModels: Record<string, string>;
@@ -247,17 +253,18 @@ export function normalizePageSchemaToIR(
       if (formNode && !existing.formNodeId) {
         existing.formNodeId = formNode.id;
         existing.formRefName = scopeNameAllocator.allocate(
-          `${scopeName}FormRef`,
+          `${stripFormSuffix(scopeName)}FormRef`,
           'formRef',
         );
       }
       return existing;
     }
     const isDefault = scopeName === 'default';
+    const baseName = stripFormSuffix(scopeName);
     const dataVarName = isDefault
       ? 'formData'
       : scopeNameAllocator.allocate(
-          `${toCamelCase(scopeName)}FormData`,
+          `${toCamelCase(baseName)}FormData`,
           'namedFormData',
         );
     const created: FormScopeIR = {
@@ -265,7 +272,7 @@ export function normalizePageSchemaToIR(
       formNodeId: formNode?.id,
       formRefName: formNode
         ? scopeNameAllocator.allocate(
-            isDefault ? 'formRef' : `${scopeName}FormRef`,
+            isDefault ? 'formRef' : `${toCamelCase(baseName)}FormRef`,
             'formRef',
           )
         : undefined,
