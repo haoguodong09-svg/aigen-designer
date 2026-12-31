@@ -9,14 +9,27 @@ import type {
   VirtualFileLanguage,
 } from '@aigen-designer/types';
 
+import type { Component, ShallowRef } from 'vue';
+
 import type { VirtualTreeNode } from '../core/virtualFs';
 import type { HighlightLine } from './highlighter';
 
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onErrorCaptured,
+  onMounted,
+  ref,
+  shallowRef,
+  toRaw,
+  watch,
+} from 'vue';
 
 import { detectTargetUi } from '../core/codeGenerator';
 
 /* eslint-disable perfectionist/sort-imports */
+import { AigenIcon } from '@aigen-designer/base-ui';
 import { pluginManager } from '@aigen-designer/manager';
 import { useDesignerContext, useTheme } from '@aigen-designer/hooks';
 /* eslint-enable perfectionist/sort-imports */
@@ -54,14 +67,102 @@ const loading = ref(false);
 const exporting = ref(false);
 const copied = ref(false);
 const isFullscreen = ref(false);
+const hasOpened = ref(false);
 const fileSearch = ref('');
 const collapsedDirs = ref<Set<string>>(new Set());
-const result = ref<CodegenResult | null>(null);
+const result = shallowRef<CodegenResult | null>(null);
 const generationError = ref('');
 const activeFilePath = ref('');
 const selectedPaths = ref<Set<string>>(new Set());
 const showDiagnostics = ref(true);
-const highlightedLines = ref<HighlightLine[]>([]);
+const highlightedLines = shallowRef<HighlightLine[]>([]);
+const modalRef = ref<HTMLElement | null>(null);
+const monacoEditorRef = ref<any>(null);
+let failedMonacoComponent: Component | null = null;
+
+// 使用 shallowRef 缓存已注册的 MonacoEditor：首次打开按需解析并随弹窗 v-show 保活，
+// 避免关闭重开时销毁重建 Monaco（消除强制重排与白屏闪烁），同时杜绝误触发 Shiki 降级。
+const MonacoEditor: ShallowRef<Component | null> = shallowRef(null);
+
+function resolveRegisteredMonacoEditor(): Component | null {
+  return (pluginManager.component.get('monacoEditor') as Component) ?? null;
+}
+
+function syncRegisteredMonacoEditor(): Component | null {
+  const registered = resolveRegisteredMonacoEditor();
+  if (!registered) {
+    failedMonacoComponent = null;
+    MonacoEditor.value = null;
+    return null;
+  }
+  const rawRegistered = toRaw(registered);
+  if (failedMonacoComponent && rawRegistered !== toRaw(failedMonacoComponent)) {
+    failedMonacoComponent = null;
+  }
+  if (failedMonacoComponent && rawRegistered === toRaw(failedMonacoComponent)) {
+    MonacoEditor.value = null;
+    return null;
+  }
+  if (!MonacoEditor.value) {
+    MonacoEditor.value = registered;
+  }
+  return MonacoEditor.value;
+}
+
+function isMonacoSubtreeError(
+  instance: unknown,
+  targetComponent: Component,
+): boolean {
+  const rawTarget = toRaw(targetComponent);
+  let current = (
+    instance as null | { $?: { parent?: unknown; type?: unknown } }
+  )?.$;
+  while (current) {
+    if (current.type && toRaw(current.type) === rawTarget) {
+      return true;
+    }
+    current = (current as { parent?: typeof current }).parent;
+  }
+  return false;
+}
+
+// 仅捕获 MonacoEditor 子树（含异步加载包装器与挂载后内部渲染异常）的错误并自动回退至 Shiki，
+// 避免误吞弹窗内其他无关子组件的异常。
+onErrorCaptured((err, instance) => {
+  const currentMonaco = MonacoEditor.value;
+  if (!currentMonaco) return;
+  if (isMonacoSubtreeError(instance, currentMonaco)) {
+    console.warn(
+      '[AigenCodegenModal] MonacoEditor 加载或渲染异常，已自动回退至 Shiki 预览:',
+      err,
+    );
+    failedMonacoComponent = currentMonaco;
+    MonacoEditor.value = null;
+    return false;
+  }
+});
+
+const MONACO_VIEWER_CONFIG = {
+  automaticLayout: true,
+  codeLens: false,
+  domReadOnly: true,
+  folding: true,
+  fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace",
+  fontSize: 12.5,
+  lineHeight: 21,
+  minimap: { enabled: false },
+  padding: { bottom: 12, top: 12 },
+  parameterHints: { enabled: false },
+  quickSuggestions: false,
+  renderLineHighlight: 'line',
+  renderValidationDecorations: 'off',
+  scrollBeyondLastLine: false,
+  selectOnLineNumbers: true,
+  smoothScrolling: true,
+  tabSize: 2,
+  wordBasedSuggestions: 'off',
+  wordWrap: 'off',
+} as const;
 
 const canWriteDir = computed(() => supportsFileSystemAccess());
 const showExplorer = computed(() => mode.value === 'project');
@@ -153,18 +254,39 @@ const activeBreadcrumbs = computed(() => {
   return getFullVirtualFilePath(activeFile.value).split('/').filter(Boolean);
 });
 
-const activeLineCount = computed(() => {
-  const text = activeFile.value?.fileContent ?? '';
-  return text ? text.split('\n').length : 0;
-});
+const textEncoder =
+  typeof TextEncoder === 'undefined' ? null : new TextEncoder();
+const fileStatsCache = new WeakMap<
+  VirtualFile,
+  { bytes: number; lines: number }
+>();
 
-function computeByteSize(text: string): number {
-  if (!text) return 0;
-  if (typeof TextEncoder !== 'undefined') {
-    return new TextEncoder().encode(text).length;
+function getFileStats(file: null | VirtualFile): {
+  bytes: number;
+  lines: number;
+} {
+  if (!file) return { bytes: 0, lines: 0 };
+  const cached = fileStatsCache.get(file);
+  if (cached) return cached;
+  const text = file.fileContent ?? '';
+  const bytes = text
+    ? textEncoder
+      ? textEncoder.encode(text).length
+      : text.length
+    : 0;
+  let lines = 0;
+  if (text) {
+    lines = 1;
+    for (let i = 0; i < text.length; i++) {
+      if (text.codePointAt(i) === 10) lines++;
+    }
   }
-  return text.length;
+  const stats = { bytes, lines };
+  fileStatsCache.set(file, stats);
+  return stats;
 }
+
+const activeLineCount = computed(() => getFileStats(activeFile.value).lines);
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -173,7 +295,7 @@ function formatBytes(bytes: number): string {
 }
 
 const activeFileSizeLabel = computed(() =>
-  formatBytes(computeByteSize(activeFile.value?.fileContent ?? '')),
+  formatBytes(getFileStats(activeFile.value).bytes),
 );
 
 const selectedFiles = computed(() =>
@@ -182,7 +304,7 @@ const selectedFiles = computed(() =>
 
 const selectedTotalSizeLabel = computed(() => {
   const total = selectedFiles.value.reduce(
-    (sum, f) => sum + computeByteSize(f.fileContent ?? ''),
+    (sum, f) => sum + getFileStats(f).bytes,
     0,
   );
   return formatBytes(total);
@@ -286,15 +408,131 @@ function getFileIconKind(fileName: string): VirtualFileLanguage {
   if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs'))
     return 'js';
   if (lower.endsWith('.json')) return 'json';
-  if (lower.endsWith('.css') || lower.endsWith('.less')) return 'css';
+  if (
+    lower.endsWith('.css') ||
+    lower.endsWith('.less') ||
+    lower.endsWith('.scss')
+  )
+    return 'css';
   if (lower.endsWith('.html')) return 'html';
   if (lower.endsWith('.md')) return 'markdown';
   return 'text';
 }
 
+const activeFileContent = computed(() => activeFile.value?.fileContent ?? '');
+
+function resolveMonacoLanguage(file: null | VirtualFile): string {
+  if (!file) return 'plaintext';
+  const lowerName = file.fileName.toLowerCase();
+  const kind = file.language ?? getFileIconKind(file.fileName);
+  switch (kind) {
+    case 'css': {
+      if (lowerName.endsWith('.less')) return 'less';
+      if (lowerName.endsWith('.scss')) return 'scss';
+      return 'css';
+    }
+    case 'html': {
+      return 'html';
+    }
+    case 'js': {
+      return 'javascript';
+    }
+    case 'json': {
+      return 'json';
+    }
+    case 'markdown': {
+      return 'markdown';
+    }
+    case 'ts': {
+      return 'typescript';
+    }
+    case 'vue': {
+      return 'vue';
+    }
+    default: {
+      return 'plaintext';
+    }
+  }
+}
+
+const activeMonacoLanguage = computed(() =>
+  resolveMonacoLanguage(activeFile.value),
+);
+
+const activeFullPath = computed(() =>
+  activeFile.value ? getFullVirtualFilePath(activeFile.value) : '',
+);
+
+function syncMonacoContent(resetScroll = false) {
+  const editorComp = monacoEditorRef.value;
+  if (!editorComp) return;
+  const nextContent = activeFileContent.value;
+  const nextLanguage = activeMonacoLanguage.value;
+  const instance = editorComp.getEditor?.();
+  if (instance) {
+    if (instance.getValue?.() !== nextContent) {
+      editorComp.setValue?.(nextContent, nextLanguage);
+    }
+    if (resetScroll) {
+      instance.setScrollTop?.(0);
+      instance.setScrollLeft?.(0);
+    }
+    return;
+  }
+  editorComp.setValue?.(nextContent, nextLanguage);
+}
+
+watch(
+  [activeFileContent, activeFullPath, monacoEditorRef],
+  ([, nextPath], [, prevPath]) => {
+    if (!modalState.isOpen.value) return;
+    syncMonacoContent(nextPath !== prevPath);
+  },
+  { flush: 'post' },
+);
+
+let layoutRafId: null | number = null;
+let isUnmounted = false;
+
+function scheduleMonacoLayout() {
+  nextTick(() => {
+    if (isUnmounted || typeof window === 'undefined') return;
+    if (layoutRafId !== null) {
+      window.cancelAnimationFrame(layoutRafId);
+    }
+    layoutRafId = window.requestAnimationFrame(() => {
+      layoutRafId = null;
+      if (isUnmounted) return;
+      monacoEditorRef.value?.getEditor?.()?.layout?.();
+    });
+  });
+}
+
+watch(
+  [
+    isFullscreen,
+    showExplorer,
+    showDiagnostics,
+    () => diagnostics.value.length > 0,
+  ],
+  () => {
+    if (modalState.isOpen.value && MonacoEditor.value) {
+      scheduleMonacoLayout();
+    }
+  },
+);
+
 let highlightSeq = 0;
 
 async function updateHighlight() {
+  if (!modalState.isOpen.value) {
+    highlightedLines.value = [];
+    return;
+  }
+  if (syncRegisteredMonacoEditor()) {
+    highlightedLines.value = [];
+    return;
+  }
   const file = activeFile.value;
   if (!file) {
     highlightedLines.value = [];
@@ -306,17 +544,19 @@ async function updateHighlight() {
   highlightedLines.value = buildPlainHighlightLines(code);
   const seq = ++highlightSeq;
   const lines = await highlightCodeToLines(code, fileLang, isDark.value);
-  if (seq === highlightSeq) {
+  if (seq === highlightSeq && modalState.isOpen.value && !MonacoEditor.value) {
     highlightedLines.value = lines;
   }
 }
 
 watch(
   [
+    () => modalState.isOpen.value,
     () => activeFile.value?.fileContent,
     () => activeFile.value?.fileName,
     () => activeFile.value?.language,
     isDark,
+    MonacoEditor,
   ],
   () => {
     void updateHighlight();
@@ -324,7 +564,52 @@ watch(
   { immediate: true },
 );
 
+const TEXT_INPUT_DEBOUNCE_MS = 180;
 let generationSeq = 0;
+let genRafId: null | number = null;
+let genTimerId: null | ReturnType<typeof setTimeout> = null;
+
+function cancelScheduledGeneration() {
+  if (genRafId !== null && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(genRafId);
+    genRafId = null;
+  }
+  if (genTimerId !== null) {
+    clearTimeout(genTimerId);
+    genTimerId = null;
+  }
+}
+
+function scheduleAfterNextPaint(task: () => void, debounceMs = 0) {
+  cancelScheduledGeneration();
+  if (isUnmounted) return;
+  if (debounceMs > 0) {
+    genTimerId = setTimeout(() => {
+      genTimerId = null;
+      if (!isUnmounted) task();
+    }, debounceMs);
+    return;
+  }
+  const canUseRaf =
+    typeof window !== 'undefined' &&
+    typeof window.requestAnimationFrame === 'function' &&
+    (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+  if (canUseRaf) {
+    genRafId = window.requestAnimationFrame(() => {
+      genRafId = null;
+      if (isUnmounted) return;
+      genTimerId = setTimeout(() => {
+        genTimerId = null;
+        if (!isUnmounted) task();
+      }, 0);
+    });
+    return;
+  }
+  genTimerId = setTimeout(() => {
+    genTimerId = null;
+    if (!isUnmounted) task();
+  }, 0);
+}
 
 async function runGeneration() {
   if (!modalState.isOpen.value) return;
@@ -346,7 +631,7 @@ async function runGeneration() {
       scopedCss: scopedCss.value,
       targetUi: targetUi.value,
     });
-    if (seq !== generationSeq) return;
+    if (seq !== generationSeq || !modalState.isOpen.value) return;
     result.value = nextResult;
 
     const allPaths = nextResult.files.map(getFullVirtualFilePath);
@@ -369,27 +654,53 @@ async function runGeneration() {
   }
 }
 
-// 弹窗打开时自动检测当前画布 UI 框架并生成代码
+function scheduleGeneration(debounceMs = 0) {
+  if (!modalState.isOpen.value || isUnmounted) return;
+  // 立即递增 generationSeq，确保此前仍在飞行的旧请求若在防抖/rAF 窗口内返回，
+  // 不会以过期结果覆盖界面或提前将 loading 置为 false 解锁导出按钮。
+  generationSeq++;
+  loading.value = true;
+  generationError.value = '';
+  scheduleAfterNextPaint(() => {
+    if (modalState.isOpen.value) {
+      void runGeneration();
+    }
+  }, debounceMs);
+}
+
+// 弹窗打开时自动检测当前画布 UI 框架，先绘制当帧再异步编译出码
 watch(
   () => modalState.isOpen.value,
   (open) => {
     if (open) {
+      hasOpened.value = true;
+      syncRegisteredMonacoEditor();
       const currentInstalled = getInstalledCodegenOptions();
       if (!currentInstalled.defaultTargetUi) {
         targetUi.value = detectTargetUi(pluginManager);
       }
-      void runGeneration();
+      scheduleGeneration(0);
     } else {
+      cancelScheduledGeneration();
+      generationSeq++;
+      loading.value = false;
       isFullscreen.value = false;
     }
   },
   { immediate: true },
 );
 
-// 任一配置项切换后实时重新编译
-watch([mode, targetUi, lang, scopedCss, pageName, projectName], () => {
+// 按钮类配置切换：当帧立即更新激活态与进度条，下一帧后异步重建
+watch([mode, targetUi, lang, scopedCss], () => {
   if (modalState.isOpen.value) {
-    void runGeneration();
+    scheduleGeneration(0);
+  }
+});
+
+// 文本输入配置（页面组件名 / 工程包名）：180 ms 轻度防抖
+watch([pageName, projectName], () => {
+  if (modalState.isOpen.value) {
+    scheduleGeneration(TEXT_INPUT_DEBOUNCE_MS);
   }
 });
 
@@ -420,14 +731,32 @@ function jumpToDiagnosticFile(filePath?: string) {
   }
 }
 
+let copiedTimer: null | number = null;
+
+function clearCopiedState() {
+  if (copiedTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(copiedTimer);
+    copiedTimer = null;
+  }
+  copied.value = false;
+}
+
+watch(activeFullPath, () => {
+  if (copied.value) {
+    clearCopiedState();
+  }
+});
+
 async function handleCopyActive() {
   const text = activeFile.value?.fileContent;
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
+    clearCopiedState();
     copied.value = true;
     pluginManager.global.$message?.success?.('已复制当前文件源码');
-    window.setTimeout(() => {
+    copiedTimer = window.setTimeout(() => {
+      copiedTimer = null;
       copied.value = false;
     }, 1600);
   } catch {
@@ -471,13 +800,38 @@ async function handleExport(strategy: 'directory' | 'single' | 'zip') {
   }
 }
 
+function isMonacoOverlayActive(
+  target: EventTarget | null,
+  insideMonacoViewer: boolean,
+): boolean {
+  const el = target instanceof Element ? target : null;
+  if (el?.closest('.find-widget, .suggest-widget, .context-view')) {
+    return true;
+  }
+  if (!insideMonacoViewer) return false;
+  return Boolean(
+    modalRef.value?.querySelector(
+      '.monaco-editor .find-widget.visible, .monaco-editor .suggest-widget.visible',
+    ),
+  );
+}
+
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && modalState.isOpen.value) {
-    if (isFullscreen.value) {
-      isFullscreen.value = false;
-    } else {
-      modalState.close();
-    }
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key !== 'Escape' || !modalState.isOpen.value) return;
+  // Monaco 的隐藏 textarea 会对所有 Escape 无条件调用 preventDefault()，
+  // 因此不能仅凭 defaultPrevented 屏蔽；仅当焦点在查找/补全浮层或 Monaco 内且浮层可见时让出。
+  const targetEl = event.target instanceof Element ? event.target : null;
+  const insideMonacoViewer = Boolean(
+    targetEl?.closest('.aigen-cg-code-wrap--monaco'),
+  );
+  if (isMonacoOverlayActive(event.target, insideMonacoViewer)) return;
+  if (event.defaultPrevented && !insideMonacoViewer) return;
+
+  if (isFullscreen.value) {
+    isFullscreen.value = false;
+  } else {
+    modalState.close();
   }
 }
 
@@ -486,15 +840,23 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  isUnmounted = true;
   window.removeEventListener('keydown', handleKeydown);
+  cancelScheduledGeneration();
+  clearCopiedState();
+  if (layoutRafId !== null && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(layoutRafId);
+    layoutRafId = null;
+  }
 });
 </script>
 
 <template>
   <Teleport to="body">
-    <Transition name="aigen-cg-modal">
+    <Transition name="aigen-cg-modal" @after-enter="scheduleMonacoLayout">
       <div
-        v-if="modalState.isOpen.value"
+        v-if="hasOpened"
+        v-show="modalState.isOpen.value"
         class="aigen-cg-scope aigen-cg-backdrop"
         :class="{ 'is-dark': isDark, 'is-fullscreen': isFullscreen }"
         role="dialog"
@@ -502,24 +864,20 @@ onBeforeUnmount(() => {
         aria-label="源码直出"
         @click.self="modalState.close()"
       >
-        <div class="aigen-cg-modal" :class="{ 'is-fullscreen': isFullscreen }">
+        <div
+          ref="modalRef"
+          class="aigen-cg-modal"
+          :class="{ 'is-fullscreen': isFullscreen }"
+        >
           <!-- Minimal Atmospheric Header -->
           <header class="aigen-cg-header">
             <div class="aigen-cg-header__left">
               <span class="aigen-cg-header__icon" aria-hidden="true">
-                <svg
-                  viewBox="0 0 24 24"
-                  width="15"
-                  height="15"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <polyline points="16 18 22 12 16 6" />
-                  <polyline points="8 6 2 12 8 18" />
-                </svg>
+                <AigenIcon
+                  name="icon--aigen--code"
+                  class="aigen-cg-icon"
+                  aria-hidden="true"
+                />
               </span>
               <h3 class="aigen-cg-header__title">源码直出</h3>
               <span v-if="result" class="aigen-cg-header__meta">
@@ -545,40 +903,15 @@ onBeforeUnmount(() => {
                 :aria-label="isFullscreen ? '退出全屏' : '全屏预览'"
                 @click="isFullscreen = !isFullscreen"
               >
-                <svg
-                  v-if="!isFullscreen"
-                  viewBox="0 0 24 24"
-                  width="15"
-                  height="15"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
+                <AigenIcon
+                  :name="
+                    isFullscreen
+                      ? 'icon--aigen--close-fullscreen'
+                      : 'icon--aigen--open-fullscreen'
+                  "
+                  class="aigen-cg-icon"
                   aria-hidden="true"
-                >
-                  <polyline points="15 3 21 3 21 9" />
-                  <polyline points="9 21 3 21 3 15" />
-                  <line x1="21" y1="3" x2="14" y2="10" />
-                  <line x1="3" y1="21" x2="10" y2="14" />
-                </svg>
-                <svg
-                  v-else
-                  viewBox="0 0 24 24"
-                  width="15"
-                  height="15"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="4 14 10 14 10 20" />
-                  <polyline points="20 10 14 10 14 4" />
-                  <line x1="14" y1="10" x2="21" y2="3" />
-                  <line x1="3" y1="21" x2="10" y2="14" />
-                </svg>
+                />
               </button>
               <button
                 type="button"
@@ -587,20 +920,11 @@ onBeforeUnmount(() => {
                 aria-label="关闭弹窗"
                 @click="modalState.close()"
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="16"
-                  height="16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.85"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
+                <AigenIcon
+                  name="icon--aigen--close"
+                  class="aigen-cg-icon aigen-cg-icon--md"
                   aria-hidden="true"
-                >
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
+                />
               </button>
             </div>
           </header>
@@ -747,21 +1071,11 @@ onBeforeUnmount(() => {
               aria-label="工程文件树"
             >
               <div class="aigen-cg-explorer__search">
-                <svg
+                <AigenIcon
+                  name="icon--aigen--search-rounded"
                   class="aigen-cg-explorer__search-icon"
-                  viewBox="0 0 24 24"
-                  width="13"
-                  height="13"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
                   aria-hidden="true"
-                >
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
+                />
                 <input
                   v-model="fileSearch"
                   type="text"
@@ -776,7 +1090,7 @@ onBeforeUnmount(() => {
                   aria-label="清空过滤"
                   @click="fileSearch = ''"
                 >
-                  ×
+                  <AigenIcon name="icon--aigen--close" aria-hidden="true" />
                 </button>
               </div>
 
@@ -796,33 +1110,18 @@ onBeforeUnmount(() => {
                       class="aigen-cg-check__native"
                       @change="toggleSelectAll"
                     />
-                    <svg
+                    <AigenIcon
                       v-if="allSelected"
-                      viewBox="0 0 12 12"
-                      width="10"
-                      height="10"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
+                      name="icon--aigen--check-rounded"
+                      class="aigen-cg-check__icon"
                       aria-hidden="true"
-                    >
-                      <polyline points="2.5 6.2 5 8.6 9.5 3.4" />
-                    </svg>
-                    <svg
+                    />
+                    <AigenIcon
                       v-else-if="partiallySelected"
-                      viewBox="0 0 12 12"
-                      width="10"
-                      height="10"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
+                      name="icon--aigen--minus-rounded"
+                      class="aigen-cg-check__icon"
                       aria-hidden="true"
-                    >
-                      <line x1="2.5" y1="6" x2="9.5" y2="6" />
-                    </svg>
+                    />
                   </span>
                   <span class="aigen-cg-explorer__count">
                     文件树 · {{ selectedFiles.length }}/{{ files.length }}
@@ -839,26 +1138,15 @@ onBeforeUnmount(() => {
                   "
                   @click="toggleCollapseAllDirs"
                 >
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="13"
-                    height="13"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.85"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
+                  <AigenIcon
+                    :name="
+                      allDirsCollapsed
+                        ? 'icon--aigen--expand-all'
+                        : 'icon--aigen--collapse-all'
+                    "
+                    class="aigen-cg-icon aigen-cg-icon--sm"
                     aria-hidden="true"
-                  >
-                    <template v-if="allDirsCollapsed">
-                      <polyline points="7 15 12 20 17 15" />
-                      <polyline points="7 9 12 4 17 9" />
-                    </template>
-                    <template v-else>
-                      <polyline points="7 20 12 15 17 20" />
-                      <polyline points="7 4 12 9 17 4" />
-                    </template>
-                  </svg>
+                  />
                 </button>
               </div>
 
@@ -880,25 +1168,16 @@ onBeforeUnmount(() => {
                   "
                 >
                   <template v-if="row.node.isDir">
-                    <svg
+                    <AigenIcon
+                      name="icon--aigen--arrow-forward-ios-rounded"
                       class="aigen-cg-tree__chevron"
                       :class="{
                         'is-open':
                           Boolean(fileSearch.trim()) ||
                           !collapsedDirs.has(row.node.path),
                       }"
-                      viewBox="0 0 24 24"
-                      width="12"
-                      height="12"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
                       aria-hidden="true"
-                    >
-                      <polyline points="9 18 15 12 9 6" />
-                    </svg>
+                    />
                     <span
                       class="aigen-cg-check"
                       :class="{
@@ -919,52 +1198,26 @@ onBeforeUnmount(() => {
                         :aria-label="`勾选目录 ${row.node.name}`"
                         @change="toggleDirSelection(row.node.path)"
                       />
-                      <svg
+                      <AigenIcon
                         v-if="getDirSelectionState(row.node.path) === 'all'"
-                        viewBox="0 0 12 12"
-                        width="10"
-                        height="10"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
+                        name="icon--aigen--check-rounded"
+                        class="aigen-cg-check__icon"
                         aria-hidden="true"
-                      >
-                        <polyline points="2.5 6.2 5 8.6 9.5 3.4" />
-                      </svg>
-                      <svg
+                      />
+                      <AigenIcon
                         v-else-if="
                           getDirSelectionState(row.node.path) === 'partial'
                         "
-                        viewBox="0 0 12 12"
-                        width="10"
-                        height="10"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
+                        name="icon--aigen--minus-rounded"
+                        class="aigen-cg-check__icon"
                         aria-hidden="true"
-                      >
-                        <line x1="2.5" y1="6" x2="9.5" y2="6" />
-                      </svg>
-                    </span>
-                    <svg
-                      class="aigen-cg-tree__folder-icon"
-                      viewBox="0 0 24 24"
-                      width="14"
-                      height="14"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"
                       />
-                    </svg>
+                    </span>
+                    <AigenIcon
+                      name="icon--aigen--folder-outline-rounded"
+                      class="aigen-cg-tree__folder-icon"
+                      aria-hidden="true"
+                    />
                     <span class="aigen-cg-tree__name" :title="row.node.path">
                       {{ row.node.name }}
                     </span>
@@ -985,55 +1238,27 @@ onBeforeUnmount(() => {
                         :aria-label="`勾选文件 ${row.node.name}`"
                         @change="toggleFileSelection(row.node.path)"
                       />
-                      <svg
+                      <AigenIcon
                         v-if="selectedPaths.has(row.node.path)"
-                        viewBox="0 0 12 12"
-                        width="10"
-                        height="10"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
+                        name="icon--aigen--check-rounded"
+                        class="aigen-cg-check__icon"
                         aria-hidden="true"
-                      >
-                        <polyline points="2.5 6.2 5 8.6 9.5 3.4" />
-                      </svg>
+                      />
                     </span>
                     <span
                       class="aigen-cg-file-icon"
                       :class="`is-${getFileIconKind(row.node.name)}`"
                       aria-hidden="true"
                     >
-                      <svg
-                        v-if="getFileIconKind(row.node.name) === 'vue'"
-                        viewBox="0 0 24 24"
-                        width="13"
-                        height="13"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.9"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      >
-                        <polygon points="2 4 12 21 22 4 17.5 4 12 13.5 6.5 4" />
-                      </svg>
-                      <svg
-                        v-else
-                        viewBox="0 0 24 24"
-                        width="13"
-                        height="13"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.8"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      >
-                        <path
-                          d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
-                        />
-                        <polyline points="14 2 14 8 20 8" />
-                      </svg>
+                      <AigenIcon
+                        :name="
+                          getFileIconKind(row.node.name) === 'vue'
+                            ? 'icon--aigen--vue'
+                            : 'icon--aigen--file-outline-rounded'
+                        "
+                        class="aigen-cg-file-icon__glyph"
+                        aria-hidden="true"
+                      />
                     </span>
                     <span class="aigen-cg-tree__name" :title="row.node.path">
                       {{ row.node.name }}
@@ -1047,7 +1272,7 @@ onBeforeUnmount(() => {
               </div>
             </aside>
 
-            <!-- Column 3: Shiki Syntax-Highlighted Code Viewport -->
+            <!-- Column 3: Unified Monaco Code Viewport -->
             <section class="aigen-cg-viewer" aria-label="源码预览">
               <div class="aigen-cg-viewer__bar">
                 <div class="aigen-cg-breadcrumbs">
@@ -1056,21 +1281,12 @@ onBeforeUnmount(() => {
                       v-for="(seg, idx) in activeBreadcrumbs"
                       :key="`${idx}-${seg}`"
                     >
-                      <svg
+                      <AigenIcon
                         v-if="idx > 0"
+                        name="icon--aigen--arrow-forward-ios-rounded"
                         class="aigen-cg-breadcrumbs__sep"
-                        viewBox="0 0 24 24"
-                        width="12"
-                        height="12"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.8"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
                         aria-hidden="true"
-                      >
-                        <polyline points="9 18 15 12 9 6" />
-                      </svg>
+                      />
                       <span
                         class="aigen-cg-breadcrumbs__item"
                         :class="{
@@ -1100,37 +1316,15 @@ onBeforeUnmount(() => {
                     :disabled="!activeFile"
                     @click="handleCopyActive"
                   >
-                    <svg
-                      v-if="!copied"
-                      viewBox="0 0 24 24"
-                      width="13"
-                      height="13"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.85"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
+                    <AigenIcon
+                      :name="
+                        copied
+                          ? 'icon--aigen--check-rounded'
+                          : 'icon--aigen--copy-all-outline-rounded'
+                      "
+                      class="aigen-cg-copy-btn__icon"
                       aria-hidden="true"
-                    >
-                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                      <path
-                        d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
-                      />
-                    </svg>
-                    <svg
-                      v-else
-                      viewBox="0 0 24 24"
-                      width="13"
-                      height="13"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2.1"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
+                    />
                     <span>{{ copied ? '已复制' : '复制代码' }}</span>
                   </button>
                 </div>
@@ -1145,6 +1339,26 @@ onBeforeUnmount(() => {
 
                 <div v-if="!activeFile && loading" class="aigen-cg-loading">
                   正在编译与格式化源码…
+                </div>
+
+                <div
+                  v-else-if="MonacoEditor"
+                  class="aigen-cg-code-wrap aigen-cg-code-wrap--monaco"
+                >
+                  <component
+                    :is="MonacoEditor"
+                    ref="monacoEditorRef"
+                    class="aigen-cg-monaco"
+                    :model-value="activeFileContent"
+                    :language="activeMonacoLanguage"
+                    :config="MONACO_VIEWER_CONFIG"
+                    :allow-fullscreen="false"
+                    :show-format-btn="false"
+                    :bordered="false"
+                    auto-toggle-theme
+                    line-numbers="on"
+                    read-only
+                  />
                 </div>
 
                 <div v-else class="aigen-cg-code-wrap">
@@ -1172,21 +1386,11 @@ onBeforeUnmount(() => {
                   @click="showDiagnostics = !showDiagnostics"
                 >
                   <span class="aigen-cg-diag__summary">
-                    <svg
-                      viewBox="0 0 24 24"
-                      width="13"
-                      height="13"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
+                    <AigenIcon
+                      name="icon--aigen--error-outline-rounded"
+                      class="aigen-cg-diag__icon"
                       aria-hidden="true"
-                    >
-                      <circle cx="12" cy="12" r="10" />
-                      <line x1="12" y1="8" x2="12" y2="12" />
-                      <line x1="12" y1="16" x2="12.01" y2="16" />
-                    </svg>
+                    />
                     <span>编译诊断（{{ diagnostics.length }}）</span>
                     <span
                       v-if="errorCount > 0"
@@ -1207,21 +1411,12 @@ onBeforeUnmount(() => {
                       信息 {{ infoCount }}
                     </span>
                   </span>
-                  <svg
+                  <AigenIcon
+                    name="icon--aigen--arrow-forward-ios-rounded"
                     class="aigen-cg-diag__chevron"
                     :class="{ 'is-open': showDiagnostics }"
-                    viewBox="0 0 24 24"
-                    width="13"
-                    height="13"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
                     aria-hidden="true"
-                  >
-                    <polyline points="18 15 12 9 6 15" />
-                  </svg>
+                  />
                 </button>
 
                 <ul v-if="showDiagnostics" class="aigen-cg-diag__list">
@@ -1287,21 +1482,11 @@ onBeforeUnmount(() => {
                 :title="exportBlockedReason || undefined"
                 @click="handleExport('single')"
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="14"
-                  height="14"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.9"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
+                <AigenIcon
+                  name="icon--aigen--download-rounded"
+                  class="aigen-cg-btn__icon"
                   aria-hidden="true"
-                >
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
+                />
                 <span>{{ exporting ? '正在导出…' : '下载 .vue 文件' }}</span>
               </button>
 
@@ -1318,21 +1503,11 @@ onBeforeUnmount(() => {
                   :title="exportBlockedReason || undefined"
                   @click="handleExport('zip')"
                 >
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="14"
-                    height="14"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.85"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
+                  <AigenIcon
+                    name="icon--aigen--download-rounded"
+                    class="aigen-cg-btn__icon"
                     aria-hidden="true"
-                  >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
+                  />
                   <span>下载 ZIP</span>
                 </button>
 
@@ -1353,38 +1528,15 @@ onBeforeUnmount(() => {
                   "
                   @click="handleExport('directory')"
                 >
-                  <svg
-                    v-if="canWriteDir"
-                    viewBox="0 0 24 24"
-                    width="14"
-                    height="14"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.9"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
+                  <AigenIcon
+                    :name="
+                      canWriteDir
+                        ? 'icon--aigen--folder-outline-rounded'
+                        : 'icon--aigen--download-rounded'
+                    "
+                    class="aigen-cg-btn__icon"
                     aria-hidden="true"
-                  >
-                    <path
-                      d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"
-                    />
-                  </svg>
-                  <svg
-                    v-else
-                    viewBox="0 0 24 24"
-                    width="14"
-                    height="14"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.9"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
+                  />
                   <span>
                     {{
                       exporting
@@ -1456,6 +1608,7 @@ onBeforeUnmount(() => {
   border-radius: var(--cg-radius-lg);
   box-shadow: var(--cg-shadow-modal);
   overflow: hidden;
+  contain: layout style;
   font-size: 13px;
 }
 
@@ -1547,6 +1700,19 @@ onBeforeUnmount(() => {
 .aigen-cg-icon-btn:hover {
   background: var(--cg-surface-hover);
   color: var(--cg-text);
+}
+
+.aigen-cg-icon {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.aigen-cg-icon--sm {
+  font-size: 14px;
+}
+
+.aigen-cg-icon--md {
+  font-size: 16px;
 }
 
 /* 3-Column Workbench */
@@ -1781,6 +1947,7 @@ onBeforeUnmount(() => {
 
 .aigen-cg-explorer__search-icon {
   color: var(--cg-text-muted);
+  font-size: 14px;
   flex-shrink: 0;
 }
 
@@ -1800,12 +1967,15 @@ onBeforeUnmount(() => {
 }
 
 .aigen-cg-explorer__clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--cg-text-muted);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1;
-  padding: 2px 4px;
+  padding: 2px;
   border-radius: 4px;
   cursor: pointer;
 }
@@ -1893,6 +2063,12 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.aigen-cg-check__icon {
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+}
+
 /* Tree */
 .aigen-cg-tree {
   flex: 1;
@@ -1900,6 +2076,7 @@ onBeforeUnmount(() => {
   list-style: none;
   margin: 0;
   padding: 6px;
+  contain: layout style;
 }
 
 .aigen-cg-tree__item {
@@ -1937,6 +2114,7 @@ onBeforeUnmount(() => {
 
 .aigen-cg-tree__chevron {
   color: var(--cg-text-muted);
+  font-size: 10px;
   flex-shrink: 0;
   transition: transform 0.15s var(--cg-ease);
 }
@@ -1947,6 +2125,7 @@ onBeforeUnmount(() => {
 
 .aigen-cg-tree__folder-icon {
   color: var(--cg-text-muted);
+  font-size: 14px;
   flex-shrink: 0;
 }
 
@@ -1956,6 +2135,11 @@ onBeforeUnmount(() => {
   justify-content: center;
   flex-shrink: 0;
   color: var(--cg-text-muted);
+}
+
+.aigen-cg-file-icon__glyph {
+  font-size: 14px;
+  line-height: 1;
 }
 
 .aigen-cg-file-icon.is-vue {
@@ -2028,7 +2212,8 @@ onBeforeUnmount(() => {
 
 .aigen-cg-breadcrumbs__sep {
   color: var(--cg-text-muted);
-  opacity: 0.5;
+  font-size: 9px;
+  opacity: 0.55;
   flex-shrink: 0;
 }
 
@@ -2104,6 +2289,11 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 
+.aigen-cg-copy-btn__icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
 /* Code Stage */
 .aigen-cg-code-stage {
   position: relative;
@@ -2111,6 +2301,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  contain: layout style;
 }
 
 @keyframes aigen-cg-indeterminate {
@@ -2156,6 +2347,23 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: auto;
   background: var(--cg-code-bg);
+}
+
+.aigen-cg-code-wrap--monaco {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.aigen-cg-code-wrap--monaco :deep(.aigen-code-editor) {
+  min-height: 0;
+}
+
+.aigen-cg-monaco {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
 }
 
 .aigen-cg-code {
@@ -2226,6 +2434,11 @@ onBeforeUnmount(() => {
   gap: 7px;
 }
 
+.aigen-cg-diag__icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
 .aigen-cg-diag__pill {
   padding: 1px 7px;
   border-radius: 999px;
@@ -2251,11 +2464,13 @@ onBeforeUnmount(() => {
 
 .aigen-cg-diag__chevron {
   color: var(--cg-text-muted);
+  font-size: 10px;
+  transform: rotate(-90deg);
   transition: transform 0.16s var(--cg-ease);
 }
 
 .aigen-cg-diag__chevron.is-open {
-  transform: rotate(180deg);
+  transform: rotate(90deg);
 }
 
 .aigen-cg-diag__list {
@@ -2381,6 +2596,11 @@ onBeforeUnmount(() => {
 .aigen-cg-btn:disabled {
   opacity: 0.48;
   cursor: not-allowed;
+}
+
+.aigen-cg-btn__icon {
+  font-size: 15px;
+  line-height: 1;
 }
 
 .aigen-cg-btn--ghost {

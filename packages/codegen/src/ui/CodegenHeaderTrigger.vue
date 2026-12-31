@@ -1,6 +1,9 @@
 <script lang="ts" setup>
+import { AigenIcon } from '@aigen-designer/base-ui';
 import { useTheme } from '@aigen-designer/hooks';
+import { pluginManager } from '@aigen-designer/manager';
 
+import { prewarmPrettierWorker } from '../plugins/prettierWorkerBridge';
 import { useCodegenModalState } from './runtime';
 
 import './styles/codegen-tokens.css';
@@ -9,6 +12,13 @@ defineOptions({ name: 'AigenCodegenHeaderTrigger' });
 
 const modalState = useCodegenModalState();
 const { isDark } = useTheme();
+
+function handlePrewarm() {
+  prewarmPrettierWorker();
+  if (!pluginManager.component.getResolved('monacoEditor')) {
+    void pluginManager.component.preload('monacoEditor');
+  }
+}
 
 function handleClick() {
   modalState.open();
@@ -23,23 +33,15 @@ function handleClick() {
     title="源码直出（导出 Vue 3 SFC / Vite 工程）"
     aria-label="源码直出"
     :aria-expanded="modalState.isOpen.value"
+    @pointerenter="handlePrewarm"
+    @focus="handlePrewarm"
     @click="handleClick"
   >
-    <svg
+    <AigenIcon
+      name="icon--aigen--code"
       class="aigen-codegen-trigger__icon"
-      viewBox="0 0 24 24"
-      width="14"
-      height="14"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.85"
-      stroke-linecap="round"
-      stroke-linejoin="round"
       aria-hidden="true"
-    >
-      <polyline points="16 18 22 12 16 6" />
-      <polyline points="8 6 2 12 8 18" />
-    </svg>
+    />
     <span>出码</span>
   </button>
 </template>
@@ -80,5 +82,6 @@ function handleClick() {
 
 .aigen-codegen-trigger__icon {
   flex-shrink: 0;
+  font-size: 14px;
 }
 </style>

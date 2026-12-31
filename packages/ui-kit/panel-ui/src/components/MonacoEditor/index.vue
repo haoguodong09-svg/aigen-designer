@@ -14,6 +14,10 @@ import { AigenIcon } from '@aigen-designer/base-ui';
 import { useTheme } from '@aigen-designer/hooks';
 import * as monaco from 'monaco-editor';
 
+import { registerVueLanguage } from './vueLanguage';
+
+defineOptions({ name: 'MonacoEditor' });
+
 const props = withDefaults(
   defineProps<{
     allowFullscreen?: boolean;
@@ -252,12 +256,57 @@ async function formatCode() {
   await monacoEditor.getAction('editor.action.formatDocument')?.run();
 }
 
+const WORKER_BACKED_LANGUAGES = new Set([
+  'css',
+  'html',
+  'javascript',
+  'json',
+  'less',
+  'scss',
+  'typescript',
+]);
+
+function applyModelLanguage(nextLang?: string) {
+  if (!nextLang) return;
+  if (nextLang === 'vue') {
+    registerVueLanguage(monaco);
+  }
+  const model = monacoEditor?.getModel();
+  if (model && model.getLanguageId() !== nextLang) {
+    monaco.editor.setModelLanguage(model, nextLang);
+  }
+}
+
 /**
- * 设置文本
+ * 设置文本（可选同时协调目标语言，避免切换文件时将新文件内容喂给旧语言 Worker 引发双次词法分析）
  * @param text
+ * @param language
  */
-function setValue(text: string) {
-  monacoEditor?.setValue(text || '');
+function setValue(text = '', language?: string) {
+  if (!monacoEditor) return;
+  const next = text ?? '';
+  const model = monacoEditor.getModel();
+  const currentLang = model?.getLanguageId();
+  const switchingLang = Boolean(language && model && currentLang !== language);
+  const leavingWorkerLang = Boolean(
+    switchingLang &&
+      currentLang &&
+      WORKER_BACKED_LANGUAGES.has(currentLang) &&
+      language &&
+      !WORKER_BACKED_LANGUAGES.has(language),
+  );
+
+  // 离开带独立 Language Worker 的语言（如 json/ts -> vue）时先切语言立即解绑旧 Worker，
+  // 再写入新文本；反向切换（如 vue -> json）则先写入新文本再切语言，避免旧文本触发重解析。
+  if (leavingWorkerLang) {
+    applyModelLanguage(language);
+  }
+  if (monacoEditor.getValue() !== next) {
+    monacoEditor.setValue(next);
+  }
+  if (switchingLang && !leavingWorkerLang) {
+    applyModelLanguage(language);
+  }
 }
 
 /**
@@ -293,6 +342,10 @@ function insertText(text: string) {
 }
 
 onMounted(() => {
+  if (props.language === 'vue') {
+    registerVueLanguage(monaco);
+  }
+
   monacoEditor = monaco.editor.create(editContainer.value as HTMLElement, {
     value: getValue(),
     ...props.config,
@@ -304,31 +357,30 @@ onMounted(() => {
     padding: { top: 8, ...props.config?.padding },
     readOnly: props.readOnly,
     scrollBeyondLastLine: false,
-    theme: props.theme,
+    theme: props.autoToggleTheme
+      ? isDark.value
+        ? 'vs-dark'
+        : 'vs-light'
+      : props.theme,
   });
 
-  // 自动切换主题
+  // 自动切换主题（初始化已在 create options 中传入精确 theme，无需 immediate 重复全局 setTheme）
   if (props.autoToggleTheme) {
     watch(
       () => isDark.value,
       () => {
         nextTick(() => handleToggleTheme());
       },
-      {
-        immediate: true,
-      },
     );
   }
 
-  // 动态响应 language 切换（如变量初值在 json 与 javascript 间切换）
+  // 动态响应 language 切换（如变量初值在 json 与 javascript 间切换，或源码预览在不同文件间切换）
   watch(
     () => props.language,
     (nextLang) => {
-      const model = monacoEditor?.getModel();
-      if (model && nextLang) {
-        monaco.editor.setModelLanguage(model, nextLang);
-      }
+      applyModelLanguage(nextLang);
     },
+    { flush: 'post' },
   );
 
   // 获取值
@@ -340,8 +392,9 @@ onMounted(() => {
     return props.modelValue ?? '';
   }
 
-  // 监听值变化
+  // 监听值变化（只读预览态无需整文件 getValue 与 update:modelValue 派发）
   monacoEditor.onDidChangeModelContent(() => {
+    if (props.readOnly) return;
     const currenValue = monacoEditor?.getValue();
 
     // valueFormat 为json 格式，需要转换处理

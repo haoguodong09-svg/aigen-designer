@@ -600,4 +600,467 @@ describe('CodeGenerator three-stage pipeline & VirtualFS & ZIP/FS writer', () =>
       });
     }
   });
+
+  it('caches formatted files via LRU in formatCodePlugin to skip redundant Prettier runs', async () => {
+    vi.resetModules();
+    const formatSpy = vi.fn(
+      async (code: string) => `/*cached-fmt*/\n${code.trim()}\n`,
+    );
+    vi.doMock('prettier/standalone', () => ({ format: formatSpy }));
+    vi.doMock('prettier/plugins/babel', () => ({ parsers: { babel: {} } }));
+    vi.doMock('prettier/plugins/estree', () => ({ printers: { estree: {} } }));
+    vi.doMock('prettier/plugins/html', () => ({ parsers: { vue: {} } }));
+    vi.doMock('prettier/plugins/postcss', () => ({ parsers: { css: {} } }));
+    vi.doMock('prettier/plugins/typescript', () => ({
+      parsers: { typescript: {} },
+    }));
+
+    try {
+      const { CodeGenerator: IsolatedCodeGenerator } = await import(
+        '../core/codeGenerator'
+      );
+      const { clearFormatCodeCache, createFormatCodePlugin } = await import(
+        '../plugins/formatCodePlugin'
+      );
+      clearFormatCodeCache();
+
+      let dynamicContent = 'const a = 1';
+      const gen = new IsolatedCodeGenerator([
+        {
+          name: 'seed-files',
+          transform: (ctx) => {
+            ctx.addFile(createVirtualFile('src/static.ts', 'export const k=1'));
+            ctx.addFile(createVirtualFile('src/dynamic.ts', dynamicContent));
+          },
+        },
+        createFormatCodePlugin(),
+      ]);
+
+      // 首次生成：两个文件均未命中缓存
+      const r1 = await gen.generate({ schemas: [] }, { format: true });
+      expect(r1.meta.formatted).toBe(true);
+      expect(formatSpy).toHaveBeenCalledTimes(2);
+
+      // 再次生成相同内容：全部命中 LRU 缓存，Prettier 零重复调用
+      const r2 = await gen.generate({ schemas: [] }, { format: true });
+      expect(r2.meta.formatted).toBe(true);
+      expect(formatSpy).toHaveBeenCalledTimes(2);
+      expect(r2.files.map((f) => f.fileContent)).toEqual(
+        r1.files.map((f) => f.fileContent),
+      );
+
+      // 仅变更 dynamic.ts：仅重新格式化变更文件
+      dynamicContent = 'const a = 2';
+      const r3 = await gen.generate({ schemas: [] }, { format: true });
+      expect(r3.meta.formatted).toBe(true);
+      expect(formatSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.doUnmock('prettier/standalone');
+      vi.doUnmock('prettier/plugins/babel');
+      vi.doUnmock('prettier/plugins/estree');
+      vi.doUnmock('prettier/plugins/html');
+      vi.doUnmock('prettier/plugins/postcss');
+      vi.doUnmock('prettier/plugins/typescript');
+      vi.resetModules();
+    }
+  });
+
+  it('formats via prettier worker protocol, isolates single-file errors, and falls back when worker fails', async () => {
+    const { handlePrettierWorkerRequest } = await import(
+      '../plugins/prettier.worker'
+    );
+    const {
+      disposePrettierWorker,
+      formatFilesInWorker,
+      prewarmPrettierWorker,
+    } = await import('../plugins/prettierWorkerBridge');
+    const { clearFormatCodeCache, createFormatCodePlugin } = await import(
+      '../plugins/formatCodePlugin'
+    );
+
+    // 1) Worker 纯函数协议：warmup + 批量格式化 + 单文件语法错误隔离
+    const warmRes = await handlePrettierWorkerRequest({
+      id: 1,
+      type: 'warmup',
+    });
+    expect(warmRes).toEqual({ id: 1, ready: true, type: 'warmed' });
+
+    const batchRes = await handlePrettierWorkerRequest({
+      files: [
+        { code: 'const x=1', key: 'src/ok.ts', parser: 'typescript' },
+        { code: 'const broken = {', key: 'src/bad.ts', parser: 'typescript' },
+      ],
+      id: 2,
+      type: 'format',
+    });
+    expect(batchRes.type).toBe('formatted');
+    if (batchRes.type === 'formatted') {
+      expect(batchRes.results[0].formatted).toBe('const x = 1;\n');
+      expect(batchRes.results[1].formatted).toBeUndefined();
+      expect(batchRes.results[1].error).toBeTruthy();
+    }
+
+    // 2) 桥接层：模拟 Worker 正常返回与运行期 error 自动降级至主线程
+    const originalWorker = globalThis.Worker;
+    let mode: 'error' | 'ok' = 'ok';
+    let terminatedCount = 0;
+
+    class MockPrettierWorker {
+      private listeners = new Map<string, Array<(e: any) => void>>();
+      addEventListener(type: string, cb: (e: any) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+      postMessage(msg: any) {
+        queueMicrotask(() => {
+          if (mode === 'error') {
+            for (const cb of this.listeners.get('error') ?? []) {
+              cb({ message: 'mock worker crash' });
+            }
+            return;
+          }
+          if (msg.type === 'warmup') {
+            for (const cb of this.listeners.get('message') ?? []) {
+              cb({ data: { id: msg.id, ready: true, type: 'warmed' } });
+            }
+            return;
+          }
+          if (msg.type === 'format') {
+            const results = msg.files.map((f: any) => ({
+              formatted: `/*worker*/ ${f.code.trim()}\n`,
+              key: f.key,
+            }));
+            for (const cb of this.listeners.get('message') ?? []) {
+              cb({ data: { id: msg.id, results, type: 'formatted' } });
+            }
+          }
+        });
+      }
+      terminate() {
+        terminatedCount++;
+      }
+    }
+
+    Object.defineProperty(globalThis, 'Worker', {
+      configurable: true,
+      value: MockPrettierWorker,
+      writable: true,
+    });
+
+    try {
+      disposePrettierWorker();
+      prewarmPrettierWorker();
+      const workerOk = await formatFilesInWorker([
+        { code: 'const a=1', key: 'src/a.ts', parser: 'typescript' },
+      ]);
+      expect(workerOk).toEqual([
+        { formatted: '/*worker*/ const a=1\n', key: 'src/a.ts' },
+      ]);
+
+      // 模拟 Worker 运行期崩溃：formatFilesInWorker 应返回 null 且不悬挂
+      mode = 'error';
+      const workerFailed = await formatFilesInWorker([
+        { code: 'const b=2', key: 'src/b.ts', parser: 'typescript' },
+      ]);
+      expect(workerFailed).toBeNull();
+      expect(terminatedCount).toBeGreaterThanOrEqual(1);
+
+      // 崩溃后 formatCodePlugin 应自动回退主线程 Prettier 完成格式化
+      clearFormatCodeCache();
+      const gen = new CodeGenerator([
+        {
+          name: 'seed-fallback',
+          transform: (ctx) => {
+            ctx.addFile(createVirtualFile('src/fallback.ts', 'const z=42'));
+          },
+        },
+        createFormatCodePlugin(),
+      ]);
+      const fallbackRes = await gen.generate({ schemas: [] }, { format: true });
+      expect(fallbackRes.meta.formatted).toBe(true);
+      expect(fallbackRes.files[0].fileContent).toBe('const z = 42;\n');
+    } finally {
+      disposePrettierWorker();
+      if (originalWorker === undefined) {
+        delete (globalThis as Record<string, unknown>).Worker;
+      } else {
+        Object.defineProperty(globalThis, 'Worker', {
+          configurable: true,
+          value: originalWorker,
+          writable: true,
+        });
+      }
+    }
+  });
+
+  it('recovers prettier worker after timeout, handles messageerror, and correlates out-of-order concurrent requests', async () => {
+    const { disposePrettierWorker, formatFilesInWorker } = await import(
+      '../plugins/prettierWorkerBridge'
+    );
+    const originalWorker = globalThis.Worker;
+    let behavior: 'hang' | 'messageerror' | 'out-of-order' = 'out-of-order';
+    let createdCount = 0;
+    let terminatedCount = 0;
+    const queued: Array<{
+      id: number;
+      key: string;
+      listeners: Array<(e: any) => void>;
+    }> = [];
+
+    class ControlledMockWorker {
+      private listeners = new Map<string, Array<(e: any) => void>>();
+      constructor() {
+        createdCount++;
+      }
+      addEventListener(type: string, cb: (e: any) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+      postMessage(msg: any) {
+        if (behavior === 'hang') {
+          return;
+        }
+        if (behavior === 'messageerror') {
+          queueMicrotask(() => {
+            for (const cb of this.listeners.get('messageerror') ?? []) {
+              cb({});
+            }
+          });
+          return;
+        }
+        if (msg.type === 'format') {
+          queued.push({
+            id: msg.id,
+            key: msg.files[0].key,
+            listeners: this.listeners.get('message') ?? [],
+          });
+          if (queued.length === 2) {
+            // 故意倒序响应（先回 id=2 再回 id=1）验证按请求 id 精确关联
+            const [first, second] = queued.splice(0, 2);
+            queueMicrotask(() => {
+              for (const cb of second.listeners) {
+                cb({
+                  data: {
+                    id: second.id,
+                    results: [
+                      { formatted: `resp:${second.key}`, key: second.key },
+                    ],
+                    type: 'formatted',
+                  },
+                });
+              }
+              for (const cb of first.listeners) {
+                cb({
+                  data: {
+                    id: first.id,
+                    results: [
+                      { formatted: `resp:${first.key}`, key: first.key },
+                    ],
+                    type: 'formatted',
+                  },
+                });
+              }
+            });
+          }
+        }
+      }
+      terminate() {
+        terminatedCount++;
+      }
+    }
+
+    Object.defineProperty(globalThis, 'Worker', {
+      configurable: true,
+      value: ControlledMockWorker,
+      writable: true,
+    });
+
+    try {
+      disposePrettierWorker();
+
+      // 1) 并发倒序响应按 id 精确匹配
+      const [resA, resB] = await Promise.all([
+        formatFilesInWorker([
+          { code: 'const a=1', key: 'a.ts', parser: 'typescript' },
+        ]),
+        formatFilesInWorker([
+          { code: 'const b=2', key: 'b.ts', parser: 'typescript' },
+        ]),
+      ]);
+      expect(resA).toEqual([{ formatted: 'resp:a.ts', key: 'a.ts' }]);
+      expect(resB).toEqual([{ formatted: 'resp:b.ts', key: 'b.ts' }]);
+      expect(createdCount).toBe(1);
+
+      // 2) 超时不永久锁定降级：超时回收卡住的 Worker，后续请求可重建恢复
+      behavior = 'hang';
+      const timedOut = await formatFilesInWorker(
+        [{ code: 'const slow=1', key: 'slow.ts', parser: 'typescript' }],
+        25,
+      );
+      expect(timedOut).toBeNull();
+      expect(terminatedCount).toBe(1);
+
+      // 3) messageerror 同样不会悬挂，且已正常响应过的 Worker 仅回收而不永久锁定
+      behavior = 'messageerror';
+      const msgErr = await formatFilesInWorker([
+        { code: 'const m=1', key: 'm.ts', parser: 'typescript' },
+      ]);
+      expect(msgErr).toBeNull();
+      expect(createdCount).toBe(2);
+      expect(terminatedCount).toBe(2);
+
+      // 4) 恢复正常后可重建第 3 个 Worker 实例继续工作，同时重置连续失败计数
+      behavior = 'out-of-order';
+      const [recA, recB] = await Promise.all([
+        formatFilesInWorker([
+          { code: 'const c=3', key: 'c.ts', parser: 'typescript' },
+        ]),
+        formatFilesInWorker([
+          { code: 'const d=4', key: 'd.ts', parser: 'typescript' },
+        ]),
+      ]);
+      expect(recA).toEqual([{ formatted: 'resp:c.ts', key: 'c.ts' }]);
+      expect(recB).toEqual([{ formatted: 'resp:d.ts', key: 'd.ts' }]);
+      expect(createdCount).toBe(3);
+
+      // 5) 连续失败达到阈值（3 次）后自动锁定降级，不再无限重建失败 Worker
+      behavior = 'messageerror';
+      expect(
+        await formatFilesInWorker([
+          { code: 'const e=1', key: 'e1.ts', parser: 'typescript' },
+        ]),
+      ).toBeNull();
+      expect(
+        await formatFilesInWorker([
+          { code: 'const e=2', key: 'e2.ts', parser: 'typescript' },
+        ]),
+      ).toBeNull();
+      expect(
+        await formatFilesInWorker([
+          { code: 'const e=3', key: 'e3.ts', parser: 'typescript' },
+        ]),
+      ).toBeNull();
+      const countAfterLatch = createdCount;
+      expect(
+        await formatFilesInWorker([
+          { code: 'const e=4', key: 'e4.ts', parser: 'typescript' },
+        ]),
+      ).toBeNull();
+      expect(createdCount).toBe(countAfterLatch);
+    } finally {
+      disposePrettierWorker();
+      if (originalWorker === undefined) {
+        delete (globalThis as Record<string, unknown>).Worker;
+      } else {
+        Object.defineProperty(globalThis, 'Worker', {
+          configurable: true,
+          value: originalWorker,
+          writable: true,
+        });
+      }
+    }
+  });
+
+  it('ignores late error/messageerror events from a superseded recycled worker instance', async () => {
+    const { disposePrettierWorker, formatFilesInWorker } = await import(
+      '../plugins/prettierWorkerBridge'
+    );
+    const originalWorker = globalThis.Worker;
+    const instances: Array<{
+      emit: (type: string, payload: any) => void;
+      terminated: boolean;
+    }> = [];
+
+    class InspectableMockWorker {
+      public terminated = false;
+      private readonly idx: number;
+      private listeners = new Map<string, Array<(e: any) => void>>();
+      constructor() {
+        this.idx = instances.length;
+        instances.push({
+          emit: (type, payload) => {
+            for (const cb of this.listeners.get(type) ?? []) {
+              cb(payload);
+            }
+          },
+          terminated: false,
+        });
+      }
+      addEventListener(type: string, cb: (e: any) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+      postMessage(msg: any) {
+        // 第 1 个实例故意挂起触发超时；第 2 个实例在延迟 15ms 后正常返回
+        if (this.idx === 1 && msg.type === 'format') {
+          setTimeout(() => {
+            for (const cb of this.listeners.get('message') ?? []) {
+              cb({
+                data: {
+                  id: msg.id,
+                  results: [
+                    {
+                      formatted: `w2:${msg.files[0].key}`,
+                      key: msg.files[0].key,
+                    },
+                  ],
+                  type: 'formatted',
+                },
+              });
+            }
+          }, 15);
+        }
+      }
+      terminate() {
+        this.terminated = true;
+        if (instances[this.idx]) {
+          instances[this.idx].terminated = true;
+        }
+      }
+    }
+
+    Object.defineProperty(globalThis, 'Worker', {
+      configurable: true,
+      value: InspectableMockWorker,
+      writable: true,
+    });
+
+    try {
+      disposePrettierWorker();
+      // 实例 1 超时被回收
+      const timedOut = await formatFilesInWorker(
+        [{ code: 'const a=1', key: 'a.ts', parser: 'typescript' }],
+        20,
+      );
+      expect(timedOut).toBeNull();
+      expect(instances).toHaveLength(1);
+
+      // 启动实例 2 的格式化请求，在飞行期间故意从已回收的实例 1 派发迟到的 error/messageerror
+      const pendingW2 = formatFilesInWorker([
+        { code: 'const b=2', key: 'b.ts', parser: 'typescript' },
+      ]);
+      expect(instances).toHaveLength(2);
+      instances[0].emit('error', { message: 'late stale error from worker 1' });
+      instances[0].emit('messageerror', {});
+
+      // 实例 2 不应受实例 1 迟到事件干扰，正常返回结果且未被终止
+      const resW2 = await pendingW2;
+      expect(resW2).toEqual([{ formatted: 'w2:b.ts', key: 'b.ts' }]);
+      expect(instances[1].terminated).toBe(false);
+    } finally {
+      disposePrettierWorker();
+      if (originalWorker === undefined) {
+        delete (globalThis as Record<string, unknown>).Worker;
+      } else {
+        Object.defineProperty(globalThis, 'Worker', {
+          configurable: true,
+          value: originalWorker,
+          writable: true,
+        });
+      }
+    }
+  });
 });
